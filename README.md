@@ -31,7 +31,7 @@ square 9;
 putStrLn (show 81);
 ```
 
-当前 Prelude 用 `show` 展示值，`showInt` 是字典，不能继续照抄旧示例里的 `showInt n`。行尾 `--` 注释已经支持；尚未加入的 ability、do、guard、字段多态等方案请看设计记录。
+当前 Prelude 用 `show` 展示值，`showInt` 是字典，不能继续照抄旧示例里的 `showInt n`。行尾 `--` 注释已经支持；ability/固定 effect、参数化 effect 与深层 handler、`do` 顺序块、`guard { … }` 多分支条件、模式函数方程（模式参数 + 同名多方程）、同名字段与字段多态均已进入主源码，用法见 [Language Reference](docs/LanguageReference.md)，尚未落地的方案（pattern guard、完整 row polymorphism、HKT 等）见设计记录。
 
 ## 测试
 

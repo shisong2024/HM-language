@@ -1955,3 +1955,146 @@ spec = do
     it "对照：不标注时同一函数是多态的（带记录行约束）" $ do
         st <- okProgP "data Person = Person {name :: String};\ndef getv r = r.name;"
         stmtType 1 st `shouldBe` "Forall a0 a1. {{name : a1 | a0}} => (a0 -> a1)"
+
+  -- 2026-10-31：guard 块（DN-008/E-05 第一版）。`guard { c1 -> e1; ...; else -> en }`
+  -- 脱糖成嵌套 If，复用现有 If 的推断（条件必须 Bool）与求值；按源码顺序取第一个成立分支，
+  -- 末尾必须 else 兜底。guard 与 if 一样不是 atom，只出现在表达式顶层或括号内。
+  describe "guard 块" $ do
+    it "基本分类：guard 作为 def body" $ do
+        st <- okProgP "def classify n = guard { n < 0 -> \"neg\"; n == 0 -> \"zero\"; else -> \"pos\" };\nclassify (-5);\nclassify 0;\nclassify 7;"
+        stmtVal 1 st `shouldBe` "\"neg\""
+        stmtVal 2 st `shouldBe` "\"zero\""
+        stmtVal 3 st `shouldBe` "\"pos\""
+
+    it "首个成立分支优先（后面的真分支不取）" $ do
+        st <- okProgP "def f n = guard { n == 1 -> \"one\"; n > 0 -> \"pos\"; else -> \"other\" };\nf 1;\nf 2;"
+        stmtVal 1 st `shouldBe` "\"one\""
+        stmtVal 2 st `shouldBe` "\"pos\""
+
+    it "guard 可嵌套" $ do
+        st <- okProgP "def g x = guard { x > 10 -> guard { x > 100 -> \"big\"; else -> \"mid\" }; else -> \"small\" };\ng 5;\ng 50;\ng 500;"
+        stmtVal 1 st `shouldBe` "\"small\""
+        stmtVal 2 st `shouldBe` "\"mid\""
+        stmtVal 3 st `shouldBe` "\"big\""
+
+    it "guard 是表达式：可作语句，也可括号内嵌进算式" $ do
+        st <- okProgP "guard { 1 > 0 -> \"y\"; else -> \"n\" };\n1 + (guard { true -> 2; else -> 3 });"
+        stmtVal 0 st `shouldBe` "\"y\""
+        stmtVal 1 st `shouldBe` "3"
+
+    it "条件强制为 Bool：guard { n -> .. } 使 n :: Bool" $ do
+        st <- okProgP "def f n = guard { n -> 1; else -> 2 };"
+        stmtType 0 st `shouldBe` "(Bool -> Int)"
+
+    it "缺 else 兜底被拒绝" $
+        progParseErr "guard must end with an" "def f n = guard { n < 0 -> 1 };"
+
+    it "else 只能出现一次且在最后" $
+        progParseErr "must be the last branch" "def f n = guard { else -> 1; else -> 2 };"
+
+    it "空 guard 块解析失败" $
+        case runProg "def f n = guard { };" of
+            Left _  -> return ()
+            Right _ -> expectationFailure "空 guard 不该解析通过"
+
+  -- 2026-10-31：模式函数方程（A1）。
+  --   Stage 1：单个 def 的参数可以是模式（构造子/cons/list/tuple/record/字面量），
+  --            parseDef 脱糖成 `def f $arg0 = match $arg0 with <pat> -> ...`，复用 match
+  --            的推断/穷尽性/求值；因此与用户手写的 match 逐字等价。
+  --   Stage 2：同一 parse 单元里同名的多条 def 合并成一个函数（多方程）——在 SCC 分组
+  --            之前把各方程的单臂拼成对「参数元组」的一个 Match，顺序＝源码顺序，
+  --            跨方程穷尽性交给 match。仅当组内至少一条是模式方程时才合并；全普通
+  --            参数的重名仍保持既有 DuplicateDef 报错行为。
+  describe "模式函数方程（A1）" $ do
+    it "Stage1 构造子模式参数：与手写 match 等价" $ do
+        st <- okProgP "data Person = Person { name :: String, age :: Int };\ndef getName (Person n a) = n;\ndef getNameOld p = match p with Person n a -> n;\ngetName (Person \"Ann\" 30);\ngetNameOld (Person \"Ann\" 30);"
+        stmtType 1 st `shouldBe` "(Person -> String)"
+        stmtType 2 st `shouldBe` "(Person -> String)"
+        stmtVal 3 st `shouldBe` "\"Ann\""
+        stmtVal 4 st `shouldBe` "\"Ann\""
+
+    it "Stage1 record 模式参数：def getAge (Person { age = a }) = a" $ do
+        st <- okProgP "data Person = Person { name :: String, age :: Int };\ndef getAge (Person { age = a }) = a;\ngetAge (Person \"Ann\" 30);"
+        stmtType 1 st `shouldBe` "(Person -> Int)"
+        stmtVal 2 st `shouldBe` "30"
+
+    it "Stage1 tuple 模式参数：def sum2 (x, y) = x + y" $ do
+        st <- okProgP "def sum2 (x, y) = x + y;\nsum2 (3, 4);"
+        stmtType 0 st `shouldBe` "((Int, Int) -> Int)"
+        stmtVal 1 st `shouldBe` "7"
+
+    it "Stage1 标注与模式混合：(x :: Int) 仍钉住类型" $ do
+        st <- okProgP "data Person = Person { name :: String, age :: Int };\ndef f (x :: Int) (Person n a) = x + a;\nf 5 (Person \"Ann\" 30);"
+        stmtType 1 st `shouldBe` "(Int -> (Person -> Int))"
+        stmtVal 2 st `shouldBe` "35"
+
+    it "Stage1 单方程非穷尽（多构造子只覆盖一个）被 match 现有检查拒绝" $ do
+        let src = "data W = MkW Int | NoW;\ndef unsafe (MkW n) = n;"
+        msg <- either return (return . stmtType 1) (progRunP emptyProg src)
+        msg `shouldSatisfy` T.isInfixOf "exhaustive"
+
+    it "Stage2 多方程覆盖多构造子后穷尽" $ do
+        st <- okProgP "data Shape = Circle Int | Rect Int Int;\ndef area (Circle r) = r * r;\ndef area (Rect w h) = w * h;\narea (Circle 5);\narea (Rect 3 4);"
+        stmtType 1 st `shouldBe` "(Shape -> Int)"
+        stmtVal 2 st `shouldBe` "25"
+        stmtVal 3 st `shouldBe` "12"
+
+    it "Stage2 递归多方程（cons）" $ do
+        st <- okProgP "def len [] = 0;\ndef len (x : xs) = 1 + len xs;\nlen [1, 2, 3];"
+        stmtType 0 st `shouldBe` "Forall a0. ([a0] -> Int)"
+        stmtVal 1 st `shouldBe` "3"
+
+    it "Stage2 首个匹配优先：后面的死方程不取" $ do
+        st <- okProgP "data W = MkW Int | NoW;\ndef g (MkW n) = n;\ndef g NoW = 0;\ndef g (MkW n) = n * 100;\ng (MkW 5);\ng NoW;"
+        stmtVal 2 st `shouldBe` "5"
+        stmtVal 3 st `shouldBe` "0"
+
+    it "Stage2 字面量方程 + catch-all 兜底" $ do
+        st <- okProgP "def f 0 = \"zero\";\ndef f 1 = \"one\";\ndef f n = \"many\";\nf 0;\nf 1;\nf 42;"
+        stmtType 0 st `shouldBe` "(Int -> String)"
+        stmtVal 1 st `shouldBe` "\"zero\""
+        stmtVal 2 st `shouldBe` "\"one\""
+        stmtVal 3 st `shouldBe` "\"many\""
+
+    it "Stage2 互递归的多方程" $ do
+        st <- okProgP "def isEven [] = true;\ndef isEven (x : xs) = isOdd xs;\ndef isOdd [] = false;\ndef isOdd (x : xs) = isEven xs;\nisEven [1, 2, 3, 4];\nisOdd [1, 2, 3, 4];"
+        stmtType 0 st `shouldBe` "Forall a0. ([a0] -> Bool)"
+        stmtVal 2 st `shouldBe` "true"
+        stmtVal 3 st `shouldBe` "false"
+
+    it "Stage2 算子也能多方程（列表拼接，递归）" $ do
+        st <- okProgP "def (<+>) [] ys = ys;\ndef (<+>) (x : xs) ys = x : (xs <+> ys);\n[1, 2] <+> [3, 4];"
+        stmtType 0 st `shouldBe` "Forall a0. ([a0] -> ([a0] -> [a0]))"
+        stmtVal 1 st `shouldBe` "[1, 2, 3, 4]"
+
+    it "Stage2 与 guard 组合" $ do
+        st <- okProgP "data W = MkW Int | NoW;\ndef classify (MkW n) = guard { n < 0 -> \"neg\"; n == 0 -> \"zero\"; else -> \"pos\" };\ndef classify NoW = \"none\";\nclassify (MkW (-3));\nclassify NoW;"
+        stmtVal 2 st `shouldBe` "\"neg\""
+        stmtVal 3 st `shouldBe` "\"none\""
+
+    it "Stage2 隐式参数在多方程间一致时正常合并" $ do
+        st <- okProgP "data W = MkW Int | NoW;\ndef cmpW {o :: Ord Int} (MkW n) = o.cmp' n 0;\ndef cmpW {o :: Ord Int} NoW = o.cmp' 0 0;\ncmpW (MkW 5);"
+        stmtVal 2 st `shouldBe` "GT"
+
+    it "Stage2 元数不一致：定向报错" $
+        progParseErr "different numbers of arguments"
+            "data W = MkW Int | NoW;\ndef h (MkW n) = n;\ndef h (MkW n) y = y;"
+
+    it "Stage2 隐式参数不一致：定向报错" $
+        progParseErr "inconsistent implicit parameters"
+            "data W = MkW Int | NoW;\ndef d {o :: Ord Int} (MkW n) = n;\ndef d {p :: Ord Int} NoW = 0;"
+
+    it "Stage2 合并后仍缺构造子：非穷尽报错" $ do
+        let src = "data S = A Int | B Int | C;\ndef f (A n) = n;\ndef f (B n) = n;"
+        msg <- either return (return . stmtType 1) (progRunP emptyProg src)
+        msg `shouldSatisfy` T.isInfixOf "exhaustive"
+
+    it "Stage2 多条同名模式方程合并成一个 def" $
+        case runProg "data W = MkW Int | NoW;\ndef f (MkW n) = n;\ndef f NoW = 0;" of
+            Right ss -> length [() | (_, StmtDef (Def n _ _)) <- ss, n == "f"] `shouldBe` 1
+            Left e   -> expectationFailure ("不该解析失败：" <> T.unpack e)
+
+    it "全普通参数的重名不合并（保留既有 DuplicateDef 行为）" $
+        case runProg "def p x = 1;\ndef p x = 2;" of
+            Right ss -> length [() | (_, StmtDef (Def n _ _)) <- ss, n == "p"] `shouldBe` 2
+            Left e   -> expectationFailure ("不该解析失败：" <> T.unpack e)

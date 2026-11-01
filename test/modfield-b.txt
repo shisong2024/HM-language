@@ -1,0 +1,2 @@
+data B = B { name :: String, bv :: Bool };
+def mkB n b = B { name = n, bv = b };

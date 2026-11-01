@@ -47,11 +47,55 @@ def identity x = x;
 let (x, y) = (2, 3) in x + y;
 ```
 
-函数以空格应用，支持柯里化与部分应用。普通函数参数、lambda 参数是名字；模式函数参数及多条同名函数方程尚未支持。顶层定义按依赖分组处理，支持递归与互递归。
+函数以空格应用，支持柯里化与部分应用。普通函数参数、lambda 参数是名字；**def 的参数也可以是模式，且同名 def 可写成多条方程**（2026-10-31 起，见下）。顶层定义按依赖分组处理，支持递归与互递归。
 
 `let` 的模式必须不可失败，例如变量、通配符或由它们组成的元组。可能失败的列表/构造器模式应使用 `match`。普通局部 lambda 绑定可以递归；不要据此推断任意局部值都支持安全递归。
 
 核心求值器按值调用：函数与实参先求值，元组/列表元素按顺序求值，`if` 只执行所选分支。但隐式 elaboration 会改变表达式形状：带字典约束的绑定可能变为隐藏字典函数，执行绑定时只是构造闭包，实际计算发生在补入字典后的使用处。第 6 节说明这个区别。
+
+**`guard` 块（2026-10-31 起）** 是多分支条件的语法糖，在解析期脱糖为嵌套 `if`。用花括号分块、分号分隔分支，每分支写作 `条件 -> 结果`，并以 `else -> 结果` 兜底：
+
+```text
+def classify n = guard {
+    n < 0  -> "neg";
+    n == 0 -> "zero";
+    else   -> "pos"
+};
+classify (-5);   -- "neg"
+```
+
+按源码顺序取第一个成立的分支；条件必须是 `Bool`——写成非 `Bool` 会把它强制成 `Bool`（如 `def f n = guard { n -> 1; else -> 2 }` 使 `n :: Bool`，`f` 得 `Bool -> Int`）。`else` 只能出现一次且必须在最后，缺失、多写或位置不对都会解析失败；空 `guard { }` 也失败。`guard` 是表达式，可作语句、也可嵌进算式，但与 `if` 一样不是原子表达式，作子表达式时用括号：`1 + (guard { true -> 2; else -> 3 })`。
+
+**模式函数方程（2026-10-31 起）**：`def` 的参数可以直接写模式（构造子、`cons`、列表、元组、record、字面量），不必再手写 `match`。单条方程在解析期脱糖为对参数的 `match`，因此与手写版逐字等价，并复用 `match` 的推断、穷尽性检查与求值：
+
+```text
+data Person = Person { name :: String, age :: Int };
+def getName (Person n a) = n;              -- 等价于 def getName p = match p with Person n a -> n;
+def getAge (Person { age = a }) = a;       -- record 模式参数
+def sum2 (x, y) = x + y;                   -- 元组模式参数
+def f (x :: Int) (Person n a) = x + a;     -- 可与 (x :: T) 标注混用，标注仍钉住类型
+getName (Person "Ann" 30);                 -- "Ann"
+```
+
+**同一 parse 单元（一个文件 / 一行 REPL 输入）里同名的多条 `def` 合并成一个多方程函数**，按源码顺序取第一条匹配的方程：
+
+```text
+data Shape = Circle Int | Rect Int Int;
+def area (Circle r)  = r * r;
+def area (Rect w h)  = w * h;              -- 两条方程合起来对 Shape 穷尽
+def len []      = 0;
+def len (x : xs) = 1 + len xs;             -- 递归多方程
+area (Rect 3 4);                           -- 12
+len [1, 2, 3];                             -- 3
+```
+
+规则与边界：
+- **穷尽性交给 `match`**：单条方程只覆盖多构造子类型的一部分（如只有 `def unsafe (MkW n) = n`）会报非穷尽；补齐其余构造子的方程即可。合并后仍缺构造子同样报非穷尽。
+- **各方程元数必须一致**，否则报 `equations for \`f\` have different numbers of arguments`；**隐式参数必须一致**，否则报 `inconsistent implicit parameters`。
+- 合并只发生在**同一 parse 单元内**：REPL 里分两行输入的两个同名 `def` 仍是后定义遮蔽前定义，不合并。
+- **全是普通参数**（不含任何模式）的重名 `def` **不合并**，仍按既有的 `Duplicated definition` 报错——避免把误写的重复定义悄悄变成方程。
+- 算子同样适用：`def (<+>) [] ys = ys; def (<+>) (x : xs) ys = x : (xs <+> ys);`。
+- 尚不支持 pattern guard（分支里再绑定变量并带失败路径）；简单的多分支条件用 `guard { … }`。
 
 ## 3. 类型推断与注解
 
@@ -121,7 +165,7 @@ nameOf (Dog "Rex");                            -- ✗ No implicit value of type 
 
 字段属于某个构造器。多构造器 ADT 的一个字段可能不在所有构造器中存在；读取或更新不含该字段的构造器会产生运行期字段错误。因此“类型知道所属 ADT”不等于“访问在所有值上都成功”。
 
-嵌套 `match` 的 `|` 可能被内层消费，必要时用括号隔开。当前没有 `end`、花括号 match block、guard 或缩进块语法。
+嵌套 `match` 的 `|` 可能被内层消费，必要时用括号隔开。当前没有 `end`、花括号 match block 或缩进块语法（`guard { … }` 用花括号分块，但它是条件表达式而非 match，见 §2）。
 
 ## 5. 运算符
 
@@ -292,7 +336,7 @@ Prelude 正在演进；其未提交改动属于用户。本轮文档维护不改
 
 已有源码位置、定义/调用说明、隐式缺候选/歧义、效果不匹配与求值错误。类型检查器有局部恢复机制，但当前 Main 遇到一个坏定义时可能拒绝整批提交；“能够继续检查”不等于“其余定义一定成功提交”。
 
-当前没有 guard、模式函数方程、完整 row polymorphism（匿名字段记录、记录扩展、`{ f : t | r }` 作为一等类型）、HKT、higher-rank 字段或 GAT。**同名字段与字段多态（投影/更新）已支持**（见 §4），但那是类型驱动的结构化字段访问，不是完整 row polymorphism；受控白名单用 ability 实例表达。Ability、固定 effect、参数化 effect、深层 handler 与 do 均已进入主源码（见第 10 节）；do 的支持范围与限制见 §10。
+当前没有 pattern guard、完整 row polymorphism（匿名字段记录、记录扩展、`{ f : t | r }` 作为一等类型）、HKT、higher-rank 字段或 GAT。**模式函数方程（模式参数 + 同名多方程合并）已支持**（脱糖成 `match`，见 §2）。**`guard { … }` 多分支条件已支持**（脱糖成嵌套 `if`，见 §2）。**同名字段与字段多态（投影/更新）已支持**（见 §4），但那是类型驱动的结构化字段访问，不是完整 row polymorphism；受控白名单用 ability 实例表达。Ability、固定 effect、参数化 effect、深层 handler 与 do 均已进入主源码（见第 10 节）；do 的支持范围与限制见 §10。
 
 源码对应入口：[Parser](../src/Interp/Parser.hs)、[TypeCheck](../src/Interp/TypeCheck.hs)、[Eval](../src/Interp/Eval.hs)、[Types](../src/Interp/Types.hs)、[Main](../app/Main.hs)、[Prelude](../utils/prelude.txt)。历史测试证据见 [归档](../TODO/archive/README.md)，当前验收工作见 [路线](../TODO/32-当前路线与验收.md)。
 

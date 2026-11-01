@@ -1,0 +1,11 @@
+import "modfield-a.txt" as A;
+import "modfield-b.txt" as B;
+def a = A.mkA "ann" 1;
+def b = B.mkB "bob" true;
+a.name;
+b.name;
+(a { name = "ann2" }).av;
+(b { bv = false }).name;
+def getn r = r.name;
+getn a;
+getn b;

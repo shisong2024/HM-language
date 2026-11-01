@@ -61,7 +61,7 @@ reserved =
     , "match", "with", "data", "type"
     , "infixl", "infixr", "infix"
     , "implicit", "ability", "effect"
-    , "handle", "return", "do"
+    , "handle", "return", "do", "guard"
     ]
 
 reservedType :: [Text]
@@ -172,6 +172,25 @@ parseImpParam :: Parser Param
 parseImpParam = ImplicitParam
     <$> (lexeme (char '{') *> parseVar')
     <*> (lexeme (string "::" <?> "::") *> parseType <* lexeme (char '}'))
+
+-- | 一个 def 参数：隐式参数、带类型标注的显式参数、**模式参数**，或普通变量名。
+-- 模式参数以 @Right P'@ 返回，由 'patternDef' 脱糖；其余以 @Left Param@ 返回。
+parseDefArg :: Tabs -> Parser (Either Param P')
+parseDefArg tab
+    =  (Left  <$> try parseImpParam)
+   <|> (Left  <$> try parseAnnParam)
+   <|> (Right <$> try (parsePatternArg tab))
+   <|> (Left . flip ExplicitParam Nothing <$> parseVar')
+
+-- | 解析一个「真模式」参数（构造子/cons/list/tuple/字面量）。裸变量与通配 `_` 在此
+-- 失败并回溯，交由普通参数分支处理，从而逐字保留既有 `def f x = ...` 的行为。
+parsePatternArg :: Tabs -> Parser P'
+parsePatternArg tab = do
+    p <- parsePat tab
+    case p of
+        PVar _ -> fail "variable parameter"
+        PWild  -> fail "wildcard parameter"
+        _      -> return p
 
 parseVar' :: Parser Text
 parseVar' = lexeme $ do
@@ -496,6 +515,37 @@ parseDo tab = withSpan $ symbol "do" *> lexeme (char '{') *> block
                             Just _ -> fail "do must end with an expression"
                         Nothing -> StrictLet (fromMaybe "$discard" binding) e <$> block
 
+-- | `guard { c1 -> e1; c2 -> e2; else -> e3 }`：按源码顺序取第一个成立的分支，
+-- 末尾必须有 `else -> ...` 兜底。脱糖成嵌套 `If`（`If c1 e1 (If c2 e2 e3)`），
+-- 于是完全复用现有 `If` 的推断（条件必须是 Bool）与求值，类型检查/求值器无需改动。
+parseGuard :: Tabs -> Parser E'
+parseGuard tab = withSpan $ do
+    _ <- symbol "guard"
+    _ <- lexeme (char '{')
+    branches <- sepEndBy1 (guardBranch tab) semicolon
+    _ <- lexeme (char '}')
+    case reverse branches of
+        ((Nothing, e) : rest)
+            | Just cs <- mapM unJust rest ->
+                return (foldr (\(c, t) acc -> If c t acc) e (reverse cs))
+            | otherwise -> fail "guard: `else` must be the last branch"
+        _ -> fail "guard must end with an `else -> ...` branch"
+  where
+    unJust (Just c, t) = Just (c, t)
+    unJust _           = Nothing
+
+-- | 单个 guard 分支：`else -> e` 返回 @(Nothing, e)@，普通 `c -> e` 返回 @(Just c, e)@。
+guardBranch :: Tabs -> Parser (Maybe E', E')
+guardBranch tab = do
+    isElse <- optional (try (symbol "else"))
+    case isElse of
+        Just _  -> (Nothing,) <$> (lexeme (string "->" <?> "->") *> parseExpr tab)
+        Nothing -> do
+            c <- parseExpr tab
+            _ <- lexeme (string "->" <?> "->")
+            e <- parseExpr tab
+            return (Just c, e)
+
 parseHandle :: Tabs -> Parser E'
 parseHandle tab = withSpan $ do
     _ <- symbol "handle"
@@ -557,7 +607,7 @@ parseCtorDecl vars = do
 
 parseExpr :: Tabs -> Parser E'
 parseExpr tab 
-     =  parseDo tab <|> parseHandle tab <|> parseIf tab 
+     =  parseDo tab <|> parseHandle tab <|> parseIf tab <|> parseGuard tab
     <|> parseLet tab <|> parseLambda tab <|> parseMatch tab 
     <|> parseAnn tab <|> parseCons tab
 
@@ -575,11 +625,110 @@ ctorExpr tab n = do
 parseDef :: Tabs -> Parser Decl
 parseDef tab = do
     f <- symbol "def" *> defName
-    ps <- many parseParam
+    args <- many (parseDefArg tab)
     _ <- lexeme (char '=' <?> "=")
     b <- parseExpr tab
     _ <- semicolon
-    return $ Def f ps b
+    return $ patternDef f args b
+
+-- | 装配一个 def：参数不含模式时原样返回（与旧行为逐字一致，零回归）；含模式参数时，
+-- 把每个显式参数改名为新鲜的 `$arg<j>`（用户写不出，因 'isVarFirst' 只允许小写/下划线开头），
+-- body 包成对「显式参数（元组）」的单个 Match，每个显式参数占一列模式（普通参数 -> `PVar 名`）。
+-- 隐式参数按原位保留、不进元组。这样单方程等价于用户手写的
+-- `def f $arg0 = match $arg0 with <pat> -> ...`（复用 match 的推断/穷尽性/求值），
+-- 且多条同名方程可在 'mergePatternDefs' 里把各自的单臂直接拼成一个 Match。
+patternDef :: Text -> [Either Param P'] -> E' -> Decl
+patternDef f args body
+    | not (any isPat args) = Def f [p | Left p <- args] body
+    | otherwise            = Def f ps (Match scrut [(pat, body)])
+  where
+    isPat (Right _) = True
+    isPat _         = False
+    (ps, cols) = go (0 :: Int) args
+    go _ [] = ([], [])
+    go k (Left p@(ImplicitParam _ _) : rest) =
+        let (ps', cs) = go k rest in (p : ps', cs)
+    go k (Left (ExplicitParam x mty) : rest) =
+        let (ps', cs) = go (k + 1) rest in (ExplicitParam (patternArgName k) mty : ps', PVar x : cs)
+    go k (Right p : rest) =
+        let (ps', cs) = go (k + 1) rest in (ExplicitParam (patternArgName k) Nothing : ps', p : cs)
+    n     = length cols
+    scrut = if n == 1 then Var (patternArgName 0) else TupleLit [Var (patternArgName j) | j <- [0 .. n - 1]]
+    pat   = if n == 1 then head cols else PTuple cols
+
+-- | 模式方程脱糖用的新鲜显式参数名。用户写不出（'isVarFirst' 只允许小写/下划线开头），
+-- 因此凡是显式参数名以此开头的 Def，必是 'patternDef' 产出的规范形。
+patternArgName :: Int -> Text
+patternArgName j = "$arg" <> pack (show j)
+
+isPatternArgName :: Text -> Bool
+isPatternArgName t = "$arg" `T.isPrefixOf` t
+
+-- | 把同一 parse 单元里同名的多条 `def` 合并成一个多方程函数（Stage 2）。
+-- 仅当某个名字出现 ≥2 次、且其中至少一条是模式方程（'patternDef' 规范形）时才合并；
+-- 全普通参数的重名组原样保留，从而维持既有的 `DuplicateDef` 报错行为不变。
+-- 合并结果：新鲜 `$arg0..` 作显式参数，body 是对参数（元组）的单个 Match，每条方程
+-- 贡献一个 `(列模式 -> body)` 臂；臂顺序＝源码顺序（首个匹配胜出），穷尽性交给 match。
+mergePatternDefs :: [(Int, Statement)] -> Either Text [(Int, Statement)]
+mergePatternDefs pairs = do
+    let occur   = [(n, d) | (_, StmtDef d@(Def n _ _)) <- pairs]
+        names   = nub (map fst occur)
+        eqsOf n = [d | (n', d) <- occur, n' == n]
+        mergeable = [n | n <- names, length (eqsOf n) >= 2, any isCanonicalDef (eqsOf n)]
+    mergedList <- mapM (\n -> (n,) <$> mergeGroup n (eqsOf n)) mergeable
+    let mmap = M.fromList mergedList
+        go _ out [] = Right (reverse out)
+        go emitted out ((i, s) : rest) = case s of
+            StmtDef (Def n _ _) | n `M.member` mmap ->
+                if n `S.member` emitted
+                    then go emitted out rest
+                    else go (S.insert n emitted) ((i, StmtDef (mmap M.! n)) : out) rest
+            _ -> go emitted ((i, s) : out) rest
+    go S.empty [] pairs
+
+-- | 规范形：显式参数全部是 `$arg<j>`，且 body 是单臂 Match。
+isCanonicalDef :: Decl -> Bool
+isCanonicalDef (Def _ ps (Match _ [_])) =
+    let exps = [n | ExplicitParam n _ <- ps]
+    in not (null exps) && all isPatternArgName exps
+isCanonicalDef _ = False
+
+-- | 把一条方程拆成 (隐式参数, 列模式, body)：规范形取单臂并还原列；普通形把每个
+-- 显式参数视作一列 `PVar`、body 原样。
+equationParts :: Decl -> ([Param], [P'], E')
+equationParts (Def _ ps body) = (imps, cols, innerBody)
+  where
+    imps = [p | p@(ImplicitParam _ _) <- ps]
+    exps = [n | ExplicitParam n _ <- ps]
+    (cols, innerBody) = case body of
+        Match _ [(pat, b)] | not (null exps) && all isPatternArgName exps ->
+            (decompose (length exps) pat, b)
+        _ -> (map PVar exps, body)
+    decompose 1 p           = [p]
+    decompose _ (PTuple cs) = cs
+    decompose _ _           = []
+
+-- | 合并同名的多条方程为一个 Def。校验元数一致与隐式参数一致。
+mergeGroup :: Text -> [Decl] -> Either Text Decl
+mergeGroup name eqDecls = do
+    let parts = map equationParts eqDecls
+        arities = nub (map (length . (\(_, c, _) -> c)) parts)
+    case arities of
+        [_] -> return ()
+        _   -> Left ("equations for `" <> name <> "` have different numbers of arguments")
+    let imps0 = (\(i, _, _) -> i) (head parts)
+    if any (\(i, _, _) -> i /= imps0) parts
+        then Left ("equations for `" <> name <> "` have inconsistent implicit parameters")
+        else return ()
+    let cols   = map (\(_, c, _) -> c) parts
+        bodies = map (\(_, _, b) -> b) parts
+        k      = length (head cols)
+        scrut  = if k == 1 then Var (patternArgName 0)
+                           else TupleLit [Var (patternArgName j) | j <- [0 .. k - 1]]
+        armPat cs = if k == 1 then head cs else PTuple cs
+        arms   = [(armPat c, b) | (c, b) <- zip cols bodies]
+        freshs = [ExplicitParam (patternArgName j) Nothing | j <- [0 .. k - 1]]
+    return (Def name (imps0 <> freshs) (Match scrut arms))
 
 parseImpDef :: Tabs -> Parser Statement
 parseImpDef tab = StmtImp <$> (symbol "implicit" *> parseDef tab)
@@ -724,7 +873,8 @@ runProgWithAt path tab0 tx = case stripComment tx of
             Left err -> Left $ pack $ errorBundlePretty err
             Right r  -> do
                 (fld, ss) <- recProgram (tbFld tab0) (map snd r)
-                return (Tabs fix fld, zip (map fst r) ss)
+                merged <- mergePatternDefs (zip (map fst r) ss)
+                return (Tabs fix fld, merged)
 
 scanFixities :: FixTab -> Text -> Either Text FixTab
 scanFixities tab0 source = do

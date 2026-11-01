@@ -129,19 +129,20 @@ V'（运行时值） + OutputEvent（Console 输出）
 ### 2.2 表达式解析（自顶向下）
 | 函数 | 作用 |
 |------|------|
-| `parseExpr`（550） | 表达式入口。 |
-| `parseOpr`（316） | **运算符优先级解析核心**：按 `Lev`（优先级层）递归下降，处理结合性。 |
-| `parseApp`（347） | 函数应用（左结合，`f a b` = `App (App f a) b`）。 |
-| `parseAtom/parseAtomHead/atomTail`（250-262） | 原子表达式 + 后缀（字段选择、记录更新）。 |
-| `parseParen`（216） | 括号：区分单元组 `()`、tuple `(a,b)`、类型标注、分组。 |
-| `parseUnary`（239） | 一元前缀（负号等）。 |
-| `parseLambda`（339） | `lambda x -> body`（注意关键字是 `lambda`，不是 `\`）。 |
-| `parseLet`（285） | `let`/`strict` 绑定。 |
-| `parseIf`（310） | `if/then/else`。 |
-| `parseAnn`（435） | `expr : Type` 类型标注。 |
-| `parseDo`（471） | `do { ... }` 块：语句序列脱糖成 `>>=` 链，**必须以表达式结尾**。 |
-| `parseHandle`（491） | `handle body with Eff { ret x -> ...; op x k -> ... }` 处理器语法。 |
-| `parseMatch/parseArm`（815/820） | `match ... | pat -> ... | pat -> ...`（用 `|` 分隔臂）。 |
+| `parseExpr`（589） | 表达式入口。 |
+| `parseOpr`（324） | **运算符优先级解析核心**：按 `Lev`（优先级层）递归下降，处理结合性。 |
+| `parseApp`（355） | 函数应用（左结合，`f a b` = `App (App f a) b`）。 |
+| `parseAtom/parseAtomHead/atomTail`（258-265） | 原子表达式 + 后缀（字段选择、记录更新）。 |
+| `parseParen`（224） | 括号：区分单元组 `()`、tuple `(a,b)`、类型标注、分组。 |
+| `parseUnary`（247） | 一元前缀（负号等）。 |
+| `parseLambda`（347） | `lambda x -> body`（注意关键字是 `lambda`，不是 `\`）。 |
+| `parseLet`（293） | `let`/`strict` 绑定。 |
+| `parseIf`（318） | `if/then/else`。 |
+| `parseAnn`（443） | `expr : Type` 类型标注。 |
+| `parseDo`（479） | `do { ... }` 块：语句序列脱糖成 `>>=` 链，**必须以表达式结尾**。 |
+| `parseGuard/guardBranch`（502/519） | `guard { c1 -> e1; ...; else -> en }` 块：脱糖成嵌套 `If`，按序取第一个真分支，**必须以唯一且末尾的 `else` 兜底**，空块/缺 else/else 位置错都在此 `fail`。 |
+| `parseHandle`（530） | `handle body with Eff { ret x -> ...; op x k -> ... }` 处理器语法。 |
+| `parseMatch/parseArm`（854/859） | `match ... | pat -> ... | pat -> ...`（用 `|` 分隔臂）。 |
 | `parseDictArgs`（358） | 显式字典参数 `{x = expr}`。 |
 | `operatorExpr/operatorValue`（205/210） | 把运算符名转成 `BOpr` 或部分应用。 |
 
@@ -156,23 +157,34 @@ V'（运行时值） + OutputEvent（Console 输出）
 ### 2.4 声明与顶层
 | 函数 | 作用 |
 |------|------|
-| `parseDef/parseImpDef/defName/opName`（567-589） | `def f x = ...` 与隐式 `imp` 定义。 |
-| `parseData/parseAbility/parseDataCore/parseCtorDecl`（443-549） | `data`/`ability` 声明与构造子。 |
-| `parseEff`（454） | `eff Name op1, op2`（逗号分隔操作）。 |
-| `parseTypeDecl/parseInfixDecl/assocOf`（590-620） | `type` 同义词声明 / `infix` 结合性声明。 |
-| `parseParam/parseImpParam`（160-167） | 显式/隐式参数。 |
-| `parseImportLine/parseImportLineText`（102-135） | `import "path" as M`。 |
+| `parseDef/parseImpDef/defName/opName`（625/733/736/739） | `def f x = ...` 与隐式 `imp` 定义。`parseDef` 用 `parseDefArg` 收参数，再交 `patternDef` 装配。 |
+| `parseDefArg/parsePatternArg`（178/187） | 一个 def 参数：隐式 / `(x :: T)` 标注 / **模式** / 普通变量名。`parsePatternArg` 解析真模式并**拒绝裸变量与 `_`**（回溯给普通参数分支，逐字保留旧行为）。 |
+| `patternDef/patternArgName`（640/661） | 含模式参数时脱糖：显式参数改名成新鲜 `$arg<j>`（用户写不出），body 包成对参数（元组）的单个 `Match`；无模式参数时原样返回。见 §2.6。 |
+| `parseData/parseAbility/parseDataCore/parseCtorDecl`（470/473/566/-） | `data`/`ability` 声明与构造子。 |
+| `parseEff`（481） | `eff Name op1, op2`（逗号分隔操作）。 |
+| `parseTypeDecl/parseInfixDecl/assocOf`（747/763/-） | `type` 同义词声明 / `infix` 结合性声明。 |
+| `parseParam/parseAnnParam/parseImpParam`（160/165/171） | 显式参数、带类型标注的显式参数 `(x :: T)`、隐式参数 `{x :: T}`。 |
+| `parseImportLine/parseImportLineText`（102/116） | `import "path" as M`。 |
 
-### 2.5 记录脱糖（parse 之后立即做）
+### 2.5 脱糖（parse 之后立即做）
 | 函数 | 作用 |
 |------|------|
-| `recProgram`（840） | 遍历程序，收集字段表 `FieldTab`（`addField` 现允许跨 data 同名，一名多格）并脱糖记录**构造/模式**。 |
-| `recStmt/desugarE/desugarP`（882/892/1015） | 语句/表达式/模式里的记录脱糖。`desugarE` 的 `App` 分支现在**只**脱糖记录构造 `$rec@`；字段访问 `$fld@`、更新 `$upd@` 保留为 marker，交给类型检查期解析（见 §10.8 `inferFieldAccess`）。 |
-| `recBuild`（956） | `Ctor{ f = v }` 构造翻译成位置构造子应用（按构造子名过滤字段，无歧义）。 |
-| `ctorFields/zipFields`（950/993） | 按构造子名取字段列表（`ctorFields` 遍历列表值表过滤 `fiCtor`）、构造参数配对。 |
-| `spanOf/badSpan`（921/1010） | 位置信息与报错辅助。（原 `fieldGet/recUpdate/lookupField/recUse/isMarker/oldTmp` 已随字段解析迁移到 Infer 而删除。） |
-| `parseAnnParam`（163） | 带类型标注的显式参数 `(x :: T)` → `ExplicitParam x (Just T)`。 |
-| `dataDeclsOf`（874） | 从程序里抽出所有 `DataDecl`（Qualify/Main 也用它）。 |
+| `recProgram`（998） | 遍历程序，收集字段表 `FieldTab`（`addField` 现允许跨 data 同名，一名多格）并脱糖记录**构造/模式**。 |
+| `mergePatternDefs/isCanonicalDef/equationParts/mergeGroup`（672/690/698/712） | **模式函数方程合并 pass**：在 `runProgWithAt` 里紧接 `recProgram` 之后、**SCC 分组之前**运行。把同一 parse 单元内同名、且至少一条为规范形（`$arg<j>` 参数 + 单臂 `Match`）的多条 `def` 合并成一个多方程 `Match`；校验元数/隐式参数一致。见 §2.6。 |
+| `recStmt/desugarE/desugarP`（1031/1041/1114） | 语句/表达式/模式里的记录脱糖。`desugarE` 的 `App` 分支现在**只**脱糖记录构造 `$rec@`；字段访问 `$fld@`、更新 `$upd@` 保留为 marker，交给类型检查期解析（见 §10.8 `inferFieldAccess`）。 |
+| `recBuild`（1086） | `Ctor{ f = v }` 构造翻译成位置构造子应用（按构造子名过滤字段，无歧义）。 |
+| `ctorFields/zipFields`（1080/1098） | 按构造子名取字段列表（`ctorFields` 遍历列表值表过滤 `fiCtor`）、构造参数配对。 |
+| `spanOf/badSpan`（1073/1109） | 位置信息与报错辅助。（原 `fieldGet/recUpdate/lookupField/recUse/isMarker/oldTmp` 已随字段解析迁移到 Infer 而删除。） |
+| `dataDeclsOf`（1023） | 从程序里抽出所有 `DataDecl`（Qualify/Main 也用它）。 |
+
+### 2.6 模式函数方程脱糖（A1，纯 Parser，不碰 TypeCheck/Eval）
+
+`def` 的参数可为模式，同名 `def` 可写多条方程。**全部在解析期脱糖成既有 `Match`**，因此推断/穷尽性/求值一律复用，`Param`/`Decl`/TypeCheck/Eval 均无改动。两步：
+
+- **Stage 1（单方程）** `parseDefArg`/`patternDef`：`parseDefArg` 把每个参数判成 `Left Param`（隐式 / `(x::T)` / 普通名）或 `Right P'`（真模式；`parsePatternArg` 拒绝裸变量与 `_` 并回溯，逐字保留旧 `def f x = ...` 行为）。只要有一个模式参数，`patternDef` 就把**全部显式参数**改名为新鲜 `$arg<j>`（`patternArgName`；用户写不出，因 `isVarFirst` 只允许小写/下划线开头），body 包成对「显式参数元组」的**单个** `Match`，每列一个模式（普通参数→`PVar 名`，标注参数把 `mty` 挪到 `$arg<j>` 上以保住 `(x::T)` 钉类型）；隐式参数原位保留、不进元组。无模式参数则原样返回 `Def`（零回归）。
+- **Stage 2（多方程）** `mergePatternDefs`：在 `runProgWithAt` 里紧接 `recProgram` 之后、返回给 TypeCheck/SCC **之前**运行，作用于 `[(行号, Statement)]`（保住错误定位）。按名字分组 `StmtDef`；某名字出现 ≥2 次**且**至少一条是规范形（`isCanonicalDef`：显式参数全 `$arg<j>` + body 单臂 `Match`）时，`mergeGroup` 把各方程的单臂拼成一个 `Match`（`equationParts` 还原每条的列模式与 body），臂序＝源码序（首个匹配胜出），跨方程穷尽性交给 `match`。合并结果放在**首条方程**位置、其余删除，故 0 起语句序号连续（与 `progRun` 索引一致）。
+
+关键取舍：**全普通参数的重名 `def` 不合并**（`any isCanonicalDef` 为假），保留既有 `DuplicateDef` 报错——同一 batch 内重名本就是错误，合并只把「模式方程」这一类替换掉，不动遮蔽语义；跨 batch（REPL 分行 / 重复 `:load`）仍是后定义遮蔽。元数不一致 → `different numbers of arguments`；隐式参数不一致 → `inconsistent implicit parameters`（均为 parse 期 `Left`）。合并早于 SCC，故递归/互递归照常打结。
 
 ---
 
@@ -665,7 +677,8 @@ V'（运行时值） + OutputEvent（Console 输出）
 10. **合成字段 ability 名带 `$` 前缀**（`$get_x`/`$set_x`）：`usedFields` 收集时必须跳过 `$`-前缀，否则跨批会 `$get_$get_x` 无限增殖。字典是现场构造的裸函数，不是 ability 记录——别试图按 ability 记录去 `match` 它。
 11. **参数标注 `(x :: T)` 在推断 body 之前 unify**（Infer `inferDeclBodyPrepared`）：顺序很关键——先钉住参数类型，body 里的字段访问才看到具体类型、走单态。别挪到 body 之后。
 12. **Spec.hs 只启用了 `OverloadedStrings`**（没有 `LambdaCase`）：写测试用 `\r -> case r of`，别用 `\case`。
-13. 测试：`cabal test`；黄金测试：`bash test/run-golden.sh`（可用 `INTERP=` 指定 exe 路径）。当前基线 **314 examples / 0 failures**。
+13. 测试：`cabal test`；黄金测试：`bash test/run-golden.sh`（可用 `INTERP=` 指定 exe 路径）。当前基线 **340 examples / 0 failures**。
+14. **模式函数方程是纯解析期脱糖**（§2.6）：`def` 的模式参数与多方程在 `parseDef`/`mergePatternDefs` 里变成既有 `Match`，`Param`/`Decl`/TypeCheck/Eval 都不认「模式参数」这回事。改这块别去动 TypeCheck；`mergePatternDefs` 必须留在 `recProgram` 之后、返回 TypeCheck 之前（早于 SCC）。新鲜名 `$arg<j>` 靠 `isVarFirst` 排除 `$` 保证用户写不出——改标识符规则时留意别放开了 `$`。合并只对「至少一条模式方程」的同名组生效；全普通重名仍走 `DuplicateDef`，别顺手把它也合并了。
 
 ---
 

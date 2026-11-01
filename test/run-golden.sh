@@ -166,6 +166,11 @@ check test.txt test/expected.txt "基线（test.txt）"
 
 check test/parse-errors.txt test/parse-errors.expected.txt "解析错误（test/parse-errors.txt）"
 
+# 模块 × 字段多态：导入两个各带同名 `name` 字段的模块，验证按 scrutinee 类型解析、
+# 字段更新保留未改字段、以及多态 `getn r = r.name` 作用于导入类型（DN-004 的实现）。
+# fixture：test/modfield-a.txt、test/modfield-b.txt（被 test/modfield.txt import）。
+check test/modfield.txt test/modfield.expected.txt "模块×字段多态（test/modfield.txt）"
+
 # ---------------------------------------------------------------------------
 # 已知缺陷：这里的"失败"是预期的
 # ---------------------------------------------------------------------------
