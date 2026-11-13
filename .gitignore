@@ -1,6 +1,7 @@
 dist-newstyle/
 node_modules/
 build-tmp/
+build-autoimp/
 
 TODO/
 AGENTS/
