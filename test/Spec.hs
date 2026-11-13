@@ -15,6 +15,7 @@ module Main where
 
 import Interp.Types
 import Interp.Parser (run, runProg, runProgWith, maskComments)
+import Interp.Synonym (expandProgram)
 import Interp.TypeCheck (typeChecker, programChecker, buildProgramDEnv, mergeDEnv)
 import Interp.Eval (evalwDepth, evalCheckedProgram)
 import Interp.Builtin (initSession)
@@ -118,6 +119,7 @@ data ProgRes = ProgRes
     , prImp  :: IFrame    -- ^ 隐式参数候选栈（implicit def），跨批保留
     , prFix  :: FixTab    -- ^ 运算符 fixity 表，跨批保留
     , prFld  :: FieldTab  -- ^ 记录字段表，跨批保留（丢了它上一批的 data 字段就废了）
+    , prSyns :: SynTable  -- ^ 类型同义词表，跨批保留
     , prTys  :: M.Map Int StmtTy
     , prVals :: M.Map Int (Either (Located EvalError) V')
     }
@@ -139,13 +141,14 @@ instance Show ProgRes where
         <> ", prImp = <" <> show (length (prImp s)) <> " implicits>"
         <> ", prFix = <" <> show (M.size (prFix s)) <> " fixities>"
         <> ", prFld = <" <> show (M.size (prFld s)) <> " fields>"
+        <> ", prSyns = <" <> show (M.size (prSyns s)) <> " synonyms>"
         <> ", prTys = " <> show (prTys s)
         <> ", prVals = <" <> show (M.size (prVals s)) <> " values> }"
 
 -- | 空会话 = 只有内置函数的起点，和 app/Main.hs 用 initSession 起的会话一致。
 emptyProg :: ProgRes
 emptyProg = ProgRes (sTEnv initSession) (sEnv initSession) (sNext initSession) (sDEnv initSession)
-                   (sImp initSession) (sFixities initSession) (sFields initSession) M.empty M.empty
+                   (sImp initSession) (sFixities initSession) (sFields initSession) (sSyns initSession) M.empty M.empty
 
 -- | 跑一段源码，返回新的会话。任一步失败就 Left（带上渲染好的消息）。
 --
@@ -155,48 +158,53 @@ progRun :: ProgRes -> Text -> Either Text ProgRes
 progRun s src = case runProgWith (Tabs (prFix s) (prFld s)) src of
     Left perr -> Left ("Parse error: " <> perr)
     Right (tb, lprs) ->
-        let prs = map snd lprs
-            -- 与 app/Main.hs 的 execBatch 完全同构：用 buildProgramDEnv（会登记
-            -- ability/effect/operation，buildDEnv 不会）构建本批 denv，再 mergeDEnv
-            -- 到上一批之上，结果只用于存入新会话。programChecker 只接收【上一批】的
-            -- prDEnv s —— 本批 data 由它内部自行合并；若在这里预先并入本批再传进去，
-            -- DN-013 的重复声明检查会把本批 data 误判成"已存在"而报 Duplicate。
-            denv = mergeDEnv (buildProgramDEnv prs) (prDEnv s)
-            (tcRes, n') = runState (runExceptT (runReaderT (programChecker (prTEnv s) (prImp s) prs) (prDEnv s))) (prNext s)
-        in case tcRes of
-            -- ⚠️ 注意实参顺序：renderLocated 的实现是 (batchName, src)，
-            -- 而 prettyTypeErrorWith 的签名却写成 (src, batchName) —— 两者都是 Text，
-            -- 编译器分不出来。这里必须按【实现】的顺序传：batchName 在前。
-            -- Spec 里的 span 名是 runProg 用的 ""，所以插入符照常渲染。
-            Left terr -> Left ("Type error: " <> prettyTypeErrorWith "" src terr)
-            Right checked -> case defFailure src (cTypes checked) of
-                -- 一个 def 没通过（或因为依赖失败而没检查），这一批就不算成功。
-                -- 和 app/Main.hs 的 execBatch 同构：只报错，不求值。
-                Just msg -> Left ("Type error: " <> msg)
-                Nothing ->
-                    let tenv' = cTEnv checked
-                        tys   = cTypes checked
-                        -- ⚠️ 求值必须用 **elaborate 过的** cProgram，不是原始 prs：
-                        --    implicit parameters 那轮之后，类型检查器会把字典实参
-                        --    注入到 AST 里（Var 的 scheme 带 Pred 时前面补 ImpHole 并
-                        --    在 closeBinding 里替换成隐藏参数/候选）。拿原始 prs 求值会
-                        --    在需要字典的地方报 unbound variable。
-                        --    和 app/Main.hs 的 execBatch'（用 cProgram checked）一致。
-                        (evRes, _) = runState
-                            (runReaderT (runExceptT (evalCheckedProgram checked)) (prEnv s)) emptyRuntime
-                    in case evRes of
-                        Left eerr -> Left ("Eval error: " <> prettyEvalErrorWith "" src eerr)
-                        Right (env', vals) -> Right ProgRes
-                            { prTEnv = M.union tenv' (prTEnv s)   -- 新定义遮蔽旧定义
-                            , prEnv  = env'
-                            , prNext = n'
-                            , prDEnv = denv
-                            , prImp  = cIFrame checked <> filter (`notElem` cIFrame checked) (prImp s)
-                            , prFix  = tbFix tb
-                            , prFld  = tbFld tb
-                            , prTys  = tys
-                            , prVals = vals
-                            }
+        -- 与 app/Main.hs 的 execBatch 同构：先展开类型同义词（跨批累积 syns）。
+        case expandProgram (prSyns s) (map snd lprs) of
+            Left msg -> Left ("Type error: " <> msg)
+            Right (syns', prs) ->
+                let
+                    -- 与 app/Main.hs 的 execBatch 完全同构：用 buildProgramDEnv（会登记
+                    -- ability/effect/operation，buildDEnv 不会）构建本批 denv，再 mergeDEnv
+                    -- 到上一批之上，结果只用于存入新会话。programChecker 只接收【上一批】的
+                    -- prDEnv s —— 本批 data 由它内部自行合并；若在这里预先并入本批再传进去，
+                    -- DN-013 的重复声明检查会把本批 data 误判成"已存在"而报 Duplicate。
+                    denv = mergeDEnv (buildProgramDEnv prs) (prDEnv s)
+                    (tcRes, n') = runState (runExceptT (runReaderT (programChecker (prTEnv s) (prImp s) prs) (prDEnv s))) (prNext s)
+                in case tcRes of
+                    -- ⚠️ 注意实参顺序：renderLocated 的实现是 (batchName, src)，
+                    -- 而 prettyTypeErrorWith 的签名却写成 (src, batchName) —— 两者都是 Text，
+                    -- 编译器分不出来。这里必须按【实现】的顺序传：batchName 在前。
+                    -- Spec 里的 span 名是 runProg 用的 ""，所以插入符照常渲染。
+                    Left terr -> Left ("Type error: " <> prettyTypeErrorWith "" src terr)
+                    Right checked -> case defFailure src (cTypes checked) of
+                        -- 一个 def 没通过（或因为依赖失败而没检查），这一批就不算成功。
+                        -- 和 app/Main.hs 的 execBatch 同构：只报错，不求值。
+                        Just msg -> Left ("Type error: " <> msg)
+                        Nothing ->
+                            let tenv' = cTEnv checked
+                                tys   = cTypes checked
+                                -- ⚠️ 求值必须用 **elaborate 过的** cProgram，不是原始 prs：
+                                --    implicit parameters 那轮之后，类型检查器会把字典实参
+                                --    注入到 AST 里（Var 的 scheme 带 Pred 时前面补 ImpHole 并
+                                --    在 closeBinding 里替换成隐藏参数/候选）。拿原始 prs 求值会
+                                --    在需要字典的地方报 unbound variable。
+                                --    和 app/Main.hs 的 execBatch'（用 cProgram checked）一致。
+                                (evRes, _) = runState
+                                    (runReaderT (runExceptT (evalCheckedProgram checked)) (prEnv s)) emptyRuntime
+                            in case evRes of
+                                Left eerr -> Left ("Eval error: " <> prettyEvalErrorWith "" src eerr)
+                                Right (env', vals) -> Right ProgRes
+                                    { prTEnv = M.union tenv' (prTEnv s)   -- 新定义遮蔽旧定义
+                                    , prEnv  = env'
+                                    , prNext = n'
+                                    , prDEnv = denv
+                                    , prImp  = cIFrame checked <> filter (`notElem` cIFrame checked) (prImp s)
+                                    , prFix  = tbFix tb
+                                    , prFld  = tbFld tb
+                                    , prSyns = syns'
+                                    , prTys  = tys
+                                    , prVals = vals
+                                    }
 
 -- | per-SCC 恢复（2026-09-28）之后，一批里有一个坏 def 不再让 programChecker
 --   整体 Left —— 它返回 Right，把每个 def 的结果分别放进 prTys，于是一批里的
@@ -255,7 +263,7 @@ okProg src = case progRun emptyProg src of
         expectationFailure ("不该出错：" <> T.unpack e)
         return emptyProg
 
--- | 把 utils/prelude.txt 跑进一个会话。
+-- | 把 utils/prelude.itr 跑进一个会话。
 --
 --   2026-09-30 排查轮加：隐式参数那一组需要 prelude 里的 `data Ord` / `Ordering`
 --   与 `implicit def ordInt` 真的在会话里。读失败（比如从别的目录跑测试）
@@ -273,7 +281,7 @@ okPrelude = case progRun emptyProg preludeText of
 --   也没有可观察的副作用。用它是因为 `progRun` 系列都是纯函数，而这一组
 --   断言需要 prelude 的类型/候选在会话里。
 preludeText :: Text
-preludeText = T.pack (unsafePerformIO (SIO.readFile "utils/prelude.txt"))
+preludeText = T.pack (unsafePerformIO (SIO.readFile "utils/prelude.itr"))
 {-# NOINLINE preludeText #-}
 
 -- | 「带 prelude 的 progRun」：先吃 prelude，再跑这一段。
@@ -1843,15 +1851,15 @@ spec = do
         st <- okProgP src
         stmtVal 1 st `shouldBe` "42"
 
-    it "FileIO handler：readFile 的续体接受文件内容字符串（回归：曾因 readFile 被误标成 Either String Unit 而拒绝）" $ do
+    it "FileIO handler：readFileRaw 的续体接受文件内容字符串（回归：曾因 readFileRaw 被误标成 Either String Unit 而拒绝）" $ do
         let src = "def comp u = do {\n\
-                  \    c = readFile \"whatever.txt\";\n\
+                  \    c = readFileRaw \"whatever.txt\";\n\
                   \    match c with Left e -> \"err\" | Right content -> content\n\
                   \};\n\
                   \handle FileIO in comp Unit with {\n\
                   \    return x -> x;\n\
-                  \    readFile p res -> res (Right \"mocked\");\n\
-                  \    writeFile t res -> res (Right Unit)\n\
+                  \    readFileRaw p res -> res (Right \"mocked\");\n\
+                  \    writeFileRaw t res -> res (Right Unit)\n\
                   \};"
         st <- okProgP src
         stmtVal 1 st `shouldBe` "\"mocked\""

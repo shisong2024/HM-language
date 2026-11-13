@@ -19,7 +19,7 @@ import qualified Data.Set as S
 
 import Control.Monad (foldM, forM, forM_, when)
 import Control.Monad.Error.Class (MonadError (throwError))
-import Control.Monad.State (get)
+import Control.Monad.State (get, modify)
 import Control.Monad.Reader (MonadReader (ask), local)
 
 import Data.Set (Set)
@@ -34,7 +34,7 @@ import Interp.TypeCheck.Declarations
 import Interp.TypeCheck.Elaboration
 import Interp.TypeCheck.Implicit
 import Interp.TypeCheck.Infer
-import Interp.Pretty (tick)
+import Interp.Pretty (tick, normalizeT, spanStart, spanEnd)
 import Data.Maybe (isJust)
 
 sccChecker :: Checker m => TEnv -> [Binding] -> m (TSub, TEnv)
@@ -75,7 +75,7 @@ programChecker outT outI p = withInferRollback $ do
             Just prior | prior /= d -> throwError $ Located Nothing $ HandleError "effect operation interface changed in a live scope"
             _ -> return ()
         let otherOps = [o | oldDecl <- M.elems (denvOperations old),edName oldDecl /= edName d,(o,_) <- edOperations oldDecl]
-        forM_ (edOperations d) $ \(o,_) -> when (o `elem` otherOps || o `elem` ["putStr","putStrLn","readFile","writeFile"]) $
+        forM_ (edOperations d) $ \(o,_) -> when (o `elem` otherOps || o `elem` ["putStr","putStrLn","readFileRaw","writeFileRaw"]) $
             throwError $ Located Nothing $ DuplicateDef o
     let base = mergeDEnv (buildProgramDEnv p) old
         -- 为所有已知字段名合成 getter/setter ability（字段多态的约束类型头）。
@@ -90,6 +90,8 @@ programChecker outT outI p = withInferRollback $ do
 
 programCheckerCore :: Checker m => TEnv -> IFrame -> Program -> m CProgram
 programCheckerCore outerT outerI program = do
+    -- 每批清空 hover 记录，避免跨批/跨会话残留。
+    modify (\s -> s { spanTypes = [] })
     let datas = dataDeclsOf program
         ctorEnv = M.unions (map ctorSchemes datas)
         oprEnv = M.unions [operationSchemes d | StmtOperations d <- program]
@@ -108,7 +110,7 @@ programCheckerCore outerT outerI program = do
 
     provTs <- mapM (const fresh) ordNames
     let provT = M.fromList [(n, Forall S.empty [] t) | (n, t) <- zip ordNames provTs]
-    (_, bs, res, fd) <- sccCheckerElab outer [outerI] ordinaryDecls
+    (ordSub, bs, res, fd) <- sccCheckerElab outer [outerI] ordinaryDecls
 
     (impBingdings, ordBindings, impT, defRes, failed) <-
         if null implicitDecls then return ([], bs, M.empty, res, fd)
@@ -134,6 +136,10 @@ programCheckerCore outerT outerI program = do
             [] -> do
                 r <- tryInfer $ do
                     rr <- inferExpr env scope e
+                    -- 顶层表达式的替换不属于 def 那趟的 ordSub；就地应用到已记录的
+                    -- span 类型（对无关变量是 no-op，因为类型变量 id 全局唯一）。
+                    -- 否则 hover 会留下未解析的类型变量（如 f 1 里 f 的实例化类型）。
+                    modify (\st -> st { spanTypes = [(sp, apply (irSub rr) ty) | (sp, ty) <- spanTypes st] })
                     let ws = map (applyWanted (irSub rr)) (irWanted rr)
                     solved <- forM ws $ \w -> resolveWanted env w <&> (wtdHole w,)
                     e' <- case fillHoles (M.fromList solved) (irExpr rr) of
@@ -146,6 +152,17 @@ programCheckerCore outerT outerI program = do
                         ( freezeType st (apply (irSub rr) (irType rr)), e'
                         , resolveEff st (applyEff (irSub rr) (irNow rr)))
                 return (i, r)
+
+    -- 取本批收集的 span 类型（定义体 + 顶层表达式），用普通定义那趟的最终替换归一化。
+    rawSpans <- spanTypes <$> get
+    -- 同一 span 可能因重推断被记多次；按 span 去重，保留最新（rawSpans 前插、最前最新，
+    -- 故 reverse 后用 fromListWith const 让最后插入者胜出）。
+    let spanTypesN = M.elems $ M.fromListWith const
+            [ ((sl, sc, el, ec), (sp, normalizeT (apply ordSub ty)))
+            | (sp, ty) <- reverse rawSpans
+            , let (sl, sc) = spanStart sp
+                  (el, ec) = spanEnd sp
+            ]
 
     let bodyByName = M.fromList
             [(cName b, cBody b) | b <- allBindings]
@@ -181,6 +198,7 @@ programCheckerCore outerT outerI program = do
         , cEffects = M.fromList [(i, e) | (i, Right (_, _, e)) <- exprRes]
             <> M.mapMaybe (\case TyDef _ sch -> Just (sInitEff sch); _ -> Nothing) typeMap
         , cIFrame  = impNames
+        , cSpanTypes = spanTypesN
         }
 
 sccCheckerElab :: Checker m => TEnv -> IEnv -> [(Bool, Decl)] -> m (TSub, [CBinding], M.Map Text StmtTy, Set Text)

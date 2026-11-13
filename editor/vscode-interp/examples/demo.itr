@@ -1,0 +1,67 @@
+-- demo.itr — 语法高亮 / 补全 / snippets 展示样例
+-- 重在覆盖各种语法构造；不保证整段能直接 :load 运行（部分为语法演示）。
+
+import "utils/data/Map.txt" as M;
+
+-- data：多构造子 + record + 类型参数
+data Shape  = Circle Int | Rect Int Int;
+data Person = Person { name :: String, age :: Int };
+data Tree a = Leaf | Node a (Tree a) (Tree a);
+
+-- ability（接口）与 implicit（实例）
+ability HasName a = HasName { getName :: a -> String };
+implicit def personHasName = HasName { getName = lambda p -> p.name } :: HasName Person;
+
+-- effect（带操作的参数化 effect）
+effect State s { get :: Unit -> s, set :: s -> Unit };
+
+-- 模式函数方程（A1）：参数直接写模式，同名多条合并
+def area (Circle r)  = r * r;
+def area (Rect w h)  = w * h;
+
+def len []       = 0;
+def len (x : xs) = 1 + len xs;
+
+-- 参数类型标注 (x :: T)：把字段访问钉成单态
+def nameOf (p :: Person) = p.name;
+
+-- 字段多态：任何带 name 字段的 record 都可用
+def anyName r = r.name;
+
+-- guard 块：按顺序取第一个成立分支，else 兜底
+def classify n = guard {
+    n < 0  -> "neg";
+    n == 0 -> "zero";
+    else   -> "pos"
+};
+
+-- match / let / lambda / if
+def label s = match s with
+    Circle r  -> "circle"
+  | Rect _ _  -> "rect";
+
+def twice f x = f (f x);
+def inc = lambda n -> n + 1;
+def abs n = if n < 0 then 0 - n else n;
+
+-- do 顺序块 + 深层 handler
+def counted = handle State Int in do {
+    x = get Unit;
+    set (x + 1);
+    get Unit
+} with {
+    return v -> v;
+    get Unit resume -> resume 0;
+    set v resume -> resume Unit
+};
+
+-- 运算符也可自定义
+infixl 5 <+>;
+def (<+>) []       ys = ys;
+def (<+>) (x : xs) ys = x : (xs <+> ys);
+
+def main = do {
+    putStrLn (classify (-3));
+    putStrLn (show (area (Rect 3 4)));
+    putStrLn (show (len [1, 2, 3]))
+};

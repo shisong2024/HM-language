@@ -59,7 +59,13 @@ inferExpr env ienv e = do
     r <- inferExprCore env ienv e
     r1 <- resolveFieldWanted r
     (u, now) <- normalizeEff (irNow r1)
-    return (applyInfer u r1) { irNow = applyEff u now }
+    let r2 = (applyInfer u r1) { irNow = applyEff u now }
+    -- 编辑器 hover：记录每个带 span 的节点的推断类型（原始类型变量，最后由
+    -- programCheckerCore 用该批的最终替换统一 apply + normalizeT）。
+    case e of
+        At sp _ -> modify (\s -> s { spanTypes = (sp, irType r2) : spanTypes s })
+        _       -> return ()
+    return r2
 
 inferExprCore :: Checker m => TEnv -> IEnv -> E' -> m InferRes
 inferExprCore env ienv e = case e of

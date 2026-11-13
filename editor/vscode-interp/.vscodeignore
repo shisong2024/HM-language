@@ -1,0 +1,4 @@
+.vscode/**
+update.sh
+.vscodeignore
+**/*.vsix

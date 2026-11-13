@@ -420,5 +420,8 @@ errLine = \case
 spanStart :: Span -> (Int, Int)
 spanStart (Span s _) = (unPos (sourceLine s), unPos (sourceColumn s))
 
+spanEnd :: Span -> (Int, Int)
+spanEnd (Span _ e) = (unPos (sourceLine e), unPos (sourceColumn e))
+
 tick :: Text -> Text
 tick n = "`" <> n <> "`"

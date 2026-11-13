@@ -241,8 +241,11 @@ freeVars = \case
 
 deps :: Program -> [(Decl, Text, [Text])]
 deps prs = 
-    [ (d, n, filter (`elem` [na | StmtDef (Def na _ _) <- prs]) (S.toList (freeVars b)))
-    | (StmtDef d@(Def n _ b)) <- prs
+    -- 依赖 = body 的自由变量去掉本 def 的参数（否则参数名若与某个顶层 def 同名，
+    -- 会被误判为依赖，和那个 def 形成假循环、把双方都按单态推断）。
+    [ (d, n, filter (`elem` [na | StmtDef (Def na _ _) <- prs])
+            (S.toList (freeVars b `S.difference` S.fromList (map paramName ps))))
+    | (StmtDef d@(Def n ps b)) <- prs
     ]
 
 flatten :: SCC Decl -> [Decl]

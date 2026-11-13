@@ -1,2 +1,0 @@
-def eq=Ord {cmp'=lambda x y->EQ}::Ord Int;
-def f=min; f @{ord0=eq} 1 2;

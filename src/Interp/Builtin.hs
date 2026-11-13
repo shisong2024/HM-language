@@ -17,8 +17,8 @@ builtinEnv = M.fromList
     , ("intCompare", VPrim "intCompare" 2 [])
     , ("putStr", VPrim "putStr" 1 [])
     , ("putStrLn", VPrim "putStrLn" 1 [])
-    , ("readFile", VOperation "FileIO" "readFile")
-    , ("writeFile", VOperation "FileIO" "writeFile")
+    , ("readFileRaw", VOperation "FileIO" "readFileRaw")
+    , ("writeFileRaw", VOperation "FileIO" "writeFileRaw")
     , ("$fieldErr", VPrim "$fieldErr" 2 [])
     ]
 
@@ -32,8 +32,8 @@ builtinTEnv = M.fromList
     , ("intCompare", intCompareTy)
     , ("putStr", outputTy)
     , ("putStrLn", outputTy)
-    , ("readFile", readFileTy)
-    , ("writeFile", writeFileTy)
+    , ("readFileRaw", readFileTy)
+    , ("writeFileRaw", writeFileTy)
     , ("$fieldErr", fieldErrTy)
     ]
 
@@ -85,7 +85,7 @@ emptyDEnv :: DEnv
 emptyDEnv = DEnv M.empty M.empty S.empty (S.fromList ["Console", "FileIO"]) M.empty M.empty
 
 emptyCounter :: Int -> Counter
-emptyCounter n = Counter n M.empty [] M.empty S.empty
+emptyCounter n = Counter n M.empty [] M.empty S.empty []
 
 consoleEff :: Eff
 consoleEff = Eff (S.singleton "Console") S.empty
@@ -94,11 +94,11 @@ fileEff :: Eff
 fileEff = Eff (S.singleton "FileIO") S.empty
 
 -- 内置宿主 effect 的操作签名：Console / FileIO 全项目只此一份。
--- 它同时喂两处——builtinTEnv（自由出现的 putStr / readFile… 的类型）与
+-- 它同时喂两处——builtinTEnv（自由出现的 putStr / readFileRaw… 的类型）与
 -- handler 推断（Interp.TypeCheck.Infer.inferHandler 里 Console/FileIO 的兜底
--- EffDecl）。此前两处各写各的字面量，readFile 的返回类型因此漂移过：
+-- EffDecl）。此前两处各写各的字面量，readFileRaw 的返回类型因此漂移过：
 -- handler 侧误标成 Either String Unit，而宿主实际返回文件内容
--- Either String String，导致 `handle FileIO` 里 readFile 的续体拒绝字符串。
+-- Either String String，导致 `handle FileIO` 里 readFileRaw 的续体拒绝字符串。
 putStrOpTy :: T'
 putStrOpTy = TFunc TString consoleEff (TCon "Unit" [])
 
@@ -112,4 +112,4 @@ consoleEffDecl :: EffDecl
 consoleEffDecl = EffDecl "Console" [] [("putStr", putStrOpTy), ("putStrLn", putStrOpTy)]
 
 fileIOEffDecl :: EffDecl
-fileIOEffDecl = EffDecl "FileIO" [] [("readFile", readFileOpTy), ("writeFile", writeFileOpTy)]
+fileIOEffDecl = EffDecl "FileIO" [] [("readFileRaw", readFileOpTy), ("writeFileRaw", writeFileOpTy)]

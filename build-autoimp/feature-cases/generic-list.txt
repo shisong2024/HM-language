@@ -1,1 +1,0 @@
-def f xs=map show xs; f [1,2]; f [true];

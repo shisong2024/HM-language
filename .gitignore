@@ -17,4 +17,5 @@ test/rev/
 
 lang.txt
 test.txt
+_*.itr
 _*.txt

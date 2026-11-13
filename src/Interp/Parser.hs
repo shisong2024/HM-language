@@ -349,7 +349,11 @@ parseOpr tab l = withSpan $ parseUnary tab >>= \t -> lexeme (loop t Nothing)
                 (fx, nm, mk) <- choice $
                     [ lexeme (try (string s <* notFollowedBy (satisfy isOpChar))) $> (opInfo op, s, BOpr op)
                     | (s, op) <- opTable ]
-                    <> [ lexeme (try (string s <* notFollowedBy (satisfy isOpChar))) $> (fx, s, App . App (Var s))
+                    <> [ do
+                            sp <- spanOfOp s
+                            -- 给运算符本身一个 span（At 包裹 Var），这样悬停到 `$` 等
+                            -- 用户运算符时能显示它在该位置的实例化类型，而不是外层表达式。
+                            return (fx, s, \a b -> App (App (At sp (Var s)) a) b)
                        | (s, fx) <- M.toList (tbFix tab) ]
                 guard (fixLev fx >= l)
                 notFollowedBy (char ')')
@@ -362,6 +366,14 @@ parseOpr tab l = withSpan $ parseUnary tab >>= \t -> lexeme (loop t Nothing)
                     let nl = if fixAssoc fx == AssocR then fixLev fx else fixLev fx + 1
                     rhs <- parseOpr tab nl
                     loop (mk lhs rhs) (Just (nm, fixAssoc fx))
+
+        -- 运算符 token 的 span（末端可能含尾随空白，输出时会裁掉）。
+        spanOfOp :: Text -> Parser Span
+        spanOfOp s = do
+            start <- getSourcePos
+            _ <- lexeme (try (string s <* notFollowedBy (satisfy isOpChar)))
+            end <- getSourcePos
+            return (Span start end)
 
 parseLambda :: Tabs -> Parser E'
 parseLambda tab = withSpan $ do

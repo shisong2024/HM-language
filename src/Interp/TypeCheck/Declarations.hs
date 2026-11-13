@@ -138,8 +138,8 @@ setterAbility x = "$set_" <> x
 
 -- | 从一个约束类型头名反解出字段名（若是合成字段 ability）。
 getterFieldOf, setterFieldOf :: Text -> Maybe Text
-getterFieldOf n = T.stripPrefix "$get_" n
-setterFieldOf n = T.stripPrefix "$set_" n
+getterFieldOf = T.stripPrefix "$get_"
+setterFieldOf = T.stripPrefix "$set_"
 
 isFieldAbilityName :: Text -> Bool
 isFieldAbilityName n = "$get_" `T.isPrefixOf` n || "$set_" `T.isPrefixOf` n

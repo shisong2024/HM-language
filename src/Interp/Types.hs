@@ -192,6 +192,8 @@ data CProgram = CProgram
     , cProgram :: Program
     , cEffects :: Map Int Eff
     , cIFrame  :: IFrame
+    -- ^ 编辑器 hover 用：[(span, 归一化后的类型)]，按最内层 span 供编辑器查询。
+    , cSpanTypes :: [(Span, T')]
     } deriving (Show, Eq)
 
 data Eff = EffRow
@@ -217,6 +219,9 @@ data Counter = Counter
     , effRels :: [(Eff, Eff)]
     , effTypeSub :: TSub
     , effParamRows :: Set Int
+    -- ^ 编辑器 hover 用：记录带 span 的表达式在推断时得到的类型（原始、未替换；
+    --   由 programCheckerCore 用最终替换 + normalizeT 归一化后放进 CProgram.cSpanTypes）。
+    , spanTypes :: [(Span, T')]
     } deriving (Show, Eq)
 
 data TypeError

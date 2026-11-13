@@ -1,0 +1,6 @@
+-- hover-demo.itr — 把鼠标停在任意表达式上即可看到它的类型
+-- （保存后 / 打开时扩展会用 `interp --check-types` 生成类型索引）
+
+data Person = Person { name :: String, age :: Int };
+data Shape = Shape { name :: String, shape :: Int };
+

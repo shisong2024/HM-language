@@ -16,6 +16,8 @@ import qualified Data.Text.IO as TIO
 import qualified Data.Set as S
 import qualified Data.Map as M
 import qualified Data.Sequence as Seq
+import Data.Char (isSpace)
+import Text.Read (readMaybe)
 
 import Control.Monad (forM_, unless, when, foldM)
 import Control.Monad.Reader (runReaderT)
@@ -42,11 +44,13 @@ main = do
     args <- getArgs
     base <- withPrelude initSession
     case args of
+        ["--check-types", path] -> checkTypesFile base path
+        ["--check-json",  path] -> checkTypesFile base path
         [path] -> runFile base path
         []     -> do
             TIO.putStrLn "HM interpreter. Type :q to quit."
             loop base base
-        _      -> TIO.putStrLn "Usage: interp [file]"
+        _      -> TIO.putStrLn "Usage: interp [file] | interp --check-types <file>"
 
 loop :: Session -> Session -> IO ()
 loop base s = do
@@ -78,6 +82,193 @@ runFile :: Session -> FilePath -> IO ()
 runFile base path = do
     (_, ok) <- loadScript True base base path
     unless ok $ exitWith (ExitFailure 1)
+
+-- ============================================================
+-- 编辑器支持：interp --check-types <file>
+-- 只做解析 + 导入 + 类型检查（不求值、无副作用），把每个带 span 的表达式类型
+-- 输出成一行 JSON，供 VS Code 扩展做“悬停显示类型”。见 docs/DesignNotes.md DN-009。
+-- ============================================================
+checkTypesFile :: Session -> FilePath -> IO ()
+checkTypesFile base path = do
+    -- 若检查的就是 prelude 文件本身，不能再叠一层“已加载的 prelude”，
+    -- 否则它自己声明的 data Unit 等会撞成 Duplicate data declaration。
+    preludeSelf <- sameFile path preludePath
+    let base0 = if preludeSelf then initSession else base
+    src <- readFileSafe path
+    case src of
+        Left msg ->
+            emitCheckJson "" [] [] Nothing
+                [(Just (1, 1, 1, 1), "Cannot read " <> T.pack path <> " : " <> msg)]
+        Right content -> do
+            let parsedImps = [(i, parseImportLineText path l) | (i, l) <- importLinesWithNo content]
+            (s1, impDiags) <- loadImportsBestEffort base0 (dirOf path) parsedImps
+            case runProgWithAt path (Tabs (sFixities s1) (sFields s1)) (blanckImportLines content) of
+                Left perr ->
+                    let dspan = fmap (\(ln, col) -> (ln, col, ln, col + 1)) (parseErrPos perr)
+                    in emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
+                         ((dspan, "Parse Error:\n" <> perr) : impDiags)
+                Right (_tb, lprs) ->
+                    case expandProgram (sSyns s1) (map snd lprs) of
+                        Left msg -> emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
+                                        ((Nothing, msg) : impDiags)
+                        Right (_syns, prs) -> do
+                            let (tcRes, _n) = runState
+                                    (runExceptT (runReaderT
+                                        (programChecker (sTEnv s1) (sImp s1) prs)
+                                        (sDEnv s1)))
+                                    (sNext s1)
+                            case tcRes of
+                                Left terr ->
+                                    emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
+                                        (diagOfLocated content terr : impDiags)
+                                Right checked -> do
+                                    let defsList =
+                                            [ (line, n, prettyS' sch)
+                                            | (i, ((line, stmt), _)) <- zip [0..] (zip lprs prs)
+                                            , n <- case stmt of
+                                                StmtDef (Def nm _ _) -> [nm]
+                                                StmtImp (Def nm _ _) -> [nm]
+                                                _ -> []
+                                            , Just (TyDef _ sch) <- [M.lookup i (cTypes checked)]
+                                            ]
+                                    emitCheckJson content defsList
+                                        (symbolsOf s1 (Just checked)) (Just checked) impDiags
+
+-- | 带行号的 import 行（与 importLines 同判定，保留行号供诊断定位）。
+importLinesWithNo :: Text -> [(Int, Text)]
+importLinesWithNo t =
+    [ (i, T.strip l)
+    | (i, l) <- zip [1..] (T.lines (maskComments t))
+    , Just _ <- [T.stripPrefix "import " (T.stripStart l)]
+    ]
+
+-- | 尽力加载 import：失败的收集成诊断（定位到 import 行），成功的照常应用；
+-- 坏一个 import 不再让整文件失去类型信息（B）。
+loadImportsBestEffort :: Session -> FilePath -> [(Int, Either Text ImportDecl)]
+                      -> IO (Session, [(Maybe (Int, Int, Int, Int), Text)])
+loadImportsBestEffort base dir = go base []
+  where
+    atLine i = Just (i, 1, i, 1)
+    go s acc [] = return (s, reverse acc)
+    go s acc ((i, Left e) : rest) =
+        go s ((atLine i, "Import Error: " <> e) : acc) rest
+    go s acc ((i, Right (ImportDecl p a)) : rest) = do
+        resolved <- resolveImportPath dir p
+        case checkImportTarget s a resolved of
+            Left err -> go s ((atLine i, "Import Error: " <> err) : acc) rest
+            Right () -> do
+                r <- loadModule False base [] a p resolved
+                case r of
+                    Left err -> go s ((atLine i, "Import Error: " <> err) : acc) rest
+                    Right (ref, view) -> case applyView True s ref view of
+                        Left err -> go s ((atLine i, "Import Error: " <> err) : acc) rest
+                        Right s' -> go s' acc rest
+
+-- | 从 Megaparsec 错误文本首行 @path:line:col:@ 取 (line, col)。
+parseErrPos :: Text -> Maybe (Int, Int)
+parseErrPos msg = case T.lines msg of
+    (l0 : _) -> case reverse (T.splitOn ":" l0) of
+        (_ : c : ln : _) -> (,) <$> readMaybe (T.unpack ln) <*> readMaybe (T.unpack c)
+        _                -> Nothing
+    _ -> Nothing
+
+emitCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, Text)] -> Maybe CProgram
+              -> [(Maybe (Int, Int, Int, Int), Text)] -> IO ()
+emitCheckJson content defsList symbolsList mc extraDiags =
+    TIO.putStrLn (renderCheckJson content defsList symbolsList extraDiags mc)
+
+-- | 本文件可见的所有名字及其泛化 scheme：本文件定义（含构造子/操作）覆盖
+-- prelude / import 的同名条目，供 hover 显示“定义处泛化类型”。
+symbolsOf :: Session -> Maybe CProgram -> [(Text, Text)]
+symbolsOf s mc =
+    [ (n, prettyS' sch)
+    | (n, sch) <- M.toList env ]
+  where
+    env = case mc of
+        Just c  -> M.union (cTEnv c) (sTEnv s)
+        Nothing -> sTEnv s
+
+-- | 把 Located TypeError 的 span 转成「裁过尾空白的 4 元组」诊断。
+diagOfLocated :: Text -> Located TypeError -> (Maybe (Int, Int, Int, Int), Text)
+diagOfLocated content (Located msp err) =
+    ( case msp of
+        Just sp ->
+            let (a, b) = spanStart sp
+                (d0, e0) = spanEnd sp
+                (d, e) = trimSpanEnd content a b d0 e0
+            in Just (a, b, d, e)
+        Nothing -> Nothing
+    , prettyTypeError err )
+
+renderCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, Text)]
+                -> [(Maybe (Int, Int, Int, Int), Text)] -> Maybe CProgram -> Text
+renderCheckJson content defsList symbolsList extraDiags mc =
+       "{\"types\":[" <> T.intercalate "," (map typeObj (maybe [] cSpanTypes mc)) <> "]"
+    <> ",\"defs\":[" <> T.intercalate "," (map defObj defsList) <> "]"
+    <> ",\"symbols\":[" <> T.intercalate "," (map symObj symbolsList) <> "]"
+    <> ",\"diagnostics\":[" <> T.intercalate "," (map diagObj (extraDiags <> cDiags)) <> "]}"
+  where
+    cDiags = case mc of
+        Nothing -> []
+        Just cp ->
+            [ diagOfLocated content loc
+            | (_, TyDefFailed loc) <- M.toList (cTypes cp) ]
+            <> [ diagOfLocated content loc
+               | (_, TyExpr (Left loc)) <- M.toList (cTypes cp) ]
+
+    typeObj (sp, t) =
+        let (sl, sc) = spanStart sp
+            (el0, ec0) = spanEnd sp
+            (el, ec) = trimSpanEnd content sl sc el0 ec0
+        in "{\"sl\":" <> int sl <> ",\"sc\":" <> int sc
+           <> ",\"el\":" <> int el <> ",\"ec\":" <> int ec
+           <> ",\"t\":\"" <> jsonEscape (prettyT' t) <> "\"}"
+
+    defObj (ln, nm, ty) =
+        "{\"line\":" <> int ln <> ",\"name\":\"" <> jsonEscape nm
+        <> "\",\"t\":\"" <> jsonEscape ty <> "\"}"
+
+    symObj (nm, ty) =
+        "{\"name\":\"" <> jsonEscape nm <> "\",\"t\":\"" <> jsonEscape ty <> "\"}"
+
+    diagObj (mspan, msg) =
+        let (sl, sc, el, ec) = case mspan of
+                Just s4 -> s4
+                Nothing -> (1, 1, 1, 1)
+        in "{\"sl\":" <> int sl <> ",\"sc\":" <> int sc
+           <> ",\"el\":" <> int el <> ",\"ec\":" <> int ec
+           <> ",\"msg\":\"" <> jsonEscape msg <> "\"}"
+
+    int :: Int -> Text
+    int = T.pack . show
+
+-- | 解析器 span 的末端会吃掉尾随空白（包括换行）；按源码字符偏移回退到最后一个非空白
+-- 字符之后，且不早于 span 起点。这样 do 块里跨行的末表达式不会把换行/`}` 也框进范围。
+trimSpanEnd :: Text -> Int -> Int -> Int -> Int -> (Int, Int)
+trimSpanEnd content sl sc el ec =
+    let startOff = posToOffset sl sc
+        endOff   = posToOffset el ec
+        k = max startOff (T.length (T.dropWhileEnd isSpace (T.take endOff content)))
+    in offsetToPos k
+  where
+    ls = T.splitOn "\n" content
+    posToOffset ln col = sum [ T.length l + 1 | l <- take (ln - 1) ls ] + (col - 1)
+    offsetToPos k = go 1 0 ls
+      where
+        go ln _ [] = (ln, 1)
+        go ln start (l : rest)
+            | k <= start + T.length l = (ln, k - start + 1)
+            | otherwise               = go (ln + 1) (start + T.length l + 1) rest
+
+jsonEscape :: Text -> Text
+jsonEscape = T.concatMap esc
+  where
+    esc '"'  = "\\\""
+    esc '\\' = "\\\\"
+    esc '\n' = "\\n"
+    esc '\r' = "\\r"
+    esc '\t' = "\\t"
+    esc c    = T.singleton c
 
 -- 批处理：类型检查 + 求值 + 提交。事务性由调用方保证（失败返回输入 session）。
 execBatch :: Bool -> Session -> Text -> [(Int, Statement)] -> [(Int, Text)] -> IO (Session, Bool)
@@ -113,10 +304,10 @@ execBatch' pendingSyns loud ss src lprs perr = do
                 let nTEnv = cTEnv checked
                     (resNext, resUsed) = sResume ss
                     initialRuntime = emptyRuntime { rtResumeNext = resNext, rtResumeUsed = resUsed }
-                    host "FileIO" "readFile" (VStr path) = do
+                    host "FileIO" "readFileRaw" (VStr path) = do
                         result <- liftIO (try (TIO.readFile (T.unpack path)) :: IO (Either IOException Text))
                         return $ either (left . T.pack . show) (right . VStr) result
-                    host "FileIO" "writeFile" (VTuple [VStr path, VStr content]) = do
+                    host "FileIO" "writeFileRaw" (VTuple [VStr path, VStr content]) = do
                         result <- liftIO (try (TIO.writeFile (T.unpack path) content) :: IO (Either IOException ()))
                         return $ either (left . T.pack . show) (const (right (VCtor "Unit" 0 []))) result
                     host eff operation value = defaultHost eff operation value
@@ -437,6 +628,7 @@ mergeCounter a b = a
     , effRels = effRels a <> effRels b
     , effTypeSub = M.union (effTypeSub a) (effTypeSub b)
     , effParamRows = S.union (effParamRows a) (effParamRows b)
+    , spanTypes = []   -- 跨批/模块合并后不保留上一批的 hover 记录
     }
 
 mergeResume :: (Int, S.Set Int) -> (Int, S.Set Int) -> (Int, S.Set Int)
@@ -589,6 +781,13 @@ canonicalPath p = do
     r <- try (canonicalizePath p) :: IO (Either IOException FilePath)
     return $ slash $ fromRight (normalise p) r
 
+-- | 两个路径是否指向同一文件（识别“正在检查的就是 prelude 本身”）。
+sameFile :: FilePath -> FilePath -> IO Bool
+sameFile a b = do
+    ca <- canonicalPath a
+    cb <- canonicalPath b
+    return (canonKey ca == canonKey cb)
+
 resolveImportPath :: FilePath -> FilePath -> IO FilePath
 resolveImportPath dir p = canonicalPath (if isAbsolute p then p else dir </> p)
 
@@ -644,7 +843,7 @@ help = mapM_ TIO.putStrLn
     ]
 
 preludePath :: FilePath
-preludePath = "utils/prelude.txt"
+preludePath = "utils/prelude.itr"
 
 withPrelude :: Session -> IO Session
 withPrelude s = do
