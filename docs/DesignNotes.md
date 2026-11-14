@@ -38,7 +38,7 @@
 
 ## DN-003：能力接口与普通 data 是否区分
 
-**状态：用户授权基础版实施；已进入主源码（commit `594df6b basic ability and effect`，当前 HEAD `9e56a12`）。`utils/prelude.txt` 已用 `ability Ord`/`ability Show` 声明能力，主测试与金标均通过。旧记的“隔离验证；主源码尚未采用”是当时快照。**
+**状态：用户授权基础版实施；已进入主源码（commit `594df6b basic ability and effect`，当前 HEAD `9e56a12`）。`utils/prelude.itr` 已用 `ability Ord`/`ability Show` 声明能力，主测试与金标均通过。旧记的“隔离验证；主源码尚未采用”是当时快照。**
 
 初衷：Person 描述数据形状，Ord/Show 描述如何操作数据；全部写成 data 虽然实现统一，用户理解上缺少角色区分。
 
@@ -245,7 +245,7 @@ Pattern guard（分支里再绑定变量并带失败路径）仍未实现，另�
 
 ## DN-011：用户自定义操作与深层 handler
 
-**状态：2026-10-13 用户明确授权实施；已进入主源码（commit `2df939b effects and handlers`，当前 HEAD `9e56a12`）。2026-10-30 在主 exe 实测：Error/State 深层 handler 示例、`do` 块、`readFile`/`writeFile` 宿主接口均通过（见 LanguageReference 第 10 节）。隔离交付的完整代码与验证证据见 [36](../TODO/36-参数化Effect与深层Handler完整代码.md)。**
+**状态：2026-10-13 用户明确授权实施；已进入主源码（commit `2df939b effects and handlers`，当前 HEAD `9e56a12`）。2026-10-30 在主 exe 实测：Error/State 深层 handler 示例、`do` 块、`readFile`/`writeFile` 宿主接口均通过（见 LanguageReference 第 10 节）。隔离交付的完整代码与验证证据见 [36](../TODO/36-参数化Effect与深层Handler完整代码.md)。2026-11-13：FileIO 原语操作 `readFile`/`writeFile` 改名 `readFileRaw`/`writeFileRaw`（`Builtin` 的值绑定 / `builtinTEnv` / `fileIOEffDecl`、`Main` host、`TypeCheck` 保留名、Spec 回归测试同步），把 `readFile`/`writeFile` 名字让给用户在 Prelude 里写 raising 包装；Prelude 路径改为 `utils/prelude.itr`（`app/Main.hs` 的 `preludePath`、Spec 的 `preludeText` 同步）。**
 
 初衷：用户编写 JSON 解析器时发现，仅追踪 Console 等静态标签，无法自然表达读取输入、更新位置、报告错误与中止计算。用户不希望把 State、Error 一一做成内建机制；希望用语言自身定义它们。
 
@@ -329,3 +329,15 @@ V1 可见性建议：导出本文件顶层值、类型、构造器、能力、�
 目的：解决 g 的不同类型同名槽无法显式指定，同时保留 h 的默认共享语义。代价：包装/let 别名的传播接口可能由原参数名改成 ord0，同类型传播槽会合并；调整定义内部需求顺序可能改变编号。长期稳定接口仍应显式命名。具体规则、改动和验证边界见 [38](../TODO/38-隐式需求自动命名与合并.md)。
 
 严格编译与独立端到端验收已在当前源码隔离副本运行。原始 test/Spec.hs 的旧导入在基线不能编译；另用兼容接口的 398 条历史套件作对照，基线和修改后为同样 7 失败，相关命名期望已按新规则更新，不声称全量测试全绿。交付日志保留在 interepter-autoimp-lab-20261024/build-autoimp，写回后另外重建主源码并运行同一端到端用例。app/utils 未改动。
+
+## DN-014：SCC 依赖与泛化 —— `deps` 参数误判 bug（2026-11-13 修复）
+
+问题/初衷：用户定义的 `$`（`def ($) f x = f x`）在 Prelude 里被特化成 `((Bool -> Bool) -> (Bool -> Bool))`，导致 `readFile` 里 `raise $ FileError …` 报 `expected FileError but got Bool`；hover 的泛化 scheme 也随之变单态。
+
+根因：`Eval.deps` 用 body 的 `freeVars` 计算依赖时**没有扣掉函数自己的参数**。`$` 的参数叫 `f`，而用户又在 Prelude 里加了顶层 `def f`，于是 `$` 被误判为依赖 `f`、与 `f` 形成假循环 SCC；循环组按单态推断，`$` 被 `f` 的 Bool 用法统一成单态。
+
+修复：`deps` 改为 `freeVars body` 减去 `map paramName ps`（显式 + 隐式参数）。runtime（Eval）与 typecheck（TypeCheck 共用同一 `deps`）一起修正。
+
+验证：Prelude `$` 恢复多态 `Forall a0 a1 e0. ((a0 ->{e0} a1) -> (a0 ->{e0} a1))`；`interp --check-types utils/prelude.itr` 0 诊断；`cabal test` 340/0、golden 全绿。
+
+代价/边界：这是潜伏 bug——任何“参数名恰与某个顶层 def 同名”的函数都会中招；修复严格更正确（去掉假依赖），但会改变受影响程序的 SCC 分组（只影响原本误判的组）。同日的运算符 AST span（编辑器支持，见 DN-009）与此独立。

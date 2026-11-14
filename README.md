@@ -15,7 +15,7 @@
 
 ## 构建和运行
 
-需要 GHC 与 Cabal，依赖见 [interp.cabal](interp.cabal)。从项目根目录执行，以便加载 `utils/prelude.txt`：
+需要 GHC 与 Cabal，依赖见 [interp.cabal](interp.cabal)。从项目根目录执行，以便加载 `utils/prelude.itr`：
 
 ```bash
 cabal build

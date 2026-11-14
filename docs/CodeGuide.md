@@ -130,7 +130,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | 函数 | 作用 |
 |------|------|
 | `parseExpr`（589） | 表达式入口。 |
-| `parseOpr`（324） | **运算符优先级解析核心**：按 `Lev`（优先级层）递归下降，处理结合性。 |
+| `parseOpr`（343） | **运算符优先级解析核心**：按 `Lev` 递归下降、处理结合性。用户定义的运算符（`tbFix` 里的）构造成 `App (App (At span (Var op)) …)`（`spanOfOp`），让编辑器悬停能取到运算符自身的实例化类型；内建 `BOpr` 算术/比较运算符无独立 span。 |
 | `parseApp`（355） | 函数应用（左结合，`f a b` = `App (App f a) b`）。 |
 | `parseAtom/parseAtomHead/atomTail`（258-265） | 原子表达式 + 后缀（字段选择、记录更新）。 |
 | `parseParen`（224） | 括号：区分单元组 `()`、tuple `(a,b)`、类型标注、分组。 |
@@ -218,21 +218,21 @@ V'（运行时值） + OutputEvent（Console 输出）
 
 | 函数 | 详解 |
 |------|------|
-| `builtinEnv`（10） | `Env`：把原语名映射到 `V'`。`putStr/putStrLn` 是 `VPrim`（宿主直接执行的函数）；`readFile/writeFile` 是 `VOperation "FileIO" ...`（效应操作，运行时会抛 `Request`，需要 handler 或宿主接管）。 |
+| `builtinEnv`（10） | `Env`：把原语名映射到 `V'`。`putStr/putStrLn` 是 `VPrim`（宿主直接执行的函数）；`readFileRaw/writeFileRaw` 是 `VOperation "FileIO" ...`（效应操作，运行时会抛 `Request`，需要 handler 或宿主接管）。 |
 | `builtinTEnv`（25） | `TEnv`：上述原语的类型方案集合（`outputTy` 等）。 |
 | `outputTy`（40） | `putStr/putStrLn` 的类型：`String -> {Console} Unit`（`S'`）。 |
 | `fieldErrTy/consTy/strAppTy/unconsTy/fromCodeTy/intCompareTy`（43-60） | 其它原语的类型方案：列表 cons/uncons、字符串拼接 `append`、字符码转换、整数比较等。 |
-| `readFileTy`（61） | `readFile : String -> {FileIO} (Either String String)`。**权威签名**——读文件成功返回 `Right 内容(String)`，失败返回 `Left 错误信息(String)`。 |
-| `writeFileTy`（64） | `writeFile : (String, String) -> {FileIO} (Either String Unit)`。参数是 (路径, 内容)。 |
+| `readFileTy`（61） | `readFileRaw : String -> {FileIO} (Either String String)`。**权威签名**——读文件成功返回 `Right 内容(String)`，失败返回 `Left 错误信息(String)`。 |
+| `writeFileTy`（64） | `writeFileRaw : (String, String) -> {FileIO} (Either String Unit)`。参数是 (路径, 内容)。 |
 | `putStrOpTy/readFileOpTy/writeFileOpTy`（102-109） | 上面几个 `S'` 的底层 `T'` 片段，抽出来复用，避免重复拼类型。 |
 | `consoleEffDecl`（111） | `EffDecl "Console" [] [("putStr", putStrOpTy), ("putStrLn", putStrOpTy)]`——Console 效应的操作声明。 |
-| `fileIOEffDecl`（114） | `EffDecl "FileIO" [] [("readFile", readFileOpTy), ("writeFile", writeFileOpTy)]`。 |
+| `fileIOEffDecl`（114） | `EffDecl "FileIO" [] [("readFileRaw", readFileOpTy), ("writeFileRaw", writeFileOpTy)]`。 |
 | `consoleEff`（90）/`fileEff`（93） | `Eff (S.singleton "Console") S.empty` / FileIO 版——单标签效应行。 |
 | `initSession`（67） | REPL 初始 `Session`（填入 builtinEnv/TEnv、空 DEnv 等）。 |
 | `emptyDEnv`（84） | `DEnv M.empty M.empty S.empty (S.fromList ["Console","FileIO"]) M.empty`。**注意 `denvOperations` 是空的**——所以 `inferHandler` 处理宿主效应时永远走「找不到就用内建 fallback」的分支（见 Infer.hs:346）。`denvEffs` 含 Console 和 FileIO。 |
 | `emptyCounter`（87） | 给一个起始 id 造空 `Counter`。 |
 
-> 改这里要小心：`readFile/writeFile` 的**类型**（此处）、**运行时实现**（Main.hs 的 host 函数）、**语言文档**（LanguageReference）三处必须一致。历史上 FileIO handler bug 就是因为 Infer.hs 里另写了一份错的 fallback 签名。
+> 改这里要小心：`readFileRaw/writeFileRaw` 的**类型**（此处）、**运行时实现**（Main.hs 的 host 函数）、**语言文档**（LanguageReference）三处必须一致。历史上 FileIO handler bug 就是因为 Infer.hs 里另写了一份错的 fallback 签名。
 
 ---
 
@@ -304,7 +304,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `calArithOpr`（190）/`calCmpOpr`（198） | 算术/比较运算符到具体函数的映射。 |
 | `addSpan`（207）/`stripAt`（211） | 给 `Located` 加 span / 剥掉表达式外层的 `At`。 |
 | `freeVars`（220） | 表达式的自由变量集合（SCC 依赖分析用）。 |
-| `deps`（242） | 从 `Program` 算出 `(Decl, 名字, 依赖名列表)`，喂给 `stronglyConnComp`。 |
+| `deps`（242） | 从 `Program` 算出 `(Decl, 名字, 依赖名列表)`，喂给 `stronglyConnComp`。**依赖 = body 自由变量 − 本 def 的参数**（否则参数名与顶层 def 同名会造出假 SCC、把双方按单态推断，见 DN-014）。 |
 | `flatten`（248） | 把 `SCC Decl` 摊平成 `[Decl]`。 |
 | `matchP`（267） | 单条模式匹配：`(P', V') -> Maybe [(名字, 值)]`，成功返回绑定。 |
 | `matchArms`（320） | 依次试每个臂，第一个 `matchP` 成功的用它；全失败报 `MatchError`。 |
@@ -381,7 +381,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 ### 9.2 批处理执行管线（最重要）
 | 函数 | 详解 |
 |------|------|
-| `execBatch`（83）/`execBatch'`（89） | **一批语句的完整执行管线**：`expandProgram`（同义词）→ `programChecker`（类型检查，传入**仅上一批**的 DEnv）→ `evalCheckedProgramWith`（求值）。`execBatch'` 的 host 函数处理 FileIO：`readFile/writeFile` 用真实 IO，结果包成 `VCtor Left/Right`。Console 输出被 `recordOutput` 记进 trace。 |
+| `execBatch`（83）/`execBatch'`（89） | **一批语句的完整执行管线**：`expandProgram`（同义词）→ `programChecker`（类型检查，传入**仅上一批**的 DEnv）→ `evalCheckedProgramWith`（求值）。`execBatch'` 的 host 函数处理 FileIO：`readFileRaw/writeFileRaw` 用真实 IO，结果包成 `VCtor Left/Right`。Console 输出被 `recordOutput` 记进 trace。 |
 | `doTypeOf`（150） | `:t` 命令：只类型检查一个表达式，打印其类型方案。 |
 
 ### 9.3 加载脚本 / 模块
@@ -423,11 +423,28 @@ V'（运行时值） + OutputEvent（Console 输出）
 ### 9.6 Prelude 处理
 | 函数 | 详解 |
 |------|------|
-| `preludePath`（644） | `"utils/prelude.txt"`。 |
+| `preludePath`（648） | `"utils/prelude.itr"`（2026-11-13 由 `.txt` 改名；`test/Spec.hs` 的 `preludeText` 同步）。 |
 | `withPrelude`（647） | 启动时加载 Prelude（定义 `Unit/Either/append` 等基础类型）。读不到就警告并继续。 |
 | `addPreludePrefix`（678） | 给 Prelude 里的定义名加 `"Prelude."` 前缀（同时保留原名，用 `M.union`）。 |
 | `aliasFields`（663） | 给模块别名下的字段/构造子名加前缀。 |
 | `importLines`（683）/`blanckImportLines`（686） | 抽取 import 行 / 把 import 行替换成空行（Prelude 单独编译时不含 import）。 |
+
+### 9.7 编辑器检查输出（`--check-types`，2026-11-13）
+
+`interp --check-types <file>` 只做「解析 + 导入 + 类型检查」（不求值、无副作用），打印**一行 JSON** 给 VS Code 扩展（`editor/vscode-interp/`）。入口在 `app/Main.hs`：
+
+| 函数 | 作用 |
+|------|------|
+| `checkTypesFile` | 读文件 → 加载 import（**best-effort**，坏 import 只报诊断不放弃）→ `runProgWithAt` 解析 → `expandProgram` 展开同义词 → `programChecker`。**若检查的就是 prelude 本身**（`sameFile path preludePath`，用 `canonicalPath`/`canonKey` 比较）则从 `initSession`（仅 builtins）起，避免把已加载的 prelude 再编译一遍导致 `Duplicate data`。 |
+| `renderCheckJson` | 输出 `{types, defs, symbols, diagnostics}`：`types` 是每个带 Span 的表达式类型（`sl/sc/el/ec` + 类型串），`defs` 是本文件顶层定义（行号 + 名 + 泛化 scheme），`symbols` 是所有可见名字（Prelude/import/本文件）的泛化 scheme，`diagnostics` 是带 Span 的错误。Span 末端按源码裁掉尾随空白/换行（`trimSpanEnd`）。 |
+| `symbolsOf` | 可见环境 = `cTEnv checked ∪ sTEnv s1`，供 hover 的“定义处泛化类型”。 |
+| `emitCheckJson`/`diagOfLocated` | 统一出口。**整批失败也走 `diagnostics`**（不再只给 `{"error"}`）：语法错从 Megaparsec 错误首行取 `path:line:col:`（`parseErrPos`）定位，程序级类型错用 `Located` 的 Span，import 失败带行号并继续。 |
+
+**Span 类型收集（编译器侧）**：`Types.Counter` 加 `spanTypes :: [(Span,T')]`，`Infer.inferExpr` 在每个 `At sp` 节点记下推断类型；`Types.CProgram` 加 `cSpanTypes`，`TypeCheck.programCheckerCore` 用该批最终替换（`ordSub`；顶层表达式语句各自的 `irSub` 在 `exprRes` 循环就地 `apply`）后 `normalizeT` 归一化并按 Span 去重（保最新）。
+
+**运算符 span**：`Parser.parseOpr` 把用户运算符（`tbFix`）构造成 `App (App (At span (Var op)) …)`，hover 才能显示运算符自身的实例化类型；内建 `BOpr` 无独立 span。
+
+**测试桩**：`test/Spec.hs` 的 `progRun` 现在和 `execBatch` 一样先 `expandProgram`，且 `ProgRes` 新增 `prSyns` 跨批保留同义词（否则 Prelude 一用 `type` 同义词，测试加载 prelude 就报 `Unknown type`）。
 
 ---
 
@@ -679,6 +696,10 @@ V'（运行时值） + OutputEvent（Console 输出）
 12. **Spec.hs 只启用了 `OverloadedStrings`**（没有 `LambdaCase`）：写测试用 `\r -> case r of`，别用 `\case`。
 13. 测试：`cabal test`；黄金测试：`bash test/run-golden.sh`（可用 `INTERP=` 指定 exe 路径）。当前基线 **340 examples / 0 failures**。
 14. **模式函数方程是纯解析期脱糖**（§2.6）：`def` 的模式参数与多方程在 `parseDef`/`mergePatternDefs` 里变成既有 `Match`，`Param`/`Decl`/TypeCheck/Eval 都不认「模式参数」这回事。改这块别去动 TypeCheck；`mergePatternDefs` 必须留在 `recProgram` 之后、返回 TypeCheck 之前（早于 SCC）。新鲜名 `$arg<j>` 靠 `isVarFirst` 排除 `$` 保证用户写不出——改标识符规则时留意别放开了 `$`。合并只对「至少一条模式方程」的同名组生效；全普通重名仍走 `DuplicateDef`，别顺手把它也合并了。
+15. **`deps` 必须扣参数**（§6.3 / DN-014）：`Eval.deps` 用 `freeVars body` 时要**减去 `map paramName ps`**。否则参数名与某个顶层 def 同名会形成假 SCC、把双方按单态推断（`$` 的参数 `f` 撞上顶层 `def f` 就中过招）。改依赖/SCC/泛化相关代码时留意。
+16. **Prelude 是 `.itr`**：`app/Main.hs` 的 `preludePath = "utils/prelude.itr"`、`test/Spec.hs` 的 `preludeText` 读 `.itr`；改名/移动 prelude 要同步这两处。
+17. **FileIO 原语是 `readFileRaw`/`writeFileRaw`**（DN-011）：`readFile`/`writeFile` 名字留给用户在 Prelude 里写 raising 包装；改 FileIO 要同步 `Builtin.hs`（`fileIOEffDecl`/`builtinTEnv`）、`Main.hs` host、`TypeCheck.hs` 保留名列表、`Spec.hs` 回归测试。
+18. **编辑器检查（§9.7）**：`--check-types` 的 Span 类型收集在 `Infer.inferExpr` + `TypeCheck.programCheckerCore`（`Counter`/`CProgram` 各有 span 字段）。VS Code 要 `.vsix` 官方安装（手拷目录不登记 `extensions.json`、junction 不加载）；改 exe 后扩展按文档版本缓存，需 Reload Window 或编辑刷新。
 
 ---
 
