@@ -1,0 +1,3 @@
+-- 导出列表限制：P.b 未导出
+import "modsel-exp.txt" as P;
+P.b;

@@ -1,3 +1,5 @@
+module Group;
+
 ------ Monoid ------
 
 ability Monoid m = Monoid { _mempty :: m, _mappend :: m -> m -> m };

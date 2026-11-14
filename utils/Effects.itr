@@ -1,4 +1,6 @@
-import Group.itr as G;
+module Effects;
+
+import Group as G;
 
 -- definition of types
 

@@ -1,4 +1,12 @@
--- utils/data/Map.itr
+module Data.Map (
+    Map,
+    empty, height, node,
+    lookup, member, toList, insert,
+    delete, foldr, fromList, map, 
+    union, intersection, difference
+);
+
+-- utils/Data/Map.itr
 
 data Map k v = Leaf | Node { height :: Int, key :: k, value :: v, left :: Map k v, right :: Map k v };
 

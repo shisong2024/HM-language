@@ -79,6 +79,7 @@ initSession = Session
     , sResume   = (0, S.empty)
     , sImports  = M.empty
     , sModAlias = M.empty
+    , sBare     = M.empty
     }
 
 emptyDEnv :: DEnv

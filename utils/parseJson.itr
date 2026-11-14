@@ -1,5 +1,5 @@
-import Effects.itr as E
-import data/Map.itr as M
+import Effects as E
+import Data.Map as M
 
 -- definition of JSON
 
@@ -231,7 +231,30 @@ def _jsonFormatter json tab = match json with
     | JObject objs -> "{\n" ++ formatObject (M.toList objs) tab ++ strReplicate (tab - 1) "\t" ++ "}"
     ;
 
-def quote s = "\"" ++ s ++ "\"";
+-- 输出转义：把字符串内容转成合法 JSON 字符串体（" \ 控制字符）。
+def hexDigit n = fromCode (if n < 10 then 48 + n else 87 + n);
+
+def hex4 n =
+    hexDigit (mod (n / 4096) 16) ++
+    hexDigit (mod (n / 256) 16) ++
+    hexDigit (mod (n / 16) 16) ++
+    hexDigit (mod n 16);
+
+def escapeCode c = match c with
+      34 -> "\\\""
+    | 92 -> "\\\\"
+    | 10 -> "\\n"
+    | 9  -> "\\t"
+    | 13 -> "\\r"
+    | 8  -> "\\b"
+    | 12 -> "\\f"
+    | _  -> if c < 32 then "\\u" ++ hex4 c else fromCode c;
+
+def escapeJsonString s = match uncons s with
+      None -> ""
+    | Just (c, rest) -> escapeCode c ++ escapeJsonString rest;
+
+def quote s = "\"" ++ escapeJsonString s ++ "\"";
 
 def formatArray jsons tab = match jsons with
       [] -> ""
@@ -268,7 +291,7 @@ def parseJson input = fst (E.runState (Result (Pos 1 1) input) (lambda v -> do {
 
 def parseJsonFile path = parseJson $ rfj path;
 
-def tryParseJson input = E.runError (lambda u -> parseJson input);
+def tryParseJson input = runErrors (lambda u -> parseJson input);
 
 -- final formatter
 

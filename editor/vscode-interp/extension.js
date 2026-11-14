@@ -14,7 +14,8 @@ const DIAG = vscode.languages.createDiagnosticCollection('interp');
 const CONTROL = ['let', 'in', 'if', 'then', 'else', 'match', 'with',
   'guard', 'do', 'handle', 'return', 'lambda'];
 const DECL = ['def', 'data', 'type', 'ability', 'effect',
-  'implicit', 'infix', 'infixl', 'infixr', 'import', 'as'];
+  'implicit', 'infix', 'infixl', 'infixr', 'import', 'as',
+  'module', 'hiding', 'unqualified'];
 const CONSTS = ['true', 'false'];
 const BUILTIN_TYPES = ['Int', 'Bool', 'String'];
 

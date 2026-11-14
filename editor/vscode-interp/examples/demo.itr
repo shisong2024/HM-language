@@ -1,7 +1,21 @@
 -- demo.itr — 语法高亮 / 补全 / snippets 展示样例
 -- 重在覆盖各种语法构造；不保证整段能直接 :load 运行（部分为语法演示）。
 
-import "utils/data/Map.txt" as M;
+-- 模块头：点分模块名 + 多行导出列表
+module Demo (
+    Shape,
+    Person,
+    Tree,
+    HasName,
+    State,
+    area,
+    nameOf,
+    classify,
+    counted,
+    (<+>)
+);
+
+import Data.Map as M;
 
 -- data：多构造子 + record + 类型参数
 data Shape  = Circle Int | Rect Int Int;

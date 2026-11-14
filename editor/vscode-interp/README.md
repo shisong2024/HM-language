@@ -11,8 +11,8 @@ vscode-interp/
 ├─ package.json                     扩展清单（语言/语法/snippets 贡献点 + main）
 ├─ language-configuration.json      括号、`--` 注释、自动闭合、缩进、词选择
 ├─ extension.js                     关键字/内建类型补全（纯 JS，无需编译）
-├─ syntaxes/interp.tmLanguage.json  TextMate 语法（着色规则）
-├─ snippets/interp.code-snippets    def/data/match/guard/do/handle/effect/... 片段
+├─ syntaxes/interp.tmLanguage.json  TextMate 语法（着色规则；含 `module` 头与 `hiding`/`unqualified`）
+├─ snippets/interp.code-snippets    def/data/module/import/match/guard/do/handle/effect/... 片段
 ├─ examples/demo.itr                覆盖各语法的展示样例
 └─ .vscode/launch.json              F5 调试配置（零依赖，直接跑）
 ```
@@ -43,9 +43,9 @@ bash editor/vscode-interp/update.sh
 不想每次跑 `update.sh`，可让扩展目录**直接指向源码**（PowerShell，先删掉拷贝安装的目录）：
 
 ```powershell
-Remove-Item -Recurse -Force "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.1.0"
+Remove-Item -Recurse -Force "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.0"
 New-Item -ItemType Junction `
-  -Path   "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.1.0" `
+  -Path   "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.0" `
   -Target "E:\_love\interepter\editor\vscode-interp"
 ```
 
@@ -57,8 +57,8 @@ New-Item -ItemType Junction `
 
 ```bash
 cd editor/vscode-interp
-npx --yes @vscode/vsce package        # 生成 interp-lang-0.1.0.vsix
-code --install-extension interp-lang-0.1.0.vsix
+npx --yes @vscode/vsce package        # 生成 interp-lang-0.2.0.vsix
+code --install-extension interp-lang-0.2.0.vsix
 ```
 
 > VSIX 覆盖安装前，记得把 `package.json` 的 `version` 加一，否则同版本可能被跳过。

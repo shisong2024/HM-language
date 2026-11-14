@@ -114,3 +114,86 @@ qualifyProgram a prs = map (stmt (topsOf prs)) prs
             TBool     -> TBool
             TString   -> TString
             TVar i    -> TVar i
+
+-- | 裸名引用改写：`import ... unqualified` 选中的构造子/类型/同义词在使用处
+-- 换成限定名（`T` → `Alias.T`）。只改类型位置（TCon）与构造子位置（PCtor）：
+-- 值名由会话 env 的裸名条目解析，无需改写，也避免碰绑定变量。
+renameTypeRefs :: M.Map Text Text -> Program -> Program
+renameTypeRefs m = map (renameTypeRefStmt m)
+
+renameTypeRefStmt :: M.Map Text Text -> Statement -> Statement
+renameTypeRefStmt m = stmt
+    where
+        rn :: Text -> Text
+        rn n = M.findWithDefault n n m
+
+        stmt :: Statement -> Statement
+        stmt = \case
+            StmtDef d -> StmtDef (decl d)
+            StmtImp d -> StmtImp (decl d)
+            StmtExpr e -> StmtExpr (expr e)
+            StmtData d -> StmtData (dataDecl d)
+            StmtAbility d -> StmtAbility (dataDecl d)
+            StmtType n ps ty -> StmtType n ps (typ ty)
+            StmtEff n -> StmtEff n
+            StmtOperations d -> StmtOperations d
+                { edOperations = [(o, typ ty) | (o, ty) <- edOperations d] }
+            StmtInfix n fx -> StmtInfix n fx
+
+        decl :: Decl -> Decl
+        decl (Def n ps b) = Def n (map param ps) (expr b)
+
+        param :: Param -> Param
+        param = \case
+            ExplicitParam n mty -> ExplicitParam n (fmap typ mty)
+            ImplicitParam n ty -> ImplicitParam n (typ ty)
+
+        dataDecl :: DataDecl -> DataDecl
+        dataDecl d = d
+            { dCtors = [(c, map typ as) | (c, as) <- dCtors d] }
+
+        expr :: E' -> E'
+        expr = \case
+            Var n -> Var n
+            ILit i -> ILit i
+            BLit b -> BLit b
+            SLit s -> SLit s
+            ListLit es -> ListLit (map expr es)
+            TupleLit es -> TupleLit (map expr es)
+            Let n u v -> Let n (expr u) (expr v)
+            StrictLet n u v -> StrictLet n (expr u) (expr v)
+            DictCall h as ds -> DictCall (expr h) (map expr as)
+                [da { daExpr = expr (daExpr da) } | da <- ds]
+            If b u v -> If (expr b) (expr u) (expr v)
+            BOpr o u v -> BOpr o (expr u) (expr v)
+            Lambda n b -> Lambda n (expr b)
+            App u v -> App (expr u) (expr v)
+            Match s as -> Match (expr s) [(pat p, expr b) | (p, b) <- as]
+            AnnT e ty -> AnnT (expr e) (typ ty)
+            At sp e -> At sp (expr e)
+            ImpHole h -> ImpHole h
+            Handle b n ts r rb os -> Handle (expr b) n (map typ ts) r (expr rb)
+                [(o, x, k, expr e) | (o, x, k, e) <- os]
+
+        pat :: P' -> P'
+        pat = \case
+            PCtor n ps -> PCtor (rn n) (map pat ps)
+            PCons u v -> PCons (pat u) (pat v)
+            PTuple ps -> PTuple (map pat ps)
+            PVar n -> PVar n
+            PWild -> PWild
+            PInt n -> PInt n
+            PBool b -> PBool b
+            PStr s -> PStr s
+            PNil -> PNil
+
+        typ :: T' -> T'
+        typ = \case
+            TCon n ts -> TCon (rn n) (map typ ts)
+            TList u -> TList (typ u)
+            TTuple ts -> TTuple (map typ ts)
+            TFunc u e v -> TFunc (typ u) e { effParams = M.map (map (map typ)) (effParams e) } (typ v)
+            TInt -> TInt
+            TBool -> TBool
+            TString -> TString
+            TVar i -> TVar i

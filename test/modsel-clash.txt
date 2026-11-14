@@ -1,0 +1,4 @@
+-- 裸名导入与本文件定义重名 → duplicate
+import "modsel-a.txt" as A (a) unqualified;
+def a = 5;
+a;

@@ -1,0 +1,7 @@
+===JSON-BEGIN===
+{
+	"a": 1,
+	"q": "he said \"hi\"",
+	"s": "line1\nline2"
+}
+===JSON-END===

@@ -14,7 +14,7 @@
 module Main where
 
 import Interp.Types
-import Interp.Parser (run, runProg, runProgWith, maskComments)
+import Interp.Parser (run, runProg, runProgWith, maskComments, moduleHeaderOf, stripModuleHeader)
 import Interp.Synonym (expandProgram)
 import Interp.TypeCheck (typeChecker, programChecker, buildProgramDEnv, mergeDEnv)
 import Interp.Eval (evalwDepth, evalCheckedProgram)
@@ -432,6 +432,37 @@ spec = do
 
     it "不带行首空白的普通表达式" $
         runSrc "1 + 2" `shouldBe` Ok "Int" "3"
+
+  -------------------------------------------------------------------------
+  describe "模块头解析（含跨行导出列表）" $ do
+
+    let headerOf = moduleHeaderOf "probe.itr"
+
+    it "单行模块头 + 导出列表" $
+        headerOf "module Map (empty, height);\ndef empty = 1;"
+        `shouldBe` Right (Just ("Map", Just ["empty", "height"]))
+
+    it "导出列表跨行" $
+        headerOf "module Map (\n    empty,\n    height\n);\ndef empty = 1;"
+        `shouldBe` Right (Just ("Map", Just ["empty", "height"]))
+
+    it "无导出列表 → 第二项是 Nothing" $
+        headerOf "module Data.Map;\ndef empty = 1;"
+        `shouldBe` Right (Just ("Data.Map", Nothing))
+
+    it "跨行模块头剥离后行数不变、正文仍在原行" $ do
+        let src = "module Map (\n    empty,\n    height\n);\ndef empty = 1;"
+            stripped = stripModuleHeader src
+        T.lines stripped `shouldBe` ["", "", "", "", "def empty = 1;"]
+        stripModuleHeader "def x = 1;" `shouldBe` "def x = 1;\n"
+
+    it "模块头行尾不能再跟正文" $
+        headerOf "module Map (empty); def empty = 1;"
+        `shouldBe` Left "probe.itr:1: unexpected content after the `module` header"
+
+    it "多个模块头报错" $
+        headerOf "module A;\nmodule B;"
+        `shouldBe` Left "probe.itr:1: multiple `module` headers"
 
   -------------------------------------------------------------------------
   describe "优先级与结合性" $ do
@@ -2106,3 +2137,13 @@ spec = do
         case runProg "def p x = 1;\ndef p x = 2;" of
             Right ss -> length [() | (_, StmtDef (Def n _ _)) <- ss, n == "p"] `shouldBe` 2
             Left e   -> expectationFailure ("不该解析失败：" <> T.unpack e)
+
+  -- 2026-11-13：deps 参数误判回归（DN-014）。
+  -- 依赖 = body 自由变量 − 本 def 参数；否则参数名与某个顶层 def 同名会造出假 SCC、
+  -- 把双方按单态推断（历史上 `def ($) f x = f x` 的 `f` 撞上顶层 `def f`）。
+  describe "编译器回归：deps 扣参数" $ do
+    it "参数名与顶层 def 同名不造成假 SCC / 单态化" $ do
+        st <- okProgP "def depH depTop = depTop;\ndef depTop = depH (lambda x -> x + 1) 1;\ndef depOther = depH (lambda x -> not x) true;\ndepTop;\ndepOther;"
+        stmtType 0 st `shouldBe` "Forall a0. (a0 -> a0)"
+        stmtVal 3 st `shouldBe` "2"
+        stmtVal 4 st `shouldBe` "false"

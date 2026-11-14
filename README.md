@@ -11,7 +11,7 @@
 - [当前 TODO](TODO/archive/README-before-docs-20261012.md)：近期路线、实验与验收。
 - [历史归档](TODO/archive/README.md)：过去的代码交付、验证证据和被替代计划。
 
-更新基线：2026-10-12，HEAD `b602833`，包版本 `0.1.0.0`，包含当时用户的工作区 Prelude 改动。主源码已含 R5；本轮维护文档，没有重新运行主版本完整验收。历史副本测试数字不能代表今天的主工作区。
+更新基线：2026-11-14；`cabal build`、`cabal test`（341 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。包版本 `0.1.0.0`。主源码已含 R0–R5、effect/handler/do、字段多态、模式函数方程、guard 与模块系统（Stage 1/2）。
 
 ## 构建和运行
 
@@ -23,7 +23,7 @@ cabal run interp
 cabal run interp -- example.txt
 ```
 
-REPL 支持 `:help`、`:t expr`、`:load path`、`:implicits`、`:trace`、`import "path" as M` 和 `:q`。`:t` 只检查类型/效果，不执行输出。
+REPL 支持 `:help`、`:t expr`、`:load path`、`:implicits`、`:trace`、`:modules`、`:unimport M`、`:reload`、`import Data.Map [as M] [(…)] [unqualified]` / `import "path" as M` 和 `:q`。`:t` 只检查类型/效果，不执行输出。
 
 ```text
 def square x = x * x;
@@ -31,7 +31,7 @@ square 9;
 putStrLn (show 81);
 ```
 
-当前 Prelude 用 `show` 展示值，`showInt` 是字典，不能继续照抄旧示例里的 `showInt n`。行尾 `--` 注释已经支持；ability/固定 effect、参数化 effect 与深层 handler、`do` 顺序块、`guard { … }` 多分支条件、模式函数方程（模式参数 + 同名多方程）、同名字段与字段多态均已进入主源码，用法见 [Language Reference](docs/LanguageReference.md)，尚未落地的方案（pattern guard、完整 row polymorphism、HKT 等）见设计记录。
+当前 Prelude 用 `show` 展示值，`showInt` 是字典，不能继续照抄旧示例里的 `showInt n`。行尾 `--` 注释已经支持；ability/固定 effect、参数化 effect 与深层 handler、`do` 顺序块、`guard { … }` 多分支条件、模式函数方程（模式参数 + 同名多方程）、同名字段与字段多态、模块系统（名字导入 + 导出列表 + 选择性/hiding/unqualified）均已进入主源码，用法见 [Language Reference](docs/LanguageReference.md)，尚未落地的方案（pattern guard、完整 row polymorphism、HKT 等）见设计记录。
 
 ## 测试
 

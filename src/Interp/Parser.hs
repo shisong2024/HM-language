@@ -9,10 +9,12 @@ import qualified Data.Map as M
 import Text.Megaparsec
 import Text.Megaparsec.Char (string, char, eol, space, hspace1, hexDigitChar)
 import Text.Megaparsec.Char.Lexer (decimal)
+import Text.Megaparsec.State (initialState)
 
-import Data.Char (isLower, isAlphaNum, isUpper, isAsciiLower, chr, digitToInt)
+import Data.Char (isLower, isAlphaNum, isUpper, isAsciiLower, isSpace, chr, digitToInt)
 import Data.Text (cons, Text, pack, unpack)
 import Data.Functor(($>), void)
+import Data.Maybe (isJust)
 
 import Control.Monad (guard, when, foldM)
 import Data.List (sortOn, nub)
@@ -102,15 +104,114 @@ varIndex t = case unpack t of
 parseImportLine :: Parser ImportDecl
 parseImportLine = do
     _ <- symbol "import"
-    p <- lexeme (strLiteral <|> barePath <?> "import path")
-    _ <- symbol "as"
-    a <- upperName
+    (mn, mp) <- try quotedPath
+            <|> try (do n <- dottedName; return (Just n, ""))
+            <|> barePathImport
+    ma <- optional (symbol "as" *> upperName)
+    cl <- optional importClause
     _ <- optional semicolon
-    return $ ImportDecl (T.unpack p) a
+    let alias = fromMaybe (defaultAlias mn) ma
+        (sel, hid, unq) = fromMaybe (Nothing, Nothing, False) cl
+    return (ImportDecl mn mp alias sel hid unq)
   where
+    quotedPath = do p <- lexeme strLiteral; return (Nothing, T.unpack p)
+    barePathImport = do p <- lexeme barePath; return (Nothing, T.unpack p)
     -- 兼容历史写法：路径可以不加引号（不能含空白与 `;`）。
     barePath = takeWhile1P (Just "import path")
         (\c -> c /= ' ' && c /= '\t' && c /= '\r' && c /= '\n' && c /= ';')
+    -- 名字导入省略 `as` 时，限定名默认取模块名最后一段：import Data.Map → Map.foo
+    defaultAlias (Just n) = last (T.splitOn "." n)
+    defaultAlias Nothing  = ""
+    -- 可见性子句：`hiding (…)` 或 `(…)` 可选 `unqualified`。
+    importClause :: Parser (Maybe [Text], Maybe [Text], Bool)
+    importClause =
+            (do _ <- symbol "hiding"; xs <- parenItems; return (Nothing, Just xs, False))
+        <|> (do xs <- parenItems
+                u <- optional (symbol "unqualified")
+                return (Just xs, Nothing, isJust u))
+    parenItems = do
+        _ <- lexeme (char '(')
+        xs <- sepBy exportItem comma
+        _ <- lexeme (char ')')
+        return xs
+
+-- | 点分模块名（`Data.Map`）：各段大写开头，用 `.` 连接，尾部吃掉空白。
+dottedName :: Parser Text
+dottedName = lexeme $ do
+    segs <- sepBy1 (nameRaw isUpper) (char '.')
+    return (T.intercalate "." segs)
+
+-- | 提取 `module <Dotted> [(exports)];` 头。返回 (模块名, 可选导出列表)。
+moduleHeaderOf :: FilePath -> Text -> Either Text (Maybe (Text, Maybe [Text]))
+moduleHeaderOf file content = fmap (fmap (\(_, _, h) -> h)) (moduleHeaderSpan file content)
+
+-- | 模块头的位置与内容：起止行号（1 起、闭区间）+ 解析结果。
+--   导出列表可以跨行：
+--   @
+--   module Map (
+--       empty,
+--       height
+--   );
+--   @
+moduleHeaderSpan :: FilePath -> Text -> Either Text (Maybe (Int, Int, (Text, Maybe [Text])))
+moduleHeaderSpan file content =
+    case starts of
+        [] -> Right Nothing
+        [(i, _)] -> do
+            let rest = T.unlines (drop (i - 1) ls)
+            let (st, res) = runParser' (space *> parseModuleHeader) (initialState file rest)
+            case res of
+                Left err -> Left (pack (errorBundlePretty err))
+                Right h ->
+                    let used    = T.dropWhileEnd isSpace (T.take (stateOffset st) rest)
+                        endLine = i - 1 + T.count "\n" used + 1
+                        after   = T.takeWhile (/= '\n') (T.drop (T.length used) rest)
+                    in if T.any (\c -> c /= ' ' && c /= '\t' && c /= '\r') after
+                        then Left (pack file <> ":" <> pack (show endLine)
+                            <> ": unexpected content after the `module` header")
+                        else Right (Just (i, endLine, h))
+        ((i, _) : _) -> Left (pack file <> ":" <> pack (show i) <> ": multiple `module` headers")
+  where
+    ls = T.lines (maskComments content)
+    starts = [(i, l) | (i, l) <- zip [1 :: Int ..] ls, isModuleLine l]
+
+isModuleLine :: Text -> Bool
+isModuleLine l = case T.stripPrefix "module" (T.stripStart l) of
+    Just r  -> case T.uncons r of Just (c, _) -> c == ' ' || c == '\t'; Nothing -> False
+    Nothing -> False
+
+parseModuleHeader :: Parser (Text, Maybe [Text])
+parseModuleHeader = do
+    _ <- symbol "module"
+    n <- dottedName
+    ex <- optional $ do
+        _ <- lexeme (char '(')
+        xs <- sepBy exportItem comma
+        _ <- lexeme (char ')')
+        return xs
+    _ <- optional semicolon
+    return (n, ex)
+
+-- | 导出/导入项：名字（值/类型/ability/effect）或算子 `(op)`。
+exportItem :: Parser Text
+exportItem = lexeme $
+        try (char '(' *> opName <* char ')')
+    <|> nameRaw isUpper
+    <|> nameRaw isVarFirst
+
+-- | 把模块头清空（保留行号），供 parseProg 之前调用。跨行的导出列表整段清掉。
+stripModuleHeader :: Text -> Text
+stripModuleHeader content =
+    T.unlines $ case moduleHeaderSpan "" content of
+        Right (Just (s, e, _)) -> blankLines s e
+        Right Nothing -> ls
+        -- 头部写坏时不在这里报错（加载期由 moduleHeaderOf 报）；只清首行，避免把正文当头部。
+        Left _ -> case [i | (i, l) <- zip [1 :: Int ..] ls, isModuleLine l] of
+            (i : _) -> blankLines i i
+            [] -> ls
+  where
+    ls = T.lines content
+    blankLines s e = [if s <= i && i <= e then "" else l | (i, l) <- zip [1 :: Int ..] ls]
 
 -- | 解析一条 import 行，并做别名/路径校验。错误文本带文件名。
 parseImportLineText :: FilePath -> Text -> Either Text ImportDecl
@@ -118,17 +219,23 @@ parseImportLineText file l0 =
     case runParser (space *> parseImportLine <* eof) file (maskComments l0) of
         Left err -> Left (pack file <> ": " <> pack (errorBundlePretty err))
         Right d
+            | Just _ <- importName d -> checkAlias d
             | null (importPath d) ->
                 Left (pack file <> ": the import path must not be empty")
-            | not (upperAlias (importAlias d)) ->
-                Left (pack file <> ": module alias `" <> importAlias d
-                    <> "` must start with an uppercase letter")
-            | importAlias d == "Prelude" ->
-                Left (pack file <> ": `Prelude` is reserved for the prelude")
-            | importAlias d `elem` reservedType ->
-                Left (pack file <> ": `" <> importAlias d <> "` is a built-in type name and cannot be a module alias")
-            | otherwise -> Right d
+            | T.null (importAlias d) ->
+                Left (pack file <> ": a path import requires `as <Alias>`")
+            | otherwise -> checkAlias d
   where
+    checkAlias d
+        | not (upperAlias (importAlias d)) =
+            Left (pack file <> ": module alias `" <> importAlias d
+                <> "` must start with an uppercase letter")
+        | importAlias d == "Prelude" =
+            Left (pack file <> ": `Prelude` is reserved for the prelude")
+        | importAlias d `elem` reservedType =
+            Left (pack file <> ": `" <> importAlias d <> "` is a built-in type name and cannot be a module alias")
+        | otherwise = Right d
+
     upperAlias a = case T.uncons a of
         Just (c, r) -> isUpper c && T.all (\x -> isAlphaNum x || x `elem` ['_', '\'']) r
         Nothing -> False
@@ -727,7 +834,7 @@ mergeGroup name eqDecls = do
         [_] -> return ()
         _   -> Left ("equations for `" <> name <> "` have different numbers of arguments")
     let imps0 = (\(i, _, _) -> i) (head parts)
-    when (any (\(i, _, _) -> i /= imps0) parts) $ 
+    when (any (\(i, _, _) -> i /= imps0) parts) $
         Left ("equations for `" <> name <> "` have inconsistent implicit parameters")
     let cols   = map (\(_, c, _) -> c) parts
         bodies = map (\(_, _, b) -> b) parts

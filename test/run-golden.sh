@@ -46,6 +46,19 @@ fi
 # timeout 是兜底：解释器一旦死循环，每个语料都会挂住 30 秒。
 actual () { { timeout 30 "$EXE" "$1" < /dev/null 2>&1 || true; } | tr -d '\r'; }
 
+# --check-types 的 JSON 输出：过滤掉庞大的 symbols（随 prelude 变化），
+# 只保留 types / defs / diagnostics，做稳定金标。需要 node。
+check_types_json () {
+    "$EXE" --check-types "$1" 2>/dev/null | node -e '
+let s = "";
+process.stdin.on("data", d => s += d).on("end", () => {
+  const lines = s.split(/\r?\n/).map(l => l.trim()).filter(l => l.startsWith("{"));
+  if (!lines.length) { console.log("<no json>"); return; }
+  const j = JSON.parse(lines[lines.length - 1]);
+  console.log(JSON.stringify({ types: j.types || [], defs: j.defs || [], diagnostics: j.diagnostics || [] }, null, 2));
+});'
+}
+
 # ---------------------------------------------------------------------------
 # 体检：先确认解释器不会在 REPL 里死循环
 #
@@ -104,11 +117,19 @@ if [ "${1:-}" = "--regen" ]; then
     echo
     for pair in "test.txt:test/expected.txt" \
                 "test/parse-errors.txt:test/parse-errors.expected.txt" \
-                "test/known-bugs.txt:test/known-bugs.current.txt"; do
+                "test/known-bugs.txt:test/known-bugs.current.txt" \
+                "test/modsel.txt:test/modsel.expected.txt" \
+                "test/modsel-clash.txt:test/modsel-clash.expected.txt" \
+                "test/modsel-hidden.txt:test/modsel-hidden.expected.txt" \
+                "test/modsel-hide.txt:test/modsel-hide.expected.txt"; do
         corpus=${pair%%:*}; golden=${pair##*:}
         actual "$corpus" > "$golden"
         echo "已重写 $golden（$(wc -l < "$golden") 行，来自 $corpus）"
     done
+    if command -v node >/dev/null 2>&1 && [ -f test/check-types.itr ]; then
+        check_types_json test/check-types.itr > test/check-types.expected.json
+        echo "已重写 test/check-types.expected.json（来自 test/check-types.itr）"
+    fi
     echo
     echo "现在自己 diff 一遍，确认新输出是对的："
     echo "    git diff -- $golden 2>/dev/null || diff 旧文件 新文件"
@@ -170,6 +191,41 @@ check test/parse-errors.txt test/parse-errors.expected.txt "解析错误（test/
 # 字段更新保留未改字段、以及多态 `getn r = r.name` 作用于导入类型（DN-004 的实现）。
 # fixture：test/modfield-a.txt、test/modfield-b.txt（被 test/modfield.txt import）。
 check test/modfield.txt test/modfield.expected.txt "模块×字段多态（test/modfield.txt）"
+
+# Stage 2 模块导入：选择性 + unqualified 裸名（值/构造子/类型）+ hiding + 导出列表。
+# fixture：test/modsel-a.txt、test/modsel-b.txt、test/modsel-exp.txt。
+check test/modsel.txt test/modsel.expected.txt "选择性导入 + 裸名（test/modsel.txt）"
+check test/modsel-clash.txt test/modsel-clash.expected.txt "裸名与本文件定义冲突（test/modsel-clash.txt）"
+check test/modsel-hidden.txt test/modsel-hidden.expected.txt "导出列表隐藏（test/modsel-hidden.txt）"
+check test/modsel-hide.txt test/modsel-hide.expected.txt "hiding 隐藏（test/modsel-hide.txt）"
+
+# JSON round-trip（test/parsejson.txt）：只比 BEGIN/END 之间的段落，避开 import 回显。
+if [ -f test/parsejson.txt ] && [ -f test/parsejson.expected.txt ]; then
+    if diff -u test/parsejson.expected.txt \
+        <( { timeout 30 "$EXE" test/parsejson.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===JSON-BEGIN===/,/===JSON-END===/p' ) >/dev/null; then
+        echo "✓ JSON round-trip（test/parsejson.txt）"
+    else
+        echo "✗ JSON round-trip —— 与 test/parsejson.expected.txt 不一致："
+        diff -u test/parsejson.expected.txt \
+            <( { timeout 30 "$EXE" test/parsejson.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===JSON-BEGIN===/,/===JSON-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
+# --check-types 结构化输出（编辑器接口）：过滤 symbols，只比 types/defs/diagnostics。
+if command -v node >/dev/null 2>&1 && [ -f test/check-types.itr ] && [ -f test/check-types.expected.json ]; then
+    if check_types_json test/check-types.itr | diff -u test/check-types.expected.json - >/dev/null; then
+        echo "✓ --check-types 结构化输出（test/check-types.itr）"
+    else
+        echo "✗ --check-types 结构化输出 —— 与 test/check-types.expected.json 不一致："
+        check_types_json test/check-types.itr | diff -u test/check-types.expected.json - | sed 's/^/    /'
+        fail=1
+    fi
+else
+    echo "· 跳过 --check-types 结构化输出（无 node 或缺 fixture/金标）"
+fi
 
 # ---------------------------------------------------------------------------
 # 已知缺陷：这里的"失败"是预期的

@@ -365,6 +365,9 @@ data Session = Session
     , sResume   :: (Int, Set Int)
     , sImports  :: Map Text ModuleRef
     , sModAlias :: Map FilePath Text
+    -- | 裸名导入的别名表：裸名 → 限定名（`a` → `N.a`）。
+    --   execBatch 做类型/构造子引用改写，:unimport 时按前缀精确撤回。
+    , sBare     :: Map Text Text
     } deriving (Show, Eq)
 
 data CtorInfo = CtorInfo
@@ -404,8 +407,12 @@ type IFrame  = [Text]
 type IEnv    = [IFrame]
 
 data ImportDecl = ImportDecl
-    { importPath  :: FilePath
-    , importAlias :: Text
+    { importName        :: Maybe Text   -- ^ 按名字导入：模块名（可 dotted）；路径导入时为 Nothing
+    , importPath        :: FilePath     -- ^ 按路径导入时的路径；名字导入时为 ""
+    , importAlias       :: Text         -- ^ 限定名前缀（名字导入可省略，默认取模块名最后一段）
+    , importSel         :: Maybe [Text] -- ^ 正选择：只导入这些（仍带前缀）
+    , importHiding      :: Maybe [Text] -- ^ 排除：导入除这些之外的（仍带前缀；可用于隐藏 implicit）
+    , importUnqualified :: Bool         -- ^ 裸名：正选择的名字额外以裸名可用（仅正选择时允许）
     } deriving (Show, Eq)
 
 data ModuleRef = ModuleRef

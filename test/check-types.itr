@@ -1,0 +1,5 @@
+data P = P { name :: String, age :: Int };
+def getName (P n a) = n;
+def twice f x = f (f x);
+getName (P "Ann" 30);
+twice (lambda n -> n + 1) 41;

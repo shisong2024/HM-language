@@ -164,7 +164,8 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `parseEff`（481） | `eff Name op1, op2`（逗号分隔操作）。 |
 | `parseTypeDecl/parseInfixDecl/assocOf`（747/763/-） | `type` 同义词声明 / `infix` 结合性声明。 |
 | `parseParam/parseAnnParam/parseImpParam`（160/165/171） | 显式参数、带类型标注的显式参数 `(x :: T)`、隐式参数 `{x :: T}`。 |
-| `parseImportLine/parseImportLineText`（102/116） | `import "path" as M`。 |
+| `parseImportLine/parseImportLineText`（102/-） | import 行：路径导入 `import "path" as M`（别名必填），或名字导入 `import Data.Map [as M] [(…)] [unqualified] / hiding (…)`；别名合法性、`Prelude`/内建类型名保留在此校验。 |
+| `dottedName/moduleHeaderOf/moduleHeaderSpan/parseModuleHeader/exportItem/stripModuleHeader`（138/144/155/182/195/202） | 模块头：`module Data.Map (a, T, (op));`。`moduleHeaderSpan` 返回起止行号 + `(模块名, Maybe 导出列表)`，导出列表可跨行；`moduleHeaderOf` 只要名字与列表（加载期校验用）；`exportItem` 收值/类型/算子 `(op)` 条目；`stripModuleHeader` 按行号把整个头部（含跨行部分）清空但保留行数，供正文解析。 |
 
 ### 2.5 脱糖（parse 之后立即做）
 | 函数 | 作用 |
@@ -318,9 +319,9 @@ V'（运行时值） + OutputEvent（Console 输出）
 
 ---
 
-## 7. Qualify.hs —— 模块名限定（详解，116 行）
+## 7. Qualify.hs —— 模块名限定与裸名改写（详解）
 
-作用：把**模块内部**的顶层名字加上 `"Alias."` 前缀，实现 V1 模块作用域隔离。导入 `import "x" as M` 后，`M` 里的 `foo` 变成 `M.foo`，避免和主程序冲突。
+作用：把**模块内部**的顶层名字加上 `"Alias."` 前缀，实现 V1 模块作用域隔离。导入 `import "x" as M` 后，`M` 里的 `foo` 变成 `M.foo`，避免和主程序冲突。另提供 `renameTypeRefs/renameTypeRefStmt`，供 `import … unqualified` 把裸名类型/构造子引用改写回限定名（见 §9.3）。
 
 | 函数 | 详解 |
 |------|------|
@@ -335,6 +336,8 @@ V'（运行时值） + OutputEvent（Console 输出）
 - `operationNames n`：从程序里找效应 `n` 的操作名集合，供 `Handle` 臂限定用。
 
 > 直觉：`qualifyProgram` = 「给这个模块的所有自由顶层名字打上模块前缀」，绑定变量和本地变量不动，宿主效应不动。
+
+`renameTypeRefs`（121）/`renameTypeRefStmt`（124）：按 `sBare`（裸名 → 限定名）把 `PCtor` 与 `TCon`（含参数、`TFunc` 效果行参数）改写为限定名；`Var` 不动（裸值由会话 env 的裸名条目解析）。在 `execBatch`、`checkTypesFile`、`doTypeOf` 进入 `expandProgram` 前调用，保证类型身份仍是 `A.T`。
 
 ---
 
@@ -381,21 +384,28 @@ V'（运行时值） + OutputEvent（Console 输出）
 ### 9.2 批处理执行管线（最重要）
 | 函数 | 详解 |
 |------|------|
-| `execBatch`（83）/`execBatch'`（89） | **一批语句的完整执行管线**：`expandProgram`（同义词）→ `programChecker`（类型检查，传入**仅上一批**的 DEnv）→ `evalCheckedProgramWith`（求值）。`execBatch'` 的 host 函数处理 FileIO：`readFileRaw/writeFileRaw` 用真实 IO，结果包成 `VCtor Left/Right`。Console 输出被 `recordOutput` 记进 trace。 |
-| `doTypeOf`（150） | `:t` 命令：只类型检查一个表达式，打印其类型方案。 |
+| `execBatch`（281）/`execBatch'`（288） | **一批语句的完整执行管线**：`renameTypeRefStmt (sBare ss)`（裸名类型/构造子改写）→ `expandProgram`（同义词）→ `programChecker`（类型检查，传入**仅上一批**的 DEnv）→ `evalCheckedProgramWith`（求值）。`execBatch'` 的 host 函数处理 FileIO：`readFileRaw/writeFileRaw` 用真实 IO，结果包成 `VCtor Left/Right`。Console 输出被 `recordOutput` 记进 trace。 |
+| `doTypeOf`（351） | `:t` 命令：只类型检查一个表达式（同样先做裸名改写），打印其类型方案。 |
 
 ### 9.3 加载脚本 / 模块
 | 函数 | 详解 |
 |------|------|
 | `loadFile`（182）/`loadScript`（185） | 加载一个脚本文件进 session。`loadScript` 分批 `execBatch`。 |
-| `loadModule`（227） | **隔离编译**一个模块：独立环境编译，带循环导入检测（`[FilePath]` 是导入栈）。返回 `ModuleRef`。 |
-| `moduleExports`（278） | 计算模块的**导出闭包**：哪些类型/构造子/值应该对外可见（用 `closeTypes`/`ctorClosure` 递归收集被引用到的名字）。 |
-| `restrictSession`（332） | 把 session 限制到只保留导出的名字（作用域隔离）。 |
-| `applyView`（355） | 把模块视图合并进当前 session，做冲突检查。 |
-| `checkImportTarget`（418） | 校验导入目标合法性。 |
-| `mergeCounter`（431）/`mergeResume`（441） | 合并两个 `Counter`（取 nextId 较大者、并 effDefs/effRels）/ 合并 resume token 状态。 |
-| `unloadModule`（445）/`deleteExports`（453） | `:unimport`：从 session 删掉模块导出的名字。 |
-| `doImport`（472） | `import "path" as M` 的实现：`loadModule` + `applyView`。 |
+| `loadModule`（433） | **隔离编译**一个模块：独立环境编译，带循环导入检测（`[FilePath]` 是导入栈）。解析模块头并限制导出集合，返回 `ModuleRef`。 |
+| `moduleExports`（493） | 计算模块的**导出闭包**：哪些类型/构造子/值应该对外可见（用 `closeTypes`/`ctorClosure` 递归收集被引用到的名字）。 |
+| `restrictSession`（547） | 把 session 限制到只保留导出的名字（作用域隔离）；模块视图的 `sBare` 清空（内部裸名不外泄）。 |
+| `applyView`（572） | 把模块视图合并进当前 session，做冲突检查；合并 `sBare`。 |
+| `checkImportTarget`（634） | 校验导入目标合法性。 |
+| `resolveImportDecl`（833）/`resolveModule`（845） | 路径导入 ⇒ 相对导入文件目录解析；名字导入 ⇒ 在 `[".", "utils"]` 按 `Data/Map.itr` 查找并校验模块头名字。 |
+| `restrictExportsByList`（873） | 模块头导出列表裁剪：列出类型连带构造子、列出 effect 连带操作，值/算子按限定名取交集。 |
+| `applyImportSel`（889） | 选择性 `(…)` / `hiding (…)`：收窄值的可见集合，`hiding` 同时过滤隐式候选。 |
+| `checkBareClash`（909） | 裸名导入 vs 本文件 `def/data/type` 定义 → duplicate 诊断（imports 先于正文应用，需按文本补查）。 |
+| `addBareIfNeeded`（933） | `unqualified`：把选中的值以裸名注入 `sTEnv/sEnv`，并把裸名 → 限定名记进 `sBare`；重复裸名报 duplicate。 |
+| `checkSelNames`（962） | 选择/hiding 里的名字必须真由该模块导出，否则报错（防拼写错误被静默忽略）。 |
+| `applyLoaded`（977） | 加载后的统一收尾：`checkSelNames` → 选择性/`hiding` → `applyView` → 裸名注入。四个导入入口（文件、`:load`、REPL、模块体）共用。 |
+| `mergeCounter`（-）/`mergeResume`（-） | 合并两个 `Counter`（取 nextId 较大者、并 effDefs/effRels）/ 合并 resume token 状态。 |
+| `unloadModule`（663）/`deleteExports`（-） | `:unimport`：从 session 删掉模块导出的名字，并撤回该导入带进来的裸名（`sBare` 按别名前缀过滤）。 |
+| `doImport`（696） | REPL 的 `import` 实现：`loadModule` + `applyLoaded True`。 |
 | `reloadAll`（498） | `:reload`：重新加载所有已导入模块。 |
 | `showModules`（512） | `:modules`：列出已导入模块。 |
 
@@ -435,7 +445,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 
 | 函数 | 作用 |
 |------|------|
-| `checkTypesFile` | 读文件 → 加载 import（**best-effort**，坏 import 只报诊断不放弃）→ `runProgWithAt` 解析 → `expandProgram` 展开同义词 → `programChecker`。**若检查的就是 prelude 本身**（`sameFile path preludePath`，用 `canonicalPath`/`canonKey` 比较）则从 `initSession`（仅 builtins）起，避免把已加载的 prelude 再编译一遍导致 `Duplicate data`。 |
+| `checkTypesFile` | 读文件 → 加载 import（**best-effort**，坏 import 只报诊断不放弃）→ `runProgWithAt` 解析 → `checkBareClash`（裸名 vs 本文件定义）→ `renameTypeRefStmt (sBare s1)`（裸名类型/构造子改写）→ `expandProgram` 展开同义词 → `programChecker`。**若检查的就是 prelude 本身**（`sameFile path preludePath`，用 `canonicalPath`/`canonKey` 比较）则从 `initSession`（仅 builtins）起，避免把已加载的 prelude 再编译一遍导致 `Duplicate data`。 |
 | `renderCheckJson` | 输出 `{types, defs, symbols, diagnostics}`：`types` 是每个带 Span 的表达式类型（`sl/sc/el/ec` + 类型串），`defs` 是本文件顶层定义（行号 + 名 + 泛化 scheme），`symbols` 是所有可见名字（Prelude/import/本文件）的泛化 scheme，`diagnostics` 是带 Span 的错误。Span 末端按源码裁掉尾随空白/换行（`trimSpanEnd`）。 |
 | `symbolsOf` | 可见环境 = `cTEnv checked ∪ sTEnv s1`，供 hover 的“定义处泛化类型”。 |
 | `emitCheckJson`/`diagOfLocated` | 统一出口。**整批失败也走 `diagnostics`**（不再只给 `{"error"}`）：语法错从 Megaparsec 错误首行取 `path:line:col:`（`parseErrPos`）定位，程序级类型错用 `Located` 的 Span，import 失败带行号并继续。 |

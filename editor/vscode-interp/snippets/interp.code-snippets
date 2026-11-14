@@ -94,10 +94,35 @@
     "body": ["if ${1:cond} then ${2:a} else ${3:b}"],
     "description": "if 表达式"
   },
+  "module": {
+    "prefix": "module",
+    "body": ["module ${1:Data.Map} (", "\t${2:Map},", "\t${3:empty}", ");", "", "$0"],
+    "description": "模块头（多行导出列表）"
+  },
+  "module-open": {
+    "prefix": "moduleopen",
+    "body": ["module ${1:Data.Map};", "", "$0"],
+    "description": "模块头（导出全部）"
+  },
   "import": {
     "prefix": "import",
     "body": ["import \"${1:path}\" as ${2:M};"],
-    "description": "模块导入"
+    "description": "按路径导入模块"
+  },
+  "import-name": {
+    "prefix": "importn",
+    "body": ["import ${1:Data.Map} as ${2:M};"],
+    "description": "按模块名导入"
+  },
+  "import-unqualified": {
+    "prefix": "importu",
+    "body": ["import ${1:Data.Map} as ${2:M} (${3:empty}) unqualified;"],
+    "description": "选择性导入并去掉前缀"
+  },
+  "import-hiding": {
+    "prefix": "importh",
+    "body": ["import ${1:Data.Map} as ${2:M} hiding (${3:internal});"],
+    "description": "导入时隐藏部分导出"
   },
   "infix": {
     "prefix": "infix",

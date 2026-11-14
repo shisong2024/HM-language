@@ -1,0 +1,16 @@
+-- JSON round-trip：解析 → 格式化（转义）→ 输出，作为 test/run-golden.sh 的金标语料。
+-- 覆盖：字符串里的换行/引号必须被重新转义，否则输出非法 JSON。
+-- 用 BEGIN/END 标记把结果圈出来，golden 只比这一段（避开 import 时的定义回显）。
+
+import "../utils/parseJson.itr" as J;
+import "../utils/Effects.itr" as E;
+
+def rt input = match E.runError (lambda u -> J.parseJson input) with
+      Left e -> "PARSE-ERROR"
+    | Right json -> J.jsonFormatter json;
+
+def src = "{\"a\": 1, \"s\": \"line1\\nline2\", \"q\": \"he said \\\"hi\\\"\"}";
+
+putStrLn "===JSON-BEGIN===";
+putStrLn (rt src);
+putStrLn "===JSON-END===";

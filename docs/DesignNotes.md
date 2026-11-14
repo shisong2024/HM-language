@@ -312,6 +312,10 @@ V1 可见性建议：导出本文件顶层值、类型、构造器、能力、�
 
 验收：见 [37 §12](../TODO/37-模块导入重构.md) 的清单，至少覆盖路径归一、环、缺文件、隔离、依赖不泄漏、类型透传、别名重命名、幂等/reload、错误定位与全量回归。
 
+2026-11-14 实施记录（Stage 1+2 已采用到主源码）：用户拍板「方案甲：文件名 = 模块名 + 搜索路径」，并确定：选择性导入只在显式 `unqualified` 时去掉前缀、且必须带正选择列表；重定义报 duplicate；dotted 模块名；隐式字典默认自动导入但可 hiding。落地：①语法——`module Data.Map (a, T, (op));` 头（点分大写名、最多一个、导出列表可选），`import Data.Map [as M] [(sel) [unqualified] | hiding (sel)];`，旧路径导入保留且仍要求 `as`；②解析/加载——`moduleHeaderOf`/`stripModuleHeader`，名字导入在 `[".", "utils"]` 搜索并校验头名，导出列表经 `restrictExportsByList` 裁剪（列类型带构造子、列 effect 带操作），`applyImportSel` 做选择性/hiding，`checkSelNames` 报未导出名，`checkBareClash` 报裸名与本文件定义冲突，`addBareIfNeeded` 注入裸值；③类型身份——新增 `Qualify.renameTypeRefs(Stmt)`，类型检查前把裸名 `TCon`/`PCtor` 改写为限定名；裸名表 `sBare` 随 Session 传播（`applyView` 合并、`restrictSession` 清空、`:unimport` 精确撤回），REPL、`:t` 与模块体同样生效；④库迁移——`utils/data` → `utils/Data`（`Data.Map` ⇒ `Data/Map.itr`，Windows 大小写不敏感曾掩盖目录名不匹配），`parseJson.itr` 改用名字导入；`editor` 示例同步。证据：`cabal test` 341/0，`run-golden.sh` 全绿，新增 `test/modsel*.txt` 四组金标（选择性+裸名、裸名冲突、导出列表、hiding），parsejson 端到端仍绿。
+
+2026-11-14 追加（跨行模块头）：用户反馈导出列表只能写一行不方便。`moduleHeaderOf` 改为基于 `moduleHeaderSpan`——从模块头起始行解析（megaparsec 记录的 `stateOffset` 换算被消费的行数），导出列表可跨行；`stripModuleHeader` 按起止行号整段清空且保留行数，正文/报错行号不变。头部行尾不得再跟正文（报 `unexpected content after the module header`），多个头仍报错。复用的两条边界：没有 `;` 也可，头部后面的行必须从新行开始。`utils/Data/Map.itr` 改用多行完整导出列表，`test/modsel-exp.txt` 也改成跨行写法作为金标。VS Code 扩展同步：`module`/`hiding`/`unqualified` 高亮与补全，新增多行 `module` snippet 与名字导入/裸名/hiding 导入 snippet（0.2.0）。
+
 
 ### 2026-10-24：传播约束的命名与字典共享（讨论中）
 
