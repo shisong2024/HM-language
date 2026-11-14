@@ -16,7 +16,9 @@ cabal run interp
 cabal run interp -- example.txt
 ```
 
-启动时读取相对路径 `utils/prelude.txt`。`Unit`、`Maybe`、`Ord`、`Show` 等类型及常用函数由当前 Prelude 提供，不能当作都由类型检查器内建。
+启动时读取相对路径 `utils/prelude.itr`。`Unit`、`Maybe`、`Ord`、`Show` 等类型及常用函数由当前 Prelude 提供，不能当作都由类型检查器内建。
+
+编辑器工具可调用 `interp --check-types <file>`：只做解析 / 导入 / 类型检查、**不求值**，输出一行 JSON（带 Span 的表达式类型、定义 scheme、可见名字 scheme、带 Span 的诊断），供 VS Code 扩展做悬停与波浪线。实现见 [CodeGuide §9.7](CodeGuide.md)。
 
 程序声明与表达式通常以 `;` 结束。REPL 的 `:t` 接受省略末尾分号。空白不构成缩进语法；换行本身不是块边界。`--` 注释可出现在行首或代码末尾，字符串中的 `--` 不启动注释。
 
@@ -338,11 +340,11 @@ Prelude 正在演进；其未提交改动属于用户。本轮文档维护不改
 
 当前没有 pattern guard、完整 row polymorphism（匿名字段记录、记录扩展、`{ f : t | r }` 作为一等类型）、HKT、higher-rank 字段或 GAT。**模式函数方程（模式参数 + 同名多方程合并）已支持**（脱糖成 `match`，见 §2）。**`guard { … }` 多分支条件已支持**（脱糖成嵌套 `if`，见 §2）。**同名字段与字段多态（投影/更新）已支持**（见 §4），但那是类型驱动的结构化字段访问，不是完整 row polymorphism；受控白名单用 ability 实例表达。Ability、固定 effect、参数化 effect、深层 handler 与 do 均已进入主源码（见第 10 节）；do 的支持范围与限制见 §10。
 
-源码对应入口：[Parser](../src/Interp/Parser.hs)、[TypeCheck](../src/Interp/TypeCheck.hs)、[Eval](../src/Interp/Eval.hs)、[Types](../src/Interp/Types.hs)、[Main](../app/Main.hs)、[Prelude](../utils/prelude.txt)。历史测试证据见 [归档](../TODO/archive/README.md)，当前验收工作见 [路线](../TODO/32-当前路线与验收.md)。
+源码对应入口：[Parser](../src/Interp/Parser.hs)、[TypeCheck](../src/Interp/TypeCheck.hs)、[Eval](../src/Interp/Eval.hs)、[Types](../src/Interp/Types.hs)、[Main](../app/Main.hs)、[Prelude](../utils/prelude.itr)。历史测试证据见 [归档](../TODO/archive/README.md)，当前验收工作见 [路线](../TODO/32-当前路线与验收.md)。
 
 ## 10. 参数化 Effect、handler 与 do
 
-本节特性已进入主源码（commit `2df939b effects and handlers`），`cabal run interp` 直接支持。2026-10-30 在 HEAD `9e56a12` 的 exe 上实测：下面的 `handle Error ...` 得 `Left "bad"`，`handle State ...` 得 `(11, 11)`，`do { x = 1 + 1; x * 2 }` 得 `4`，`readFile`/`writeFile` 类型与本文一致。原理、完整代码与验证记录见 [36](../TODO/36-参数化Effect与深层Handler完整代码.md)。
+本节特性已进入主源码（commit `2df939b effects and handlers`），`cabal run interp` 直接支持。2026-10-30 在 HEAD `9e56a12` 的 exe 上实测：下面的 `handle Error ...` 得 `Left "bad"`，`handle State ...` 得 `(11, 11)`，`do { x = 1 + 1; x * 2 }` 得 `4`，`readFileRaw`/`writeFileRaw` 类型与本文一致。原理、完整代码与验证记录见 [36](../TODO/36-参数化Effect与深层Handler完整代码.md)。
 
 ```text
 effect State s { get :: Unit -> s, set :: s -> Unit };
@@ -372,13 +374,13 @@ Handler 显式指定目标效果及类型参数，并且必须有 return 分支�
 
 State/Error 的处理器由用户代码实现，示例与通用 `runState`、`runError`、显式回滚 `attempt` 都在 36 配套程序中。Error 本身不保证状态回滚，嵌套处理顺序决定返回状态是否被保留。
 
-主版本的宿主接口包括（已在 HEAD `9e56a12` 实测 `readFile`/`writeFile` 类型一致）：
+主版本的宿主接口包括（FileIO 操作在 2026-11-13 由 `readFile`/`writeFile` 改名为 `readFileRaw`/`writeFileRaw`，作为底层原语；用户可在 Prelude 里用同名 `readFile`/`writeFile` 包成 raising 版本）：
 
 ```text
-putStr   : String -> {Console} Unit
-putStrLn : String -> {Console} Unit
-readFile : String -> {FileIO} Either String String
-writeFile : (String,String) -> {FileIO} Either String Unit
+putStr       : String -> {Console} Unit
+putStrLn     : String -> {Console} Unit
+readFileRaw  : String -> {FileIO} Either String String
+writeFileRaw : (String,String) -> {FileIO} Either String Unit
 ```
 
 Console 继续记录输出事件并按既有批次规则重放。FileIO 默认进行 UTF-8 文本整文件读写，路径相对解释器进程工作目录，失败返回 Left；调用发生时执行文件操作。用户 handler 可以拦截两者做 mock，宿主接口不允许被 effect 声明改写。需要把文件错误转换成 Error 时，用户显式匹配 Either 并调用 raise。

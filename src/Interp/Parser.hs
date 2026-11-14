@@ -44,7 +44,7 @@ isOpName :: Text -> Bool
 isOpName n = not (T.null n) && T.all isOpChar n
 
 builtinFix :: FixTab
-builtinFix = M.fromList 
+builtinFix = M.fromList
     $  [("++", Fixity 5 AssocR)]
     <> [(n, Fixity 4 AssocN) | n <- ["<", ">", "<=", ">="]]
 
@@ -244,7 +244,7 @@ parseParen :: Tabs -> Parser E'
 parseParen tab = withSpan $ do
     start <- getSourcePos
     _ <- lexeme (char '(')
-    let binder = "$section@" <> pack (show (unPos (sourceLine start))) 
+    let binder = "$section@" <> pack (show (unPos (sourceLine start)))
             <> ":" <> pack (show (unPos (sourceColumn start)))
         reference = operatorValue <$> (opName <* lexeme (char ')'))
         rightSection = do
@@ -353,7 +353,7 @@ parseOpr tab l = withSpan $ parseUnary tab >>= \t -> lexeme (loop t Nothing)
                             sp <- spanOfOp s
                             -- 给运算符本身一个 span（At 包裹 Var），这样悬停到 `$` 等
                             -- 用户运算符时能显示它在该位置的实例化类型，而不是外层表达式。
-                            return (fx, s, \a b -> App (App (At sp (Var s)) a) b)
+                            return (fx, s, App . App (At sp (Var s)))
                        | (s, fx) <- M.toList (tbFix tab) ]
                 guard (fixLev fx >= l)
                 notFollowedBy (char ')')
@@ -372,8 +372,7 @@ parseOpr tab l = withSpan $ parseUnary tab >>= \t -> lexeme (loop t Nothing)
         spanOfOp s = do
             start <- getSourcePos
             _ <- lexeme (try (string s <* notFollowedBy (satisfy isOpChar)))
-            end <- getSourcePos
-            return (Span start end)
+            Span start <$> getSourcePos
 
 parseLambda :: Tabs -> Parser E'
 parseLambda tab = withSpan $ do
@@ -618,9 +617,9 @@ parseCtorDecl vars = do
             return (n, as, [])
 
 parseExpr :: Tabs -> Parser E'
-parseExpr tab 
+parseExpr tab
      =  parseDo tab <|> parseHandle tab <|> parseIf tab <|> parseGuard tab
-    <|> parseLet tab <|> parseLambda tab <|> parseMatch tab 
+    <|> parseLet tab <|> parseLambda tab <|> parseMatch tab
     <|> parseAnn tab <|> parseCons tab
 
 parseCtorExpr :: Tabs -> Parser E'
@@ -651,7 +650,7 @@ parseDef tab = do
 -- 且多条同名方程可在 'mergePatternDefs' 里把各自的单臂直接拼成一个 Match。
 patternDef :: Text -> [Either Param P'] -> E' -> Decl
 patternDef f args body
-    | not (any isPat args) = Def f [p | Left p <- args] body
+    | not (any isPat args) = Def f (lefts args) body
     | otherwise            = Def f ps (Match scrut [(pat, body)])
   where
     isPat (Right _) = True
@@ -720,7 +719,6 @@ equationParts (Def _ ps body) = (imps, cols, innerBody)
     decompose _ (PTuple cs) = cs
     decompose _ _           = []
 
--- | 合并同名的多条方程为一个 Def。校验元数一致与隐式参数一致。
 mergeGroup :: Text -> [Decl] -> Either Text Decl
 mergeGroup name eqDecls = do
     let parts = map equationParts eqDecls
@@ -729,9 +727,8 @@ mergeGroup name eqDecls = do
         [_] -> return ()
         _   -> Left ("equations for `" <> name <> "` have different numbers of arguments")
     let imps0 = (\(i, _, _) -> i) (head parts)
-    if any (\(i, _, _) -> i /= imps0) parts
-        then Left ("equations for `" <> name <> "` have inconsistent implicit parameters")
-        else return ()
+    when (any (\(i, _, _) -> i /= imps0) parts) $ 
+        Left ("equations for `" <> name <> "` have inconsistent implicit parameters")
     let cols   = map (\(_, c, _) -> c) parts
         bodies = map (\(_, _, b) -> b) parts
         k      = length (head cols)
@@ -844,9 +841,9 @@ sourceStatements = go False False 1 Nothing [] . T.unpack . maskComments
     where
         go _ _ _ first acc [] = emit first acc []
         go quoted escaped line first acc (c: rest)
-            | not quoted && c == ';' = emit first (';': acc) 
+            | not quoted && c == ';' = emit first (';': acc)
                 (go False False line Nothing [] rest)
-            | otherwise = 
+            | otherwise =
                 let nextLine = if c == '\n' then line + 1 else line
                     nextFirst = case first of
                         Nothing | c `notElem` [' ', '\t', '\r', '\n'] -> Just line
@@ -857,10 +854,10 @@ sourceStatements = go False False 1 Nothing [] . T.unpack . maskComments
                         | otherwise = quoted
                     nextEscaped = quoted && not escaped && c == '\\'
                 in go nextQuoted nextEscaped nextLine nextFirst (c: acc) rest
-        
+
         emit Nothing _ rest = rest
         emit (Just f) acc rest = (f, T.pack (reverse acc)): rest
-                
+
 
 irrefutableP :: P' -> Bool
 irrefutableP = \case
@@ -895,14 +892,14 @@ scanFixities tab0 source = do
     foldM decl tab statements
     where
         symDef tab (_, text) = case runParser (space *> symbol "def" *> defName) "" text of
-            Right n | isOpName n && not (builtinOp n) && not (isReservedOp n) -> 
+            Right n | isOpName n && not (builtinOp n) && not (isReservedOp n) ->
                 Right (M.insertWith (\_ old -> old) n defaultFix tab)
             _ -> Right tab
-        
+
         decl tab (line, text)
             | Just kw <- startsFixity text = case runParser (space *> parseInfixDecl <* eof) "" text of
                 Left _ -> Left $ badAt line $ case T.words (T.strip text) of
-                    _: level: _ | T.length level /= 1 || T.any (\c -> c < '0' || c > '9') level -> 
+                    _: level: _ | T.length level /= 1 || T.any (\c -> c < '0' || c > '9') level ->
                         "the precedence must be a single digit 0-9."
                     [_, _, opToken] | let n = T.dropWhileEnd (== ';') opToken, not (isOpName n) ->
                         "`" <> T.dropWhileEnd (== ';') opToken <> "` is not an operator name."
@@ -913,7 +910,7 @@ scanFixities tab0 source = do
                     | otherwise -> Right (M.insert n fx tab)
                 Right _ -> Right tab
             | otherwise = Right tab
-        
+
         startsFixity text = case T.words (T.stripStart text) of
             kw: _ | kw `elem` ["infixl", "infixr", "infix"] -> Just kw
             _ -> Nothing
@@ -1033,7 +1030,7 @@ recProgram tab0 ss = do
                     }
 
 dataDeclsOf :: Program -> [DataDecl]
-dataDeclsOf prs = 
+dataDeclsOf prs =
     [ d | stmt <- prs, d <- case stmt of
         StmtData x -> [x]
         StmtAbility x -> [x]

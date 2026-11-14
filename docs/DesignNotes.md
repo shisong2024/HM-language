@@ -209,7 +209,7 @@ Pattern guard（分支里再绑定变量并带失败路径）仍未实现，另�
 
 ## DN-009：编辑器、诊断与工程质量
 
-**状态：用户备忘录方向；助手建议排期；未实现编辑器接口。**
+**状态：已实现（2026-11-13，第一版）。** 编辑器支持已落地：`interp --check-types <file>` 输出一行 JSON（表达式类型 + 定义 scheme + 可见名字 scheme + 带 Span 的诊断），VS Code 扩展 `editor/vscode-interp/` 用它做语法高亮、关键字/类型补全、悬停（实例化 + 泛化 scheme）、保存时波浪线。**未做**：完整 LSP、逐字符增量、语法错误恢复（语法错只能标出位置，给不出该文件其余部分的类型）。安装走官方 `.vsix`（`code --install-extension`）；VS Code 1.146 不加载 extensions 目录里的 junction，手拷目录也不登记 `extensions.json`。
 
 初衷：代码增长后，查类型和诊断不能一直靠 REPL 与人工阅读；当前施工日志也不适合普通语言使用者。
 
@@ -222,6 +222,16 @@ Pattern guard（分支里再绑定变量并带失败路径）仍未实现，另�
 完整 LSP 与“逐字符实时分析”推迟到需要增量同步和未完成代码恢复时。TextMate 只负责词法高亮，不能自行计算推断类型。
 
 近期性质测试聚焦替换/合一关系、独立实例化、候选搜索不修改普通类型、效果传播与失败回滚。用语言编写中等程序检验组合表达，而不是仅以孤立小例子决定新功能。
+
+### 2026-11-13 实施记录（第一版）
+
+- **检查模式**：`interp --check-types <file>` —— 解析 + 导入（best-effort）+ 类型检查，**不求值**；输出一行 JSON：`types`（每个带 Span 的表达式类型）、`defs`（本文件定义名字 + scheme + 行号）、`symbols`（所有可见名字的泛化 scheme，供 hover 显示“定义处类型”）、`diagnostics`（带 Span 的错误）。
+- **不再静默失败**：语法错（从 Megaparsec 错误取位置）、程序级类型错、导入失败都变成带位置的诊断；坏 import 只报诊断、其余代码照常检查（`types` 仍有）。语法错本身仍无法给出该文件其余部分的类型（无错误恢复解析）。
+- **Span 类型收集**：`Counter.spanTypes` + `CProgram.cSpanTypes`，`Infer.inferExpr` 在每个 `At` 节点记录；`programCheckerCore` 用该批最终替换归一化；顶层表达式语句的替换不在 `ordSub`，在 `exprRes` 循环就地应用。
+- **运算符 span**：`parseOpr` 给用户运算符包 `At span`，hover 能显示运算符自身的实例化类型；内建 `BOpr` 算术/比较运算符无独立 span。
+- **扩展**：`editor/vscode-interp/`（TextMate 高亮 + 关键字补全 + snippets + hover + 波浪线），exe 经 `--check-types` 提供类型；路径自动探测 `dist-newstyle`，或用设置 `interp.executable`。
+- **测试桩**：`Spec.progRun` 现在展开类型同义词并跨批保留（`prSyns`），与 `execBatch` 一致。
+- 证据：`cabal test` 340/0、`run-golden.sh` 全绿；`--check-types` 在真实样例（含 import、多方程、do、运算符、类型错误）上实测。
 
 ## DN-010：学习范围与采用门槛
 
