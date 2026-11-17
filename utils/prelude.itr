@@ -97,6 +97,8 @@ def drop n l = if n <= 0 then l else match l with [] -> [] | x: xs -> drop (n - 
 def takeWhile f l = match l with [] -> [] | x: xs -> if f x then x: takeWhile f xs else [];
 def dropWhile f l = match l with [] -> [] | x: xs -> if f x then dropWhile f xs else l;
 
+def splitAt n l = if n <= 0 then ([], l) else match l with [] -> ([], []) | x: xs -> do { r = splitAt (n - 1) xs; (x: fst r, snd r) };
+
 def replicate n x = if n <= 0 then [] else x: replicate (n - 1) x;
 
 def nub l = match l with [] -> [] | x: xs -> x: nub (filter (!= x) xs);

@@ -1,0 +1,57 @@
+{
+  "name": "interp-lang",
+  "displayName": "Interp Language",
+  "description": "Syntax highlighting, snippets and keyword completion for the interp HM language.",
+  "version": "0.2.0",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:interp"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "interp",
+        "aliases": [
+          "Interp",
+          "interp"
+        ],
+        "extensions": [
+          ".itr"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "interp",
+        "scopeName": "source.interp",
+        "path": "./syntaxes/interp.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "interp",
+        "path": "./snippets/interp.code-snippets"
+      }
+    ],
+    "configuration": {
+      "title": "Interp",
+      "properties": {
+        "interp.executable": {
+          "type": "string",
+          "default": "",
+          "description": "interp 可执行文件路径（用于悬停显示类型）。留空则自动查找 dist-newstyle 下构建好的 exe，找不到再用 PATH 上的 interp。"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,222 @@
+11: data T.Table
+  T.Table {header, rows} : ([String] -> ([[String]] -> T.Table))
+12: type T.Row = [String]
+14: def T.tableOf : ([String] -> ([[String]] -> T.Table))
+16: def T.headers : (T.Table -> [String])
+18: def T.nrows : (T.Table -> Int)
+20: def T.ncols : (T.Table -> Int)
+22: def T.rowAt : {ord0 :: Ord Int} => (Int -> (T.Table -> Maybe [String]))
+24: def T.cellAt : {ord0 :: Ord Int} => (Int -> ([String] -> String))
+26: def T.column : {ord0 :: Ord Int} => (Int -> (T.Table -> [String]))
+28: def T.columnIndex : (String -> (T.Table -> Maybe Int))
+30: def T.columnByName : {ord0 :: Ord Int} => (String -> (T.Table -> Maybe [String]))
+35: def T.selectCols : {ord0 :: Ord Int} => ([Int] -> (T.Table -> T.Table))
+41: def T.mapColumn : Forall e0. {ord0 :: Ord Int} => (Int -> ((String -> {e0} String) -> (T.Table -> {e0} T.Table)))
+44: def T._update : Forall a0 e0. {ord0 :: Ord Int} => (Int -> ((a0 -> {e0} a0) -> ([a0] -> {e0} [a0])))
+46: def T.addCol : Forall e0. (String -> (([String] -> {e0} String) -> (T.Table -> {e0} T.Table)))
+48: def T.filterRows : Forall e0. (([String] -> {e0} Bool) -> (T.Table -> {e0} T.Table))
+50: def T.mapRows : Forall e0. (([String] -> {e0} [String]) -> (T.Table -> {e0} T.Table))
+52: def T.takeRows : {ord0 :: Ord Int} => (Int -> (T.Table -> T.Table))
+53: def T.dropRows : {ord0 :: Ord Int} => (Int -> (T.Table -> T.Table))
+55: def T._sort : Forall a0 e0 e1. {ord0 :: Ord Int} => ((a0 -> {e0} (a0 -> {e1} Ordering)) -> ([a0] -> {e0, e1} [a0]))
+64: def T._merge : Forall a0 e0 e1. ((a0 -> {e0} (a0 -> {e1} Ordering)) -> ([a0] -> ([a0] -> {e0, e1} [a0])))
+72: def T.sortRowsBy : Forall e0 e1. {ord0 :: Ord Int} => (([String] -> {e0} ([String] -> {e1} Ordering)) -> (T.Table -> {e0, e1} T.Table))
+74: def T.sortByColumn : {ord0 :: Ord Int, ord1 :: Ord String} => (Int -> (T.Table -> T.Table))
+75: def T._ordByColumn : {ord0 :: Ord String, ord1 :: Ord Int} => (Int -> ([String] -> ([String] -> Ordering)))
+77: def T.sortByIntColumn : {ord0 :: Ord Int} => (Int -> (T.Table -> T.Table))
+78: def T._ordByIntColumn : {ord0 :: Ord Int} => (Int -> ([String] -> ([String] -> Ordering)))
+85: def T.sortByColumns : {ord0 :: Ord Int, ord1 :: Ord String} => ([Int] -> (T.Table -> T.Table))
+86: def T._ordByColumns : {ord0 :: Ord String, ord1 :: Ord Int} => ([Int] -> ([String] -> ([String] -> Ordering)))
+5: ability G.Monoid m
+  G.Monoid {_mempty, _mappend} : (a0 -> ((a0 -> (a0 -> a0)) -> G.Monoid a0))
+7: def G.mempty : Forall a0. {monoid :: G.Monoid a0} => a0
+8: def G.mappend : Forall a0. {monoid :: G.Monoid a0} => (a0 -> (a0 -> a0))
+9: def <> : Forall a0. {monoid0 :: G.Monoid a0} => (a0 -> (a0 -> a0))
+10: infixr 6 <>;
+12: def G.mconcat : Forall a0. {monoid0 :: G.Monoid a0} => ([a0] -> a0)
+14: implicit def G.monoidIntPlus : G.Monoid Int
+15: implicit def G.monoidString : G.Monoid String
+16: implicit def G.monoidList : Forall a0. G.Monoid [a0]
+17: implicit def G.monoidTuple2 : Forall a0 a1. {monoid0 :: G.Monoid a0, monoid1 :: G.Monoid a1} => G.Monoid (a0, a1)
+22: implicit def G.monoidBool : G.Monoid Bool
+23: implicit def G.monoidMaybe : Forall a0. {monoid0 :: G.Monoid a0} => G.Monoid (Maybe a0)
+33: ability G.Invertible m
+  G.Invertible {_inverse} : ((a0 -> a0) -> G.Invertible a0)
+34: def G.inverse : Forall a0. {i :: G.Invertible a0} => (a0 -> a0)
+36: implicit def G.invertibleIntPlus : G.Invertible Int
+37: implicit def G.invertibleTuple2 : Forall a0 a1. {invertible0 :: G.Invertible a0, invertible1 :: G.Invertible a1} => G.Invertible (a0, a1)
+39: implicit def G.invertibleBool : G.Invertible Bool
+7: effect E.Writer w
+8: effect E.State s
+9: effect E.Reader r
+10: effect E.Error e
+11: effect E.FRandom 
+15: def E.runWriter : Forall a0 a1 e0. {monoid0 :: G.Monoid a0} => ((Unit -> {E.Writer a0, e0} a1) -> {e0} (a1, a0))
+24: def E.runReader : Forall a0 a1 e0. (a0 -> ((Unit -> {E.Reader a0, e0} a1) -> {e0} a1))
+32: def E.runState : Forall a0 a1 e0. (a0 -> ((Unit -> {E.State a0, e0} a1) -> {e0} (a1, a0)))
+38: def E.evalState : Forall a0 a1 e0. (a0 -> ((Unit -> {E.State a0, e0} a1) -> {e0} a1))
+44: def E.execState : Forall a0 a1 e0. (a0 -> ((Unit -> {E.State a0, e0} a1) -> {e0} a0))
+50: def E.modify : Forall a0 e0. ((a0 -> {e0} a0) -> {E.State a0, e0} Unit)
+58: def E.runError : Forall a0 a1 e0. ((Unit -> {E.Error a0, e0} a1) -> {e0} Either a0 a1)
+66: def E.runFRandom : Forall a0 e0. (Int -> ((Unit -> {E.FRandom, e0} a0) -> {e0} (a0, Int)))
+76: def E.nextSeed : (Int -> Int)
+24: data C.Pos
+  C.Pos {line, column} : (Int -> (Int -> C.Pos))
+26: data C.CsvError
+  C.BadCharAfterQuote : (C.Pos -> C.CsvError)
+  C.QuoteInUnquoted : (C.Pos -> C.CsvError)
+  C.RaggedRow : (C.Pos -> (Int -> (Int -> C.CsvError)))
+  C.UnclosedQuote : (C.Pos -> C.CsvError)
+33: data C.PState
+  C.FieldStart : C.PState
+  C.InQuoted : (C.Pos -> C.PState)
+  C.InUnquoted : C.PState
+  C.QuoteInQuoted : (C.Pos -> C.PState)
+44: def C.parseCsv : (String -> {E.Error C.CsvError} T.Table)
+49: def C.parseCsvEither : (String -> Either C.CsvError T.Table)
+55: def C.renderCsv : (T.Table -> String)
+57: def C.renderCsvError : {show0 :: Show Int} => (C.CsvError -> String)
+65: def C.posMessage : {show0 :: Show Int} => (C.Pos -> (String -> String))
+80: def C.go : (C.PState -> (C.Pos -> (Int -> ([String] -> (String -> ([(Int, [String])] -> (String -> Either C.CsvError [(Int, [String])])))))))
+155: def C.rowOf : ([String] -> (String -> [String]))
+157: def C.finishRowIfAny : Forall a0. (a0 -> ([String] -> (String -> ([(a0, [String])] -> [(a0, [String])]))))
+162: def C.listRevAcc : Forall a0. ([a0] -> ([a0] -> [a0]))
+167: def C.listRev : Forall a0. ([a0] -> [a0])
+169: def C.dropLf : (String -> String)
+174: def C.skipBom : (String -> String)
+181: def C.toTable : ([(Int, [String])] -> Either C.CsvError T.Table)
+188: def C.checkRows : Forall a0. (Int -> ([(Int, [a0])] -> Either C.CsvError [[a0]]))
+190: def C.checkRowsAcc : Forall a0. (Int -> ([[a0]] -> ([(Int, [a0])] -> Either C.CsvError [[a0]])))
+202: def C.renderRecord : ([String] -> String)
+204: def C.joinComma : ([String] -> String)
+210: def C.csvField : (String -> String)
+215: def C.needsQuote : (String -> Bool)
+218: def C.escapeQuotes : (String -> String)
+11: data T.Table
+  T.Table {header, rows} : ([String] -> ([[String]] -> T.Table))
+12: type T.Row = [String]
+14: def T.tableOf : ([String] -> ([[String]] -> T.Table))
+16: def T.headers : (T.Table -> [String])
+18: def T.nrows : (T.Table -> Int)
+20: def T.ncols : (T.Table -> Int)
+22: def T.rowAt : {ord0 :: Ord Int} => (Int -> (T.Table -> Maybe [String]))
+24: def T.cellAt : {ord0 :: Ord Int} => (Int -> ([String] -> String))
+26: def T.column : {ord0 :: Ord Int} => (Int -> (T.Table -> [String]))
+28: def T.columnIndex : (String -> (T.Table -> Maybe Int))
+30: def T.columnByName : {ord0 :: Ord Int} => (String -> (T.Table -> Maybe [String]))
+35: def T.selectCols : {ord0 :: Ord Int} => ([Int] -> (T.Table -> T.Table))
+41: def T.mapColumn : Forall e0. {ord0 :: Ord Int} => (Int -> ((String -> {e0} String) -> (T.Table -> {e0} T.Table)))
+44: def T._update : Forall a0 e0. {ord0 :: Ord Int} => (Int -> ((a0 -> {e0} a0) -> ([a0] -> {e0} [a0])))
+46: def T.addCol : Forall e0. (String -> (([String] -> {e0} String) -> (T.Table -> {e0} T.Table)))
+48: def T.filterRows : Forall e0. (([String] -> {e0} Bool) -> (T.Table -> {e0} T.Table))
+50: def T.mapRows : Forall e0. (([String] -> {e0} [String]) -> (T.Table -> {e0} T.Table))
+52: def T.takeRows : {ord0 :: Ord Int} => (Int -> (T.Table -> T.Table))
+53: def T.dropRows : {ord0 :: Ord Int} => (Int -> (T.Table -> T.Table))
+55: def T._sort : Forall a0 e0 e1. {ord0 :: Ord Int} => ((a0 -> {e0} (a0 -> {e1} Ordering)) -> ([a0] -> {e0, e1} [a0]))
+64: def T._merge : Forall a0 e0 e1. ((a0 -> {e0} (a0 -> {e1} Ordering)) -> ([a0] -> ([a0] -> {e0, e1} [a0])))
+72: def T.sortRowsBy : Forall e0 e1. {ord0 :: Ord Int} => (([String] -> {e0} ([String] -> {e1} Ordering)) -> (T.Table -> {e0, e1} T.Table))
+74: def T.sortByColumn : {ord0 :: Ord Int, ord1 :: Ord String} => (Int -> (T.Table -> T.Table))
+75: def T._ordByColumn : {ord0 :: Ord String, ord1 :: Ord Int} => (Int -> ([String] -> ([String] -> Ordering)))
+77: def T.sortByIntColumn : {ord0 :: Ord Int} => (Int -> (T.Table -> T.Table))
+78: def T._ordByIntColumn : {ord0 :: Ord Int} => (Int -> ([String] -> ([String] -> Ordering)))
+85: def T.sortByColumns : {ord0 :: Ord Int, ord1 :: Ord String} => ([Int] -> (T.Table -> T.Table))
+86: def T._ordByColumns : {ord0 :: Ord String, ord1 :: Ord Int} => ([Int] -> ([String] -> ([String] -> Ordering)))
+simple: OK 1x2 [a,b] | a,b
+1,2
+
+empty-middle: OK 1x3 [a,b,c] | a,b,c
+1,,3
+
+empty-trailing: OK 1x3 [a,b] | a,b,
+1,2,
+
+quoted-comma: OK 1x2 [a,b] | a,b
+"x,y",2
+
+escaped-quote: OK 1x1 [a] | a
+"he said ""hi"""
+
+quoted-newline: OK 1x1 [a] | a
+"line1
+line2"
+
+crlf: OK 1x2 [a,b] | a,b
+1,2
+
+blank-line: OK 1x2 [a,b] | a,b
+1,2
+
+no-final-newline: OK 1x2 [a,b] | a,b
+1,2
+
+spaces-after-quote: OK 1x1 [a] | a
+x
+
+ragged: ERR line 2: expected 2 columns, got 1
+unclosed: ERR line 2, column 1: unclosed quoted field
+bad-after-quote: ERR line 2, column 4: unexpected character after closing quote
+quote-in-unquoted: ERR line 2, column 2: quote inside unquoted field
+header-only: OK 0x1 [a] | a
+
+empty: OK 0x0 [] | 
+
+roundtrip-render: name,note,n
+"a,b","he said """"hi""""",1
+"multi
+line",,2
+
+roundtrip: PASS
+column-0: [1,3]
+columnByName-b: Just [2,4]
+rowAt-1: Just [3,4]
+column-out-of-range: []
+7: def describe : {show0 :: Show Int, show1 :: Show [String]} => (Either C.CsvError T.Table -> String)
+12: def check : {show0 :: Show Int, show1 :: Show [String]} => (String -> (String -> {Console} Unit))
+14: Type : Unit
+Value: Unit
+15: Type : Unit
+Value: Unit
+16: Type : Unit
+Value: Unit
+17: Type : Unit
+Value: Unit
+18: Type : Unit
+Value: Unit
+19: Type : Unit
+Value: Unit
+20: Type : Unit
+Value: Unit
+21: Type : Unit
+Value: Unit
+22: Type : Unit
+Value: Unit
+23: Type : Unit
+Value: Unit
+24: Type : Unit
+Value: Unit
+25: Type : Unit
+Value: Unit
+26: Type : Unit
+Value: Unit
+27: Type : Unit
+Value: Unit
+28: Type : Unit
+Value: Unit
+29: Type : Unit
+Value: Unit
+32: def tricky : T.Table
+36: def rt : String
+38: Type : Unit
+Value: Unit
+40: def rtCheck : {show0 :: Show Int} => String
+44: Type : Unit
+Value: Unit
+47: def sample : T.Table
+49: Type : Unit
+Value: Unit
+50: Type : Unit
+Value: Unit
+51: Type : Unit
+Value: Unit
+52: Type : Unit
+Value: Unit

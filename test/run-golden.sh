@@ -121,7 +121,8 @@ if [ "${1:-}" = "--regen" ]; then
                 "test/modsel.txt:test/modsel.expected.txt" \
                 "test/modsel-clash.txt:test/modsel-clash.expected.txt" \
                 "test/modsel-hidden.txt:test/modsel-hidden.expected.txt" \
-                "test/modsel-hide.txt:test/modsel-hide.expected.txt"; do
+                "test/modsel-hide.txt:test/modsel-hide.expected.txt" \
+                "test/csv-m1.txt:test/csv-m1.expected.txt"; do
         corpus=${pair%%:*}; golden=${pair##*:}
         actual "$corpus" > "$golden"
         echo "已重写 $golden（$(wc -l < "$golden") 行，来自 $corpus）"
@@ -198,6 +199,9 @@ check test/modsel.txt test/modsel.expected.txt "选择性导入 + 裸名（test/
 check test/modsel-clash.txt test/modsel-clash.expected.txt "裸名与本文件定义冲突（test/modsel-clash.txt）"
 check test/modsel-hidden.txt test/modsel-hidden.expected.txt "导出列表隐藏（test/modsel-hidden.txt）"
 check test/modsel-hide.txt test/modsel-hide.expected.txt "hiding 隐藏（test/modsel-hide.txt）"
+
+# CSV 库 M1：解析/序列化/错误定位/Table 访问器（utils/Data/Csv.itr、Table.itr）。
+check test/csv-m1.txt test/csv-m1.expected.txt "CSV 库 M1（test/csv-m1.txt）"
 
 # JSON round-trip（test/parsejson.txt）：只比 BEGIN/END 之间的段落，避开 import 回显。
 if [ -f test/parsejson.txt ] && [ -f test/parsejson.expected.txt ]; then

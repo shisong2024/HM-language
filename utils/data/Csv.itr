@@ -1,0 +1,224 @@
+module Data.Csv (
+    CsvError,
+    Pos,
+    parseCsv,
+    parseCsvEither,
+    renderCsv,
+    renderCsvError
+);
+
+-- utils/Data/Csv.itr
+-- CSV (subset of RFC 4180) Parsing and serialization. M1 operates only at the pure string level:
+-- * Comma-separated, double-quoted fields, "" escaping, commas/newlines inside quotes
+-- * CRLF normalized to LF; completely empty lines skipped; BOM at the beginning of the file skipped
+-- * The first line is the header; the length of each data row must equal the number of header columns (otherwise RaggedRow)
+-- * `renderCsv` and `parseCsvEither` are inverses of each other (see test/csv-m1.txt)
+
+import Data.Table as T
+import Effects as E
+
+-- ============================================================
+-- Types
+-- ============================================================
+
+data Pos = Pos { line :: Int, column :: Int };
+
+data CsvError
+    = UnclosedQuote Pos
+    | BadCharAfterQuote Pos
+    | QuoteInUnquoted Pos
+    | RaggedRow Pos Int Int
+    ;
+
+data PState
+    = FieldStart
+    | InUnquoted
+    | InQuoted Pos
+    | QuoteInQuoted Pos
+    ;
+
+-- ============================================================
+-- Entrance
+-- ============================================================
+
+def parseCsv s = match parseCsvEither s with
+      Left err -> E.raise err
+    | Right table -> table
+    ;
+
+def parseCsvEither s =
+    match go FieldStart (Pos 1 1) 1 [] "" [] (skipBom s) with
+          Left err -> Left err
+        | Right rows -> toTable rows
+    ;
+
+def renderCsv (t :: T.Table) = strConcat (map renderRecord (t.header : t.rows));
+
+def renderCsvError e = match e with
+      UnclosedQuote p -> posMessage p "unclosed quoted field"
+    | BadCharAfterQuote p -> posMessage p "unexpected character after closing quote"
+    | QuoteInUnquoted p -> posMessage p "quote inside unquoted field"
+    | RaggedRow p n m -> "line " ++ show p.line
+        ++ ": expected " ++ show n ++ " columns, got " ++ show m
+    ;
+
+def posMessage (p :: Pos) (msg :: String) =
+    "line " ++ show p.line ++ ", column " ++ show p.column ++ ": " ++ msg;
+
+-- ============================================================
+-- Parser: a state machine that `uncons`-es one character at a time
+--
+-- Parameters of go:
+-- state    current state (`InQuoted` / `QuoteInQuoted`, carrying the opening quote position for error reporting)
+-- pos      current character position (1-based)
+-- rowLine  starting line of the current row
+-- fields   completed fields (in reverse order)
+-- cur      current field (in reverse order, character codes)
+-- rows     completed rows (in reverse order, (starting line, fields))
+-- ============================================================
+
+def go st (Pos ln col) rowLine fields cur rows input = match st with
+      FieldStart -> ( match uncons input with
+          None ->
+            if null fields
+                then Right (listRev rows)
+                else Right (listRev ((rowLine, rowOf fields cur) : rows))
+        | Just (c, rest) ->
+            if c == 34
+                then go (InQuoted (Pos ln col)) (Pos ln (col + 1)) rowLine fields cur rows rest
+            else if c == 44
+                then go FieldStart (Pos ln (col + 1)) rowLine ("" : fields) "" rows rest
+            else if c == 10
+                then go FieldStart (Pos (ln + 1) 1) (ln + 1) [] ""
+                        (finishRowIfAny rowLine fields cur rows) rest
+            else if c == 13
+                then go FieldStart (Pos (ln + 1) 1) (ln + 1) [] ""
+                        (finishRowIfAny rowLine fields cur rows) (dropLf rest)
+            else go InUnquoted (Pos ln (col + 1)) rowLine fields (fromCode c ++ cur) rows rest
+        )
+
+    | InUnquoted -> ( match uncons input with
+          None -> Right (listRev ((rowLine, rowOf fields cur) : rows))
+        | Just (c, rest) ->
+            if c == 44
+                then go FieldStart (Pos ln (col + 1)) rowLine (strReverse cur : fields) "" rows rest
+            else if c == 10
+                then go FieldStart (Pos (ln + 1) 1) (ln + 1) [] ""
+                        ((rowLine, rowOf fields cur) : rows) rest
+            else if c == 13
+                then go FieldStart (Pos (ln + 1) 1) (ln + 1) [] ""
+                        ((rowLine, rowOf fields cur) : rows) (dropLf rest)
+            else if c == 34
+                then Left (QuoteInUnquoted (Pos ln col))
+            else go InUnquoted (Pos ln (col + 1)) rowLine fields (fromCode c ++ cur) rows rest
+        )
+
+    | InQuoted qpos -> ( match uncons input with
+          None -> Left (UnclosedQuote qpos)
+        | Just (c, rest) ->
+            if c == 34
+                then go (QuoteInQuoted qpos) (Pos ln (col + 1)) rowLine fields cur rows rest
+            else if c == 10
+                then go (InQuoted qpos) (Pos (ln + 1) 1) rowLine fields
+                        (fromCode 10 ++ cur) rows rest
+            else if c == 13
+                then go (InQuoted qpos) (Pos (ln + 1) 1) rowLine fields
+                        (fromCode 10 ++ cur) rows (dropLf rest)
+            else go (InQuoted qpos) (Pos ln (col + 1)) rowLine fields
+                    (fromCode c ++ cur) rows rest
+        )
+
+    | QuoteInQuoted qpos -> ( match uncons input with
+          None -> Right (listRev ((rowLine, rowOf fields cur) : rows))
+        | Just (c, rest) ->
+            if c == 34
+                then go (InQuoted qpos) (Pos ln (col + 1)) rowLine fields
+                        (fromCode 34 ++ cur) rows rest
+            else if c == 44
+                then go FieldStart (Pos ln (col + 1)) rowLine (strReverse cur : fields) "" rows rest
+            else if c == 10
+                then go FieldStart (Pos (ln + 1) 1) (ln + 1) [] ""
+                        ((rowLine, rowOf fields cur) : rows) rest
+            else if c == 13
+                then go FieldStart (Pos (ln + 1) 1) (ln + 1) [] ""
+                        ((rowLine, rowOf fields cur) : rows) (dropLf rest)
+            else if c == 32
+                then go (QuoteInQuoted qpos) (Pos ln (col + 1)) rowLine fields cur rows rest
+            else if c == 9
+                then go (QuoteInQuoted qpos) (Pos ln (col + 1)) rowLine fields cur rows rest
+            else Left (BadCharAfterQuote (Pos ln col))
+        )
+    ;
+
+-- ---------- parser additional ----------
+
+def rowOf fields cur = listRev (strReverse cur : fields);
+
+def finishRowIfAny rowLine fields cur rows =
+    if null fields
+        then rows
+        else (rowLine, rowOf fields cur) : rows;
+
+def listRevAcc acc l = match l with
+      [] -> acc
+    | x: xs -> listRevAcc (x : acc) xs
+    ;
+
+def listRev l = listRevAcc [] l;
+
+def dropLf rest = match uncons rest with
+      Just (10, r) -> r
+    | _ -> rest
+    ;
+
+def skipBom s = match uncons s with
+      Just (65279, rest) -> rest
+    | _ -> s
+    ;
+
+-- ---------- header and ragged row ----------
+
+def toTable rows = match rows with
+      [] -> Right (T.tableOf [] [])
+    | (_, hs) : rest -> match checkRows (length hs) rest with
+          Left err -> Left err
+        | Right ok -> Right (T.tableOf hs ok)
+    ;
+
+def checkRows (n :: Int) rows = checkRowsAcc n [] rows;
+
+def checkRowsAcc (n :: Int) acc rows = match rows with
+      [] -> Right (listRev acc)
+    | (ln, r) : rest ->
+        if length r == n
+            then checkRowsAcc n (r : acc) rest
+            else Left (RaggedRow (Pos ln 1) n (length r))
+    ;
+
+-- ============================================================
+-- sequence
+-- ============================================================
+
+def renderRecord fields = joinComma (map csvField fields) ++ fromCode 10;
+
+def joinComma fields = match fields with
+      [] -> ""
+    | f: [] -> f
+    | f: rest -> f ++ "," ++ joinComma rest
+    ;
+
+def csvField f =
+    if needsQuote f
+        then fromCode 34 ++ escapeQuotes f ++ fromCode 34
+        else f;
+
+def needsQuote f =
+    any [strElem 44 f, strElem 34 f, strElem 10 f, strElem 13 f];
+
+def escapeQuotes f = match uncons f with
+      None -> ""
+    | Just (c, rest) ->
+        if c == 34
+            then fromCode 34 ++ fromCode 34 ++ escapeQuotes rest
+            else fromCode c ++ escapeQuotes rest
+    ;

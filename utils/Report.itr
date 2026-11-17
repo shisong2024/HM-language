@@ -1,0 +1,82 @@
+module Report (
+    renderText,
+    renderMarkdown
+);
+
+-- utils/Report.itr
+-- 报表渲染：等宽纯文本表 + GitHub Markdown 表。
+--
+-- 约定：
+--   * 列宽 = 表头与该列所有单元格码点长度（strLen）的最大值；列间两个空格；
+--     行尾不补空格。
+--   * 空表（ncols == 0）渲染为 ""；只有表头的表只输出表头。
+--   * Markdown 单元格里的 `|` 转义成 `\|`，换行替换成 `<br>`。
+--   * 限制：strLen 数码点，不是显示宽度；CJK 双宽字符对齐会偏。
+
+import Data.Table as T;
+
+-- ============================================================
+-- 纯文本表
+-- ============================================================
+
+def renderText (t :: T.Table) =
+    if T.ncols t == 0
+        then ""
+        else do {
+            ws = columnWidths t;
+            strUnlines (map (renderLine ws) (T.headers t : dataRows t))
+        };
+
+def dataRows (t :: T.Table) = map (rowOrEmpty t) (range (T.nrows t));
+
+def rowOrEmpty (t :: T.Table) (i :: Int) =
+    fromMaybe (T.rowAt i t) (replicate (T.ncols t) "");
+
+def columnWidths (t :: T.Table) =
+    map (lambda j -> columnWidth j t) (range (T.ncols t));
+
+def columnWidth (j :: Int) (t :: T.Table) =
+    maxWidth (fromMaybe (index j (T.headers t)) "" : T.column j t);
+
+def maxWidth ws = foldr (lambda w acc -> if w > acc then w else acc) 0 (map strLen ws);
+
+def renderLine ws cells = joinWith "  " (padCells ws cells);
+
+-- 末列不补空格：只有“后面还有格子”时才 pad。
+def padCells ws cells = match (ws, cells) with
+      ([], _) -> []
+    | (_, []) -> []
+    | (w: [], c: []) -> [c]
+    | (w: wrest, c: crest) -> padRight w c : padCells wrest crest
+    ;
+
+def padRight (w :: Int) (s :: String) =
+    s ++ strReplicate (if w > strLen s then w - strLen s else 0) " ";
+
+def joinWith sep xs = match xs with
+      [] -> ""
+    | x: [] -> x
+    | x: rest -> x ++ sep ++ joinWith sep rest
+    ;
+
+-- ============================================================
+-- Markdown 表
+-- ============================================================
+
+def renderMarkdown (t :: T.Table) =
+    if T.ncols t == 0
+        then ""
+        else strUnlines (markdownLine (T.headers t)
+                : markdownLine (replicate (T.ncols t) "---")
+                : map markdownLine (dataRows t));
+
+def markdownLine cells = "| " ++ joinWith " | " (map escapeCell cells) ++ " |";
+
+-- `|` -> `\|`；换行 -> `<br>`（Markdown 表格单元格不能含裸换行）。
+def escapeCell s = match uncons s with
+      None -> ""
+    | Just (10, rest) -> "<br>" ++ escapeCell rest
+    | Just (13, rest) -> "<br>" ++ escapeCell rest
+    | Just (124, rest) -> fromCode 92 ++ "|" ++ escapeCell rest
+    | Just (c, rest) -> fromCode c ++ escapeCell rest
+    ;

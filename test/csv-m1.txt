@@ -1,0 +1,52 @@
+-- CSV 库 M1 验收：解析、序列化、错误定位、Table 访问器。
+-- 输出与 test/csv-m1.expected.txt 逐字节比对（run-golden.sh）。
+
+import Data.Csv as C;
+import Data.Table as T;
+
+def describe r = match r with
+      Left e -> "ERR " ++ C.renderCsvError e
+    | Right t -> "OK " ++ show (T.nrows t) ++ "x" ++ show (T.ncols t)
+              ++ " " ++ show (T.headers t) ++ " | " ++ C.renderCsv t;
+
+def check label src = putStrLn (label ++ ": " ++ describe (C.parseCsvEither src));
+
+check "simple" "a,b\n1,2\n";
+check "empty-middle" "a,b,c\n1,,3\n";
+check "empty-trailing" "a,b,\n1,2,\n";
+check "quoted-comma" "a,b\n\"x,y\",2\n";
+check "escaped-quote" "a\n\"he said \"\"hi\"\"\"\n";
+check "quoted-newline" "a\n\"line1\nline2\"\n";
+check "crlf" "a,b\r\n1,2\r\n";
+check "blank-line" "a,b\n1,2\n\n";
+check "no-final-newline" "a,b\n1,2";
+check "spaces-after-quote" "a\n\"x\"  \n";
+check "ragged" "a,b\n1\n";
+check "unclosed" "a\n\"x\n";
+check "bad-after-quote" "a\n\"x\"y\n";
+check "quote-in-unquoted" "a\nx\"y\n";
+check "header-only" "a\n";
+check "empty" "";
+
+-- round-trip：renderCsv → parseCsvEither → renderCsv 必须稳定
+def tricky = T.tableOf ["name", "note", "n"]
+    [["a,b", "he said \"\"hi\"\"", "1"],
+     ["multi\nline", "", "2"]];
+
+def rt = C.renderCsv tricky;
+
+putStrLn ("roundtrip-render: " ++ rt);
+
+def rtCheck = match C.parseCsvEither rt with
+      Left e -> "roundtrip: ERR " ++ C.renderCsvError e
+    | Right t -> if C.renderCsv t == rt then "roundtrip: PASS" else "roundtrip: FAIL";
+
+putStrLn rtCheck;
+
+-- Table 访问器
+def sample = T.tableOf ["a", "b"] [["1", "2"], ["3", "4"]];
+
+putStrLn ("column-0: " ++ show (T.column 0 sample));
+putStrLn ("columnByName-b: " ++ show (T.columnByName "b" sample));
+putStrLn ("rowAt-1: " ++ show (T.rowAt 1 sample));
+putStrLn ("column-out-of-range: " ++ show (T.column 9 sample));

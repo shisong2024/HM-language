@@ -316,6 +316,8 @@ V1 可见性建议：导出本文件顶层值、类型、构造器、能力、�
 
 2026-11-14 追加（跨行模块头）：用户反馈导出列表只能写一行不方便。`moduleHeaderOf` 改为基于 `moduleHeaderSpan`——从模块头起始行解析（megaparsec 记录的 `stateOffset` 换算被消费的行数），导出列表可跨行；`stripModuleHeader` 按起止行号整段清空且保留行数，正文/报错行号不变。头部行尾不得再跟正文（报 `unexpected content after the module header`），多个头仍报错。复用的两条边界：没有 `;` 也可，头部后面的行必须从新行开始。`utils/Data/Map.itr` 改用多行完整导出列表，`test/modsel-exp.txt` 也改成跨行写法作为金标。VS Code 扩展同步：`module`/`hiding`/`unqualified` 高亮与补全，新增多行 `module` snippet 与名字导入/裸名/hiding 导入 snippet（0.2.0）。
 
+2026-11-16 追加：导出列表补齐对本模块**自己的**类型/构造子/effect/ability/同义词的裁剪（此前只裁值与算子，`PState` 这类内部类型会以 `C.PState` 泄漏）；依赖模块的可达类型仍按 V1 的可达性规则透传，保证签名里的 `T.Table` 可被命名。首个数据处理库 M1 落地：`utils/Data/Table.itr`（Table 模型 + 访问器）与 `utils/Data/Csv.itr`（RFC 4180 子集解析/序列化 + `Error CsvError` 入口），验收 `test/csv-m1.txt` 已入金标。
+
 
 ### 2026-10-24：传播约束的命名与字典共享（讨论中）
 

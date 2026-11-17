@@ -1,3 +1,9 @@
+module Json (
+    JSON, Pos, Result, Errors, -- Types
+    runErrors, parseJson, tryParseJson, parseJsonFile,
+    jsonFormatter, formatJsonFile, formatWriteFile, fwriteJsonIntoFile
+);
+
 import Effects as E
 import Data.Map as M
 
@@ -36,7 +42,7 @@ def wfj path str = match writeFileRaw (path, str) with
     | Right u -> Unit
     ;
 
-def runErrors act = match E.runError act with
+def tryParse act = match E.runError act with
       Left err -> do { putStrLn (pretty err); None }
     | Right res -> Just res
     ;
@@ -231,7 +237,6 @@ def _jsonFormatter json tab = match json with
     | JObject objs -> "{\n" ++ formatObject (M.toList objs) tab ++ strReplicate (tab - 1) "\t" ++ "}"
     ;
 
--- 输出转义：把字符串内容转成合法 JSON 字符串体（" \ 控制字符）。
 def hexDigit n = fromCode (if n < 10 then 48 + n else 87 + n);
 
 def hex4 n =
@@ -291,7 +296,7 @@ def parseJson input = fst (E.runState (Result (Pos 1 1) input) (lambda v -> do {
 
 def parseJsonFile path = parseJson $ rfj path;
 
-def tryParseJson input = runErrors (lambda u -> parseJson input);
+def tryParseJson input = tryParse (lambda u -> parseJson input);
 
 -- final formatter
 

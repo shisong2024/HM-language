@@ -1,0 +1,116 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Interp",
+  "scopeName": "source.interp",
+  "fileTypes": ["itr"],
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#string" },
+    { "include": "#module-decl" },
+    { "include": "#def-decl" },
+    { "include": "#type-decl" },
+    { "include": "#keyword-control" },
+    { "include": "#keyword-decl" },
+    { "include": "#constant-boolean" },
+    { "include": "#number" },
+    { "include": "#builtin-type" },
+    { "include": "#operator-special" },
+    { "include": "#operator" },
+    { "include": "#field-access" },
+    { "include": "#type-name" },
+    { "include": "#variable" },
+    { "include": "#punctuation" }
+  ],
+  "repository": {
+    "comment": {
+      "match": "--.*$",
+      "name": "comment.line.double-dash.interp"
+    },
+    "string": {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double.interp",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.interp" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.interp" } },
+      "patterns": [
+        { "match": "\\\\(u[0-9a-fA-F]{4}|n|t|r|\\\\|\")", "name": "constant.character.escape.interp" }
+      ]
+    },
+    "module-decl": {
+      "match": "\\b(module)\\s+([A-Z][A-Za-z0-9_']*(?:\\.[A-Z][A-Za-z0-9_']*)*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.module.interp" },
+        "2": { "name": "entity.name.namespace.interp" }
+      }
+    },
+    "def-decl": {
+      "match": "\\b(def)\\b\\s*([a-z_][A-Za-z0-9_']*|\\([^)]*\\))?",
+      "captures": {
+        "1": { "name": "keyword.declaration.function.interp" },
+        "2": { "name": "entity.name.function.interp" }
+      }
+    },
+    "type-decl": {
+      "match": "\\b(data|type|ability|effect)\\b\\s*([A-Z][A-Za-z0-9_']*)?",
+      "captures": {
+        "1": { "name": "keyword.declaration.type.interp" },
+        "2": { "name": "entity.name.type.interp" }
+      }
+    },
+    "keyword-control": {
+      "match": "\\b(let|in|if|then|else|match|with|guard|do|handle|return|lambda)\\b",
+      "name": "keyword.control.interp"
+    },
+    "keyword-decl": {
+      "match": "\\b(implicit|infixl|infixr|infix|import|as|hiding|unqualified)\\b",
+      "name": "keyword.declaration.interp"
+    },
+    "constant-boolean": {
+      "match": "\\b(true|false)\\b",
+      "name": "constant.language.boolean.interp"
+    },
+    "number": {
+      "match": "\\b[0-9]+\\b",
+      "name": "constant.numeric.integer.interp"
+    },
+    "builtin-type": {
+      "match": "\\b(Int|Bool|String)\\b",
+      "name": "support.type.builtin.interp"
+    },
+    "operator-special": {
+      "match": "::|->|\\|>",
+      "name": "keyword.operator.type.interp"
+    },
+    "operator": {
+      "match": "[-+*/^=<>!%&~?|$:]+",
+      "name": "keyword.operator.interp"
+    },
+    "field-access": {
+      "match": "(\\.)\\s*([a-z_][A-Za-z0-9_']*)",
+      "captures": {
+        "1": { "name": "punctuation.accessor.dot.interp" },
+        "2": { "name": "variable.other.member.interp" }
+      }
+    },
+    "type-name": {
+      "match": "\\b[A-Z][A-Za-z0-9_']*\\b",
+      "name": "entity.name.type.interp"
+    },
+    "variable": {
+      "match": "\\b[a-z_][A-Za-z0-9_']*\\b",
+      "name": "variable.other.interp"
+    },
+    "punctuation": {
+      "patterns": [
+        { "match": ";", "name": "punctuation.terminator.statement.interp" },
+        { "match": ",", "name": "punctuation.separator.comma.interp" },
+        { "match": "\\{", "name": "punctuation.section.braces.begin.interp" },
+        { "match": "\\}", "name": "punctuation.section.braces.end.interp" },
+        { "match": "\\(", "name": "punctuation.section.parens.begin.interp" },
+        { "match": "\\)", "name": "punctuation.section.parens.end.interp" },
+        { "match": "\\[", "name": "punctuation.section.brackets.begin.interp" },
+        { "match": "\\]", "name": "punctuation.section.brackets.end.interp" }
+      ]
+    }
+  }
+}

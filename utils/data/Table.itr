@@ -1,0 +1,89 @@
+module Data.Table (
+    Table, Row,
+    tableOf, headers, nrows, ncols,
+    rowAt, column, columnIndex, columnByName, cellAt,
+    selectCols, mapColumn, addCol, filterRows, mapRows, takeRows, dropRows,
+    sortRowsBy, sortByColumn, sortByIntColumn, sortByColumns
+);
+
+-- utils/Data/Table.itr
+
+data Table = Table { header :: [String], rows :: [[String]] };
+type Row = [String];
+
+def tableOf hs rs = Table hs rs;
+
+def headers (t :: Table) = match t with Table hs _ -> hs;
+
+def nrows (t :: Table) = match t with Table _ rs -> length rs;
+
+def ncols (t :: Table) = match t with Table hs _ -> length hs;
+
+def rowAt (i :: Int) (t :: Table) = match t with Table _ rs -> index i rs;
+
+def cellAt (i :: Int) (r :: Row) = fromMaybe (index i r) "";
+
+def column (i :: Int) (t :: Table) = map (cellAt i) t.rows;
+
+def columnIndex (name :: String) (t :: Table) = findMaybe name t.header;
+
+def columnByName (name :: String) (t :: Table) =
+    match columnIndex name t with
+          None -> None
+        | Just i -> Just (column i t);
+
+def selectCols ns (t :: Table) =
+    Table (map (lambda i -> cellAt i t.header) ns)
+          (map (lambda r -> map (lambda i -> cellAt i r) ns) t.rows);
+
+def mapColumn i f (t :: Table) = t { rows = map (_update i f) t.rows };
+
+-- modify the n-th value of a list of string, default value is "".
+def _update n f l = match l with [] -> [] | x: xs -> if n < 0 then l else if n == 0 then f x : xs else x: _update (n - 1) f xs;
+
+def addCol name f (t :: Table) = Table (snoc name t.header) (map (lambda r -> snoc (f r) r) t.rows);
+
+def filterRows f (t :: Table) = t { rows = filter f t.rows };
+
+def mapRows f (t :: Table) = t { rows = map f t.rows };
+
+def takeRows n (t :: Table) = t { rows = take n t.rows };
+def dropRows n (t :: Table) = t { rows = drop n t.rows };
+
+def _sort ord l = if length l <= 1 then l
+    else do {
+        mid = length l / 2;
+        prs = splitAt mid l;
+        lls = _sort ord (fst prs);
+        rls = _sort ord (snd prs);
+        _merge ord lls rls
+    };
+
+def _merge ord ls rs = match (ls, rs) with
+      ([], _) -> rs
+    | (_, []) -> ls
+    | (x: xs, y: ys) -> 
+        if ord x y == GT then y: _merge ord ls ys 
+        else x: _merge ord xs rs
+    ;
+
+def sortRowsBy ord (t :: Table) = t { rows = _sort ord t.rows };
+
+def sortByColumn i = sortRowsBy (_ordByColumn i);
+def _ordByColumn i r1 r2 = cmp (cellAt i r1) (cellAt i r2);
+
+def sortByIntColumn i = sortRowsBy (_ordByIntColumn i);
+def _ordByIntColumn i r1 r2 = match (readInt (cellAt i r1), readInt (cellAt i r2)) with
+      (None, None) -> EQ
+    | (None, _) -> GT
+    | (_, None) -> LT
+    | (Just x, Just y) -> cmp x y
+    ;
+
+def sortByColumns ns = sortRowsBy (_ordByColumns ns);
+def _ordByColumns ns r1 r2 = match ns with
+      [] -> EQ
+    | x: xs -> ( match _ordByColumn x r1 r2 with
+          EQ -> _ordByColumns xs r1 r2
+        | other -> other    
+    );

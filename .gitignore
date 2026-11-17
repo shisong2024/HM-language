@@ -11,11 +11,12 @@ AGENTS/
 test/rev/
 
 *.patch
-*.json
 *.project
 *.hi
 *.o
 
+utils/*.json
+package-lock.json
 lang.txt
 test.txt
 _*.itr

@@ -870,11 +870,18 @@ firstExisting (p : ps) = do
 
 -- 模块导出列表：只导出列出的值/算子；列出的类型带上其构造子、列出的 effect 带上其操作。
 -- 导出集合里的值是限定名（`M.pub`），所以 keep 也要按别名限定（算子不限定）。
+-- 只裁剪**本模块自己的**类型/构造子/effect/ability/同义词（别名前缀）；
+-- 依赖模块的可达类型继续按可达性透传，否则导出签名里的 `T.Table` 等无法被调用者命名。
 restrictExportsByList :: Text -> DEnv -> [Text] -> ModuleExports -> ModuleExports
 restrictExportsByList a denv keep ex =
-    ex { meVals = S.intersection (meVals ex) keep'
-       , meFix  = S.intersection (meFix ex) keepSet
-       , meOps  = S.intersection (meOps ex) keepSet
+    ex { meVals   = S.intersection (meVals ex) keep'
+       , meTypes  = keepOwn (meTypes ex) keepSet
+       , meCtors  = keepOwn (meCtors ex) keep'
+       , meEffs   = keepOwn (meEffs ex) keepSet
+       , meAbils  = keepOwn (meAbils ex) keepSet
+       , meSyns   = keepOwn (meSyns ex) keepSet
+       , meFix    = S.intersection (meFix ex) keepSet
+       , meOps    = S.intersection (meOps ex) keepOps
        }
   where
     q n = if isOpName n then n else a <> "." <> n
@@ -884,6 +891,9 @@ restrictExportsByList a denv keep ex =
     keptEffs = S.intersection (meEffs ex) keepSet
     opsOf = S.fromList [o | e <- S.toList keptEffs, Just d <- [M.lookup e (denvOperations denv)], (o, _) <- edOperations d]
     keep' = S.unions [keepSet, ctorsOf, opsOf]
+    keepOps = S.union keepSet opsOf
+    own n = T.isPrefixOf (a <> ".") n
+    keepOwn s ks = S.filter (\n -> not (own n) || n `S.member` ks) s
 
 -- 选择性 / hiding：把模块视图进一步限制到选中或排除的（限定）值；implicit 只受 hiding 影响。
 applyImportSel :: ImportDecl -> ModuleRef -> Session -> Session
