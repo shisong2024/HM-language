@@ -11,6 +11,8 @@ def describe r = match r with
 
 def check label src = putStrLn (label ++ ": " ++ describe (C.parseCsvEither src));
 
+putStrLn "===CSV-BEGIN===";
+
 check "simple" "a,b\n1,2\n";
 check "empty-middle" "a,b,c\n1,,3\n";
 check "empty-trailing" "a,b,\n1,2,\n";
@@ -50,3 +52,4 @@ putStrLn ("column-0: " ++ show (T.column 0 sample));
 putStrLn ("columnByName-b: " ++ show (T.columnByName "b" sample));
 putStrLn ("rowAt-1: " ++ show (T.rowAt 1 sample));
 putStrLn ("column-out-of-range: " ++ show (T.column 9 sample));
+putStrLn "===CSV-END===";

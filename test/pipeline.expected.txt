@@ -1,0 +1,23 @@
+===PIPE-BEGIN===
+filtered-rows: 7
+saved test/out/summary.csv
+saved test/out/report.md
+--- summary.csv ---
+region,orders,revenue,avg
+north,2,180,90
+west,3,180,60
+east,2,165,82
+
+--- report.md ---
+# Sales report
+
+| region | orders | revenue | avg |
+| --- | --- | --- | --- |
+| north | 2 | 180 | 90 |
+| west | 3 | 180 | 60 |
+| east | 2 | 165 | 82 |
+
+summary-roundtrip: PASS
+bad-csv: line 3: expected 2 columns, got 1
+missing-file: caught
+===PIPE-END===

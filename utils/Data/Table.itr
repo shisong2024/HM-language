@@ -3,7 +3,7 @@ module Data.Table (
     tableOf, headers, nrows, ncols,
     rowAt, column, columnIndex, columnByName, cellAt,
     selectCols, mapColumn, addCol, filterRows, mapRows, takeRows, dropRows,
-    sortRowsBy, sortByColumn, sortByIntColumn, sortByColumns
+    sortRowsBy, sortByColumn, sortByIntColumn, sortByColumns, sortByIntColumnDesc
 );
 
 -- utils/Data/Table.itr
@@ -21,7 +21,7 @@ def ncols (t :: Table) = match t with Table hs _ -> length hs;
 
 def rowAt (i :: Int) (t :: Table) = match t with Table _ rs -> index i rs;
 
-def cellAt (i :: Int) (r :: Row) = fromMaybe (index i r) "";
+def cellAt (i :: Int) (r :: Row) = fromMaybe "" (index i r);
 
 def column (i :: Int) (t :: Table) = map (cellAt i) t.rows;
 
@@ -78,6 +78,14 @@ def _ordByIntColumn i r1 r2 = match (readInt (cellAt i r1), readInt (cellAt i r2
     | (None, _) -> GT
     | (_, None) -> LT
     | (Just x, Just y) -> cmp x y
+    ;
+
+def sortByIntColumnDesc i = sortRowsBy (_ordByIntColumnDesc i);
+def _ordByIntColumnDesc i r1 r2 = match (readInt (cellAt i r1), readInt (cellAt i r2)) with
+      (None, None) -> EQ
+    | (None, _) -> GT
+    | (_, None) -> LT
+    | (Just x, Just y) -> match cmp x y with LT -> GT | GT -> LT | EQ -> EQ
     ;
 
 def sortByColumns ns = sortRowsBy (_ordByColumns ns);

@@ -121,12 +121,17 @@ if [ "${1:-}" = "--regen" ]; then
                 "test/modsel.txt:test/modsel.expected.txt" \
                 "test/modsel-clash.txt:test/modsel-clash.expected.txt" \
                 "test/modsel-hidden.txt:test/modsel-hidden.expected.txt" \
-                "test/modsel-hide.txt:test/modsel-hide.expected.txt" \
-                "test/csv-m1.txt:test/csv-m1.expected.txt"; do
+                "test/modsel-hide.txt:test/modsel-hide.expected.txt"; do
         corpus=${pair%%:*}; golden=${pair##*:}
         actual "$corpus" > "$golden"
         echo "已重写 $golden（$(wc -l < "$golden") 行，来自 $corpus）"
     done
+    # csv-m1 只固化 BEGIN/END 之间的段落（与 check 的过滤方式一致）
+    actual test/csv-m1.txt | sed -n '/===CSV-BEGIN===/,/===CSV-END===/p' > test/csv-m1.expected.txt
+    echo "已重写 test/csv-m1.expected.txt（$(wc -l < test/csv-m1.expected.txt) 行，来自 test/csv-m1.txt）"
+    # pipeline 同样只固化标记区间
+    actual test/pipeline.txt | sed -n '/===PIPE-BEGIN===/,/===PIPE-END===/p' > test/pipeline.expected.txt
+    echo "已重写 test/pipeline.expected.txt（$(wc -l < test/pipeline.expected.txt) 行，来自 test/pipeline.txt）"
     if command -v node >/dev/null 2>&1 && [ -f test/check-types.itr ]; then
         check_types_json test/check-types.itr > test/check-types.expected.json
         echo "已重写 test/check-types.expected.json（来自 test/check-types.itr）"
@@ -201,7 +206,36 @@ check test/modsel-hidden.txt test/modsel-hidden.expected.txt "导出列表隐藏
 check test/modsel-hide.txt test/modsel-hide.expected.txt "hiding 隐藏（test/modsel-hide.txt）"
 
 # CSV 库 M1：解析/序列化/错误定位/Table 访问器（utils/Data/Csv.itr、Table.itr）。
-check test/csv-m1.txt test/csv-m1.expected.txt "CSV 库 M1（test/csv-m1.txt）"
+# 只比 BEGIN/END 之间的段落，避开 import 时模块回显的行号抖动。
+if [ -f test/csv-m1.txt ] && [ -f test/csv-m1.expected.txt ]; then
+    if diff -u test/csv-m1.expected.txt \
+        <( { timeout 30 "$EXE" test/csv-m1.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===CSV-BEGIN===/,/===CSV-END===/p' ) >/dev/null; then
+        echo "✓ CSV 库 M1（test/csv-m1.txt）"
+    else
+        echo "✗ CSV 库 M1 —— 与 test/csv-m1.expected.txt 不一致："
+        diff -u test/csv-m1.expected.txt \
+            <( { timeout 30 "$EXE" test/csv-m1.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===CSV-BEGIN===/,/===CSV-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
+# M3 数据管线：CSV → 过滤/分组/聚合/降序 → 写 summary.csv + report.md → 读回校验。
+# fixture：test/sales.csv、test/bad.csv；输出目录 test/out/。
+if [ -f test/pipeline.txt ] && [ -f test/pipeline.expected.txt ]; then
+    if diff -u test/pipeline.expected.txt \
+        <( { timeout 30 "$EXE" test/pipeline.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===PIPE-BEGIN===/,/===PIPE-END===/p' ) >/dev/null; then
+        echo "✓ M3 数据管线（test/pipeline.txt）"
+    else
+        echo "✗ M3 数据管线 —— 与 test/pipeline.expected.txt 不一致："
+        diff -u test/pipeline.expected.txt \
+            <( { timeout 30 "$EXE" test/pipeline.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===PIPE-BEGIN===/,/===PIPE-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
 
 # JSON round-trip（test/parsejson.txt）：只比 BEGIN/END 之间的段落，避开 import 回显。
 if [ -f test/parsejson.txt ] && [ -f test/parsejson.expected.txt ]; then

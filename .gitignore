@@ -21,3 +21,7 @@ lang.txt
 test.txt
 _*.itr
 _*.txt
+
+# M3 pipeline 金标每次运行会重写这两个产物，只保留目录占位
+test/out/*
+!test/out/.keep

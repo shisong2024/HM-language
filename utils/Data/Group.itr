@@ -1,0 +1,68 @@
+module Data.Group (
+    Group, groupBy, groupByCol, groupsToTable, countG,
+    sumIntCol, countIntCol, avgIntCol, minIntCol, maxIntCol
+);
+
+-- utils/Data/Group.itr
+-- 分组与聚合。分组结果按 key 的字典序输出（M.toList 天然有序）；
+-- 组内行保持原文件顺序；数值聚合跳过 readInt 解析失败的单元格。
+
+import Data.Table as T;
+import Data.Map as M;
+
+-------- Types --------
+
+data Group = Group { key :: String, table :: T.Table };
+type Group_ = M.Map String T.Table;
+
+-------- 分组 --------
+
+def groupByCol i t = groupBy (T.cellAt i) t;
+
+def groupBy f (t :: T.Table) = _mapToGroup (groupRows f t.header t.rows M.empty);
+
+-- 逐行并桶：Map String 子表。表头单独传，避免每行重建 Table。
+def groupRows f (hd :: [String]) rows (m :: Group_) = match rows with
+      [] -> m
+    | row: rest -> do {
+        k = f row;
+        newTab = match M.lookup k m with
+              None -> T.Table hd [row]
+            | Just tab -> tab { rows = row : tab.rows };
+        groupRows f hd rest (M.insert k newTab m);
+    };
+
+def _mapToGroup m = map toGroup (M.toList m);
+
+-- 桶内是头插累积的，导出前反转回原顺序。
+def toGroup p = match p with
+    (k, tab) -> Group k (tab { rows = _rev tab.rows });
+
+def _revAcc acc l = match l with
+      [] -> acc
+    | x: xs -> _revAcc (x : acc) xs
+    ;
+
+def _rev l = _revAcc [] l;
+
+def groupsToTable hd f (grps :: [Group]) = T.Table hd (map f grps);
+
+-------- 聚合 --------
+
+def countG (grp :: Group) = length grp.table.rows;
+
+def _readIntCol i (grp :: Group) = map readInt (T.column i grp.table);
+
+def sumIntCol i grp = sum (map (fromMaybe 0) (_readIntCol i grp));
+
+def countIntCol i grp = length (filter isJust (_readIntCol i grp));
+
+def avgIntCol i (grp :: Group) =
+    let vals = map (fromMaybe 0) (filter isJust (_readIntCol i grp))
+    in if null vals then None else Just (sum vals / length vals);
+
+def minIntCol i (grp :: Group) =
+    minimum (map (fromMaybe 0) (filter isJust (_readIntCol i grp)));
+
+def maxIntCol i (grp :: Group) =
+    maximum (map (fromMaybe 0) (filter isJust (_readIntCol i grp)));

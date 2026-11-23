@@ -1,0 +1,10 @@
+region,product,amount,qty
+east,"Widget, XL",120,2
+west,Gadget,80,1
+east,Doohickey,45,3
+north,Gadget,60,2
+east,Gizmo,x,1
+west,"Widget, XL",80,4
+north,Doohickey,120,1
+east,Gadget,-5,2
+west,Gizmo,20,3

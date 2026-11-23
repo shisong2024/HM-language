@@ -166,7 +166,7 @@ implicit def showTuple2 = Show { show' = _showTuple2 } :: Show (a, b);
 def isNone ma = match ma with None -> true | Just _ -> false;
 def isJust ma = match ma with Just _ -> true | None -> false;
 
-def fromMaybe ma d = match ma with None -> d | Just a -> a;
+def fromMaybe d ma = match ma with None -> d | Just a -> a;
 def fmapMaybe f ma = match ma with None -> None | Just a -> Just (f a);
 def mapMaybe f l = match l with [] -> [] | x: xs -> match f x with None -> mapMaybe f xs | Just y -> y: mapMaybe f xs;
 

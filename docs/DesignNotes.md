@@ -347,3 +347,15 @@ V1 可见性建议：导出本文件顶层值、类型、构造器、能力、�
 验证：Prelude `$` 恢复多态 `Forall a0 a1 e0. ((a0 ->{e0} a1) -> (a0 ->{e0} a1))`；`interp --check-types utils/prelude.itr` 0 诊断；`cabal test` 340/0、golden 全绿。
 
 代价/边界：这是潜伏 bug——任何“参数名恰与某个顶层 def 同名”的函数都会中招；修复严格更正确（去掉假依赖），但会改变受影响程序的 SCC 分组（只影响原本误判的组）。同日的运算符 AST span（编辑器支持，见 DN-009）与此独立。
+
+## DN-015：数据处理库（Table / Csv / Group / Report）与 M1–M3 验收（2026-11-23）
+
+问题/初衷：用户想用一条真实管线（CSV → 过滤/分组/聚合/排序 → 报表，读写真实文件）试水最近的模块系统、effect、隐式字典与 unqualified 导入。
+
+采用形态：`utils/Data/Table.itr`（stringly 行模型 + 访问器 + 行列变换 + 稳定归并排序，非法数值永远排最后）、`utils/Data/Csv.itr`（RFC 4180 子集：引号/转义/引号内换行、CRLF 归一、BOM/空行跳过、参差行报行号；`CsvError` 与 `PipelineError = PF FileError | PC CsvError`）、`utils/Data/Group.itr`（按 key 字典序分组 + count/sum/avg/min/max，非法单元格跳过，avg 整数除）、`utils/Report.itr`（等宽文本表 + Markdown 表，`|`/换行转义）。
+
+关键决策：①错误统一走参数化 `Effects.Error`，纯层抛 `CsvError`、文件层包成 `PipelineError`；②排序不用 prelude 的 `sort`（快排且不稳定），自写稳定归并；③`FilePath` 保持 `type = String`——评估过 `data FilePath = FilePath String`：本语言无 newtype/deriving/coercion，包裹后字面量、拼接、`Show/Ord` 与 `FileError`/Json/Csv 全仓调用点成本高，收益只有自描述，暂不引入；④库层 API 一律显式列在模块头导出列表里。
+
+验收：`test/csv-m1.txt`（16 个解析/序列化用例 + round-trip + Table 访问器）与 `test/pipeline.txt`（真实读写 `test/sales.csv`/`test/bad.csv` → `test/out/summary.csv` + `report.md` 并读回）都已入 `run-golden.sh`（marker 过滤，避免模块回显行号抖动）；`cabal test` 347/0。
+
+代价/边界：整文件读入内存；递归深度约几千行（解释器无尾调用优化）；无 Float（avg 为整数除）、无 schema 推断、无 join/pivot、无流式；报表按码点对齐，CJK 双宽会偏。性能优化（一次遍历的聚合、CSE/TCO）按基准数据再决定，见本轮性能讨论。

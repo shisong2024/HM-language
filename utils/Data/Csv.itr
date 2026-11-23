@@ -1,10 +1,14 @@
 module Data.Csv (
     CsvError,
+    PipelineError,
     Pos,
     parseCsv,
     parseCsvEither,
     renderCsv,
-    renderCsvError
+    renderCsvError,
+    renderPipelineError,
+    loadCsv,
+    saveCsv
 );
 
 -- utils/Data/Csv.itr
@@ -37,6 +41,8 @@ data PState
     | QuoteInQuoted Pos
     ;
 
+data PipelineError = PF FileError | PC CsvError;
+
 -- ============================================================
 -- Entrance
 -- ============================================================
@@ -54,12 +60,29 @@ def parseCsvEither s =
 
 def renderCsv (t :: T.Table) = strConcat (map renderRecord (t.header : t.rows));
 
+def renderPipelineError perr = match perr with
+      PF (FileError path s) -> path ++ ": " ++ s
+    | PC cerr -> renderCsvError cerr
+    ;
+
 def renderCsvError e = match e with
       UnclosedQuote p -> posMessage p "unclosed quoted field"
     | BadCharAfterQuote p -> posMessage p "unexpected character after closing quote"
     | QuoteInUnquoted p -> posMessage p "quote inside unquoted field"
     | RaggedRow p n m -> "line " ++ show p.line
         ++ ": expected " ++ show n ++ " columns, got " ++ show m
+    ;
+
+def loadCsv path = match readFileRaw path with
+      Left err -> E.raise $ PF (FileError path err)
+    | Right res -> match parseCsvEither res with
+          Left cerr -> E.raise $ PC cerr
+        | Right tab -> tab
+    ;
+
+def saveCsv path s = match writeFileRaw (path, renderCsv s) with
+      Left err -> E.raise $ PF (FileError path err)
+    | Right _ -> Unit
     ;
 
 def posMessage (p :: Pos) (msg :: String) =

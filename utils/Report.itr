@@ -30,13 +30,13 @@ def renderText (t :: T.Table) =
 def dataRows (t :: T.Table) = map (rowOrEmpty t) (range (T.nrows t));
 
 def rowOrEmpty (t :: T.Table) (i :: Int) =
-    fromMaybe (T.rowAt i t) (replicate (T.ncols t) "");
+    fromMaybe (replicate (T.ncols t) "") (T.rowAt i t);
 
 def columnWidths (t :: T.Table) =
     map (lambda j -> columnWidth j t) (range (T.ncols t));
 
 def columnWidth (j :: Int) (t :: T.Table) =
-    maxWidth (fromMaybe (index j (T.headers t)) "" : T.column j t);
+    maxWidth (fromMaybe "" (index j (T.headers t)) : T.column j t);
 
 def maxWidth ws = foldr (lambda w acc -> if w > acc then w else acc) 0 (map strLen ws);
 
