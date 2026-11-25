@@ -50,6 +50,7 @@ expandDecl tab (Def n ps body) = Def n <$> mapM expandParam ps <*> expandE tab b
 expandE :: SynTable -> E' -> Either Text E'
 expandE tab = \case
     ILit i -> Right (ILit i)
+    FLit d -> Right (FLit d)
     BLit b -> Right (BLit b)
     SLit s -> Right (SLit s)
     Var n -> Right (Var n)
@@ -79,6 +80,7 @@ expandT tab = go S.empty
             TInt      -> Right TInt
             TBool     -> Right TBool
             TString   -> Right TString
+            TFloat    -> Right TFloat
             TVar i    -> Right (TVar i)
             TList t   -> TList <$> go seen t
             TTuple ts -> TTuple <$> mapM (go seen) ts
@@ -102,6 +104,7 @@ subst m = \case
     TInt      -> TInt
     TBool     -> TBool
     TString   -> TString
+    TFloat    -> TFloat
     TVar i    -> M.findWithDefault (TVar i) i m
     TList t   -> TList (subst m t)
     TTuple ts -> TTuple (map (subst m) ts)

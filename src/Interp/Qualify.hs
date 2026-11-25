@@ -8,9 +8,11 @@ import Interp.Parser (dataDeclsOf, isOpName)
 
 import qualified Data.Map as M
 import qualified Data.Set as S
+import qualified Data.Text as T
 
 import Data.Text (Text)
 import Data.Bifunctor (Bifunctor(first))
+import Text.Megaparsec (SourcePos (sourceLine, sourceColumn), unPos)
 
 topsOf :: Program -> Tops
 topsOf prs = Tops
@@ -64,6 +66,7 @@ qualifyProgram a prs = map (stmt (topsOf prs)) prs
         expr t bs = \case
             Var n -> Var (if n `S.member` bs then n else qual (S.union (tVals t) (tCtors t)) n)
             ILit i -> ILit i
+            FLit d -> FLit d
             BLit b -> BLit b
             SLit s -> SLit s
             ListLit es -> ListLit (map (expr t bs) es)
@@ -113,6 +116,7 @@ qualifyProgram a prs = map (stmt (topsOf prs)) prs
             TInt      -> TInt
             TBool     -> TBool
             TString   -> TString
+            TFloat    -> TFloat
             TVar i    -> TVar i
 
 -- | 裸名引用改写：`import ... unqualified` 选中的构造子/类型/同义词在使用处
@@ -156,6 +160,7 @@ renameTypeRefStmt m = stmt
         expr = \case
             Var n -> Var n
             ILit i -> ILit i
+            FLit d -> FLit d
             BLit b -> BLit b
             SLit s -> SLit s
             ListLit es -> ListLit (map expr es)
@@ -196,4 +201,155 @@ renameTypeRefStmt m = stmt
             TInt -> TInt
             TBool -> TBool
             TString -> TString
+            TFloat -> TFloat
             TVar i -> TVar i
+
+-- | 导入别名解析：把源码里的 `别名.x` 改写成模块规范名 `Data.Table.x`。
+--   只改写「单段别名 + 单段名字」的形式，已经是规范名的引用（含多个点）不动。
+--   覆盖值、构造子、类型与 effect 标签，使类型身份与运行期构造子名都落在规范名上。
+resolveAliases :: M.Map Text Text -> Program -> Program
+resolveAliases am = map (resolveAliasStmt am)
+
+resolveAliasStmt :: M.Map Text Text -> Statement -> Statement
+resolveAliasStmt am = stmt
+  where
+    rn :: Text -> Text
+    rn n = case T.breakOn "." n of
+        (pre, rest)
+            | not (T.null rest)
+            , T.count "." rest == 1
+            , Just canon <- M.lookup pre am -> canon <> rest
+        _ -> n
+
+    stmt :: Statement -> Statement
+    stmt = \case
+        StmtDef d -> StmtDef (decl d)
+        StmtImp d -> StmtImp (decl d)
+        StmtExpr e -> StmtExpr (expr e)
+        StmtData d -> StmtData (dataDecl d)
+        StmtAbility d -> StmtAbility (dataDecl d)
+        StmtType n ps ty -> StmtType n ps (typ ty)
+        StmtEff n -> StmtEff n
+        StmtOperations d -> StmtOperations d
+            { edOperations = [(o, typ ty) | (o, ty) <- edOperations d] }
+        StmtInfix n fx -> StmtInfix n fx
+
+    decl :: Decl -> Decl
+    decl (Def n ps b) = Def n (map param ps) (expr b)
+
+    param :: Param -> Param
+    param = \case
+        ExplicitParam n mty -> ExplicitParam n (fmap typ mty)
+        ImplicitParam n ty -> ImplicitParam n (typ ty)
+
+    dataDecl :: DataDecl -> DataDecl
+    dataDecl d = d { dCtors = [(c, map typ as) | (c, as) <- dCtors d] }
+
+    expr :: E' -> E'
+    expr = \case
+        Var n -> Var (rn n)
+        ILit i -> ILit i
+        FLit d -> FLit d
+        BLit b -> BLit b
+        SLit s -> SLit s
+        ListLit es -> ListLit (map expr es)
+        TupleLit es -> TupleLit (map expr es)
+        Let n u v -> Let n (expr u) (expr v)
+        StrictLet n u v -> StrictLet n (expr u) (expr v)
+        DictCall h as ds -> DictCall (expr h) (map expr as)
+            [da { daExpr = expr (daExpr da) } | da <- ds]
+        If b u v -> If (expr b) (expr u) (expr v)
+        BOpr o u v -> BOpr o (expr u) (expr v)
+        Lambda n b -> Lambda n (expr b)
+        App u v -> App (expr u) (expr v)
+        Match s as -> Match (expr s) [(pat p, expr b) | (p, b) <- as]
+        AnnT e ty -> AnnT (expr e) (typ ty)
+        At sp e -> At sp (expr e)
+        ImpHole h -> ImpHole h
+        Handle b n ts r rb os -> Handle (expr b) (rn n) (map typ ts) r (expr rb)
+            [(o, x, k, expr e) | (o, x, k, e) <- os]
+
+    pat :: P' -> P'
+    pat = \case
+        PCtor n ps -> PCtor (rn n) (map pat ps)
+        PCons u v -> PCons (pat u) (pat v)
+        PTuple ps -> PTuple (map pat ps)
+        PVar n -> PVar n
+        PWild -> PWild
+        PInt n -> PInt n
+        PBool b -> PBool b
+        PStr s -> PStr s
+        PNil -> PNil
+
+    typ :: T' -> T'
+    typ = \case
+        TCon n ts -> TCon (rn n) (map typ ts)
+        TList u -> TList (typ u)
+        TTuple ts -> TTuple (map typ ts)
+        TFunc u e v -> TFunc (typ u) (eff e) (typ v)
+        TInt -> TInt
+        TBool -> TBool
+        TString -> TString
+        TFloat -> TFloat
+        TVar i -> TVar i
+
+    eff :: Eff -> Eff
+    eff e = e
+        { effLabs = S.map rn (effLabs e)
+        , effParams = M.fromList
+            [(rn k, map (map typ) v) | (k, v) <- M.toList (effParams e)]
+        , effExclusions = M.map (S.map rn) (effExclusions e)
+        }
+
+-- | 数值字面量定稿：按 span 的最终类型把整数字面量改写成 Float 字面量。
+--   类型检查后调用（span 类型表来自检查器）；没有 span 的字面量保持原样。
+floatifyLiterals :: M.Map (Int, Int, Int, Int) T' -> Program -> Program
+floatifyLiterals tab = map stmt
+  where
+    isFloatAt (Span s e) =
+        let (sl, sc) = (unPos (sourceLine s), unPos (sourceColumn s))
+            (el, ec) = (unPos (sourceLine e), unPos (sourceColumn e))
+        in case M.lookup (sl, sc, el, ec) tab of
+            Just TFloat -> True
+            _           -> False
+
+    atExpr sp e = case e of
+        ILit n | isFloatAt sp -> FLit (fromIntegral n)
+        At sp' inner -> At sp' (atExpr sp' inner)
+        _            -> expr e
+
+    stmt = \case
+        StmtDef d -> StmtDef (decl d)
+        StmtImp d -> StmtImp (decl d)
+        StmtExpr e -> StmtExpr (expr e)
+        StmtData d -> StmtData d
+        StmtAbility d -> StmtAbility d
+        StmtType n ps ty -> StmtType n ps ty
+        StmtEff n -> StmtEff n
+        StmtOperations d -> StmtOperations d
+        StmtInfix n fx -> StmtInfix n fx
+
+    decl (Def n ps b) = Def n ps (expr b)
+
+    expr = \case
+        ILit i -> ILit i
+        FLit d -> FLit d
+        BLit b -> BLit b
+        SLit s -> SLit s
+        Var n -> Var n
+        ListLit es -> ListLit (map expr es)
+        TupleLit es -> TupleLit (map expr es)
+        Let n u v -> Let n (expr u) (expr v)
+        StrictLet n u v -> StrictLet n (expr u) (expr v)
+        DictCall h as ds -> DictCall (expr h) (map expr as)
+            [da { daExpr = expr (daExpr da) } | da <- ds]
+        If b u v -> If (expr b) (expr u) (expr v)
+        BOpr o u v -> BOpr o (expr u) (expr v)
+        Lambda n b -> Lambda n (expr b)
+        App u v -> App (expr u) (expr v)
+        Match s as -> Match (expr s) [(p, expr b) | (p, b) <- as]
+        AnnT e ty -> AnnT (expr e) ty
+        At sp e -> At sp (atExpr sp e)
+        ImpHole h -> ImpHole h
+        Handle b n ts r rb os -> Handle (expr b) n ts r (expr rb)
+            [(o, x, k, expr e) | (o, x, k, e) <- os]

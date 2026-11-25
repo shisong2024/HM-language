@@ -89,6 +89,7 @@ irrefutable = \case
 exhaustive :: DEnv -> T' -> [P'] -> Bool
 exhaustive denv t ps = any irrefutable ps || case t of
     TInt -> True
+    TFloat -> True
     TString -> True
     TVar _ -> True
     TFunc {} -> True

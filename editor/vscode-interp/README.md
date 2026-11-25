@@ -43,9 +43,9 @@ bash editor/vscode-interp/update.sh
 不想每次跑 `update.sh`，可让扩展目录**直接指向源码**（PowerShell，先删掉拷贝安装的目录）：
 
 ```powershell
-Remove-Item -Recurse -Force "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.0"
+Remove-Item -Recurse -Force "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.1"
 New-Item -ItemType Junction `
-  -Path   "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.0" `
+  -Path   "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.1" `
   -Target "E:\_love\interepter\editor\vscode-interp"
 ```
 
@@ -57,8 +57,8 @@ New-Item -ItemType Junction `
 
 ```bash
 cd editor/vscode-interp
-npx --yes @vscode/vsce package        # 生成 interp-lang-0.2.0.vsix
-code --install-extension interp-lang-0.2.0.vsix
+npx --yes @vscode/vsce package        # 生成 interp-lang-0.2.1.vsix
+code --install-extension interp-lang-0.2.1.vsix
 ```
 
 > VSIX 覆盖安装前，记得把 `package.json` 的 `version` 加一，否则同版本可能被跳过。

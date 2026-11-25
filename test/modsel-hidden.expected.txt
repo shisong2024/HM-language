@@ -1,6 +1,6 @@
-4: def P.a : Int
-5: def P.b : Int
+4: def ModSelP.a : Int
+5: def ModSelP.b : Int
 3: Type Error:
 3 | P.b;
   | ^
-P.b is an unbound variable.
+ModSelP.b is an unbound variable.

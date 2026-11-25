@@ -9,8 +9,8 @@ data Ordering = LT | EQ | GT;
 ability Ord a = Ord { cmp' :: a -> a -> Ordering };
 ability Show a = Show { show' :: a -> String };
 
-def show {s :: Show a} = s.show';
-def cmp {o :: Ord a} = o.cmp';
+def show { s :: Show a } = s.show';
+def cmp { o :: Ord a } = o.cmp';
 
 
 -- -- functions of Unit
@@ -20,14 +20,51 @@ implicit def showUnit = Show { show' = lambda x -> "Unit" } :: Show Unit;
 
 -- -- functions of numbers
 
-def mod q m = q - (q / m) * m;
-def divmod m n = (m / n, mod m n);
+ability Num a = Num { 
+    fromInt' :: Int -> a,
+    plus' :: a -> a -> a,
+    minus' :: a -> a -> a,
+    times' :: a -> a -> a,
+    pow' :: a -> Int -> a,
+    negate' :: a -> a,
+    abs' :: a -> a,
+    signum' :: a -> a
+};
+
+ability Fractional a = Fractional {
+    divide' :: a -> a -> a
+};
+
+def (+) { n :: Num a } = n.plus';
+def (-) { n :: Num a } = n.minus';
+def (*) { n :: Num a } = n.times';
+def (^) { n :: Num a } = n.pow';
+def fromInt { n :: Num a } = n.fromInt';
+def abs { n :: Num a } = n.abs';
+def negate { n :: Num a } = n.negate';
+def signum { n :: Num a } = n.signum';
+def (/) { f :: Fractional a } = f.divide';
+def (**) = floatPowF;
+
+infixl 6 +; infixl 6 -; infixl 7 *; infixl 7 /; infixr 8 ^; infixr 8 **;
+
+implicit def numInt = Num {
+    fromInt' = id,
+    plus' = intAdd,
+    minus' = intMinus,
+    times' = intTimes,
+    pow' = intPow,
+    negate' = intNeg,
+    abs' = lambda x -> match intCompare x 0 with -1 -> intNeg x | _ -> x,
+    signum' = lambda x -> intCompare x 0
+} :: Num Int;
+
+def div = intDiv;
+def mod q m = intMod q m;
+def divmod m n = (div m n, mod m n);
 
 def even i = mod i 2 == 0;
 def odd i = mod i 2 != 0;
-
-def abs n = if n < 0 then -n else n;
-def signum i = if i < 0 then -1 else if i > 0 then 1 else 0;
 
 def gcd m n = if n == 0 then abs m else gcd n (mod m n);
 
@@ -37,12 +74,78 @@ def _ord2Int o = match o with LT -> -1 | EQ -> 0 | GT -> 1;
 implicit def ordInt = Ord { cmp' = lambda x y -> _ordFromInt (intCompare x y) } :: Ord Int;
 
 def _showInt n = let sign = intCompare n 0 in
-    if sign == -1 then "-" ++ _showInt (0 - n) 
-    else let res = intCompare n 10 in if res == -1 then fromCode (n + 48) 
-    else _showInt (n / 10) ++ fromCode (n - (n / 10) * 10 + 48)
+    if sign == -1 then "-" ++ _showInt (intNeg n)
+    else if intCompare n 10 == -1 then fromCode (intAdd n 48)
+    else _showInt (intDiv n 10) ++ fromCode (intAdd (intMod n 10) 48)
     ;
 
 implicit def showInt = Show { show' = _showInt } :: Show Int;
+
+implicit def numFloat = Num {
+    fromInt' = intToFloat,
+    plus' = floatAdd,
+    minus' = floatMinus,
+    times' = floatTimes,
+    pow' = floatPow,
+    negate' = floatNeg,
+    abs' = lambda x -> match floatCompare x 0 with -1 -> floatNeg x | _ -> x,
+    signum' = lambda x -> match floatCompare x 0 with -1 -> -1 | 0 -> 0 | _ -> 1
+} :: Num Float;
+
+implicit def fractionalFloat = Fractional {
+    divide' = floatDiv
+} :: Fractional Float;
+
+def sqrt = floatSqrt;
+
+implicit def ordFloat = Ord { cmp' = lambda x y -> _ordFromInt (floatCompare x y) } :: Ord Float;
+implicit def showFloat = Show { show' = floatShow } :: Show Float;
+
+def toFloat i = intToFloat i;
+def fromFloat f = floatToInt f;
+def readFloat s = stringToFloat s;
+
+-- complex numbers
+
+data Complex = Complex { real :: Float, imagine :: Float };
+
+def _complexMul (x :: Complex) (y :: Complex) =
+    Complex (x.real * y.real - x.imagine * y.imagine) (x.real * y.imagine + x.imagine * y.real);
+
+def _complexDiv (x :: Complex) (y :: Complex) =
+    let d = y.real ^ 2 + y.imagine ^ 2 in
+    Complex ((x.real * y.real + x.imagine * y.imagine) / d) ((x.imagine * y.real - x.real * y.imagine) / d);
+
+def _complexOne = Complex 1.0 0.0;
+
+def _complexPow (x :: Complex) (n :: Int) =
+    if n == 0 then _complexOne
+    else if n < 0 then _complexDiv _complexOne (_complexPow x (intNeg n))
+    else _complexMul x (_complexPow x (intMinus n 1));
+
+def norm (x :: Complex) = sqrt (x.real ^ 2 + x.imagine ^ 2);
+
+implicit def numComplex = Num {
+    fromInt' = lambda n -> Complex (fromInt n) 0.0,
+    plus' = lambda x y -> Complex (x.real + y.real) (x.imagine + y.imagine),
+    minus' = lambda x y -> Complex (x.real - y.real) (x.imagine - y.imagine),
+    times' = _complexMul,
+    pow' = _complexPow,
+    negate' = lambda x -> Complex (floatNeg x.real) (floatNeg x.imagine),
+    abs' = lambda x -> Complex (norm x) 0.0,
+    signum' = lambda x -> _complexDiv x (Complex (norm x) 0.0)
+} :: Num Complex;
+
+implicit def fractionalComplex = Fractional {
+    divide' = _complexDiv
+} :: Fractional Complex;
+
+def _showComplex (x :: Complex) =
+    if floatCompare x.imagine 0.0 == -1
+        then show x.real ++ "-" ++ show (floatNeg x.imagine) ++ "i"
+        else show x.real ++ "+" ++ show x.imagine ++ "i";
+
+implicit def showComplex = Show { show' = _showComplex } :: Show Complex;
 
 -- -- functions of bool
 
@@ -66,7 +169,7 @@ def map f l = match l with [] -> [] | x: xs -> f x: map f xs;
 def filter f l = match l with [] -> [] | x: xs -> if f x then x: filter f xs else filter f xs;
 def foldr f z l = match l with [] -> z | x: xs -> f x (foldr f z xs);
 def foldl f z l = match l with [] -> z | x: xs -> foldl f (f z x) xs;
-def sum l = foldr (+) 0 l;
+def sum l = foldr (+) (fromInt 0) l;
 
 def elem e l = match l with [] -> false | x: xs -> or (e == x) (elem e xs);
 
@@ -311,7 +414,6 @@ def _ordStr a b = match (uncons a, uncons b) with
 
 implicit def ordStr = Ord { cmp' = _ordStr } :: Ord String;
 implicit def showStr = Show { show' = id } :: Show String;
-
 
 -- file --
 

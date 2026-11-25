@@ -31,6 +31,7 @@ apply ts = \case
     TInt -> TInt
     TBool -> TBool
     TString -> TString
+    TFloat -> TFloat
     TVar i -> case ts !? i of
         Nothing -> TVar i
         Just (TVar j) | j == i -> TVar i
@@ -109,6 +110,7 @@ unifyCore = \case
     (TInt, TInt) -> return M.empty
     (TBool, TBool) -> return M.empty
     (TString, TString) -> return M.empty
+    (TFloat, TFloat) -> return M.empty
     (TList t1, TList t2) -> unify (t1, t2)
     (TCon n1 a1, TCon n2 a2) | n1 == n2 && length a1 == length a2 ->
         let step ts (x, y) = unify (apply ts x, apply ts y) >>= \ts1 -> return $ compose ts1 ts in
@@ -174,6 +176,7 @@ normalizeEff e = do
 bindVar :: MonadError (Located TypeError) m => TypeVar -> T' -> m TSub
 bindVar i (TVar j)
     | i == j = return M.empty
+bindVar i (TVar j) = return (M.singleton i (TVar j))
 bindVar i t = if i `occursIn` t then throwError $ Located Nothing OccurCheck else return (M.singleton i t)
 
 resolveEff :: Counter -> Eff -> Eff
@@ -206,6 +209,7 @@ occursIn i = \case
     TInt -> False
     TBool -> False
     TString -> False
+    TFloat -> False
     TVar j -> i == j
     TList tp -> i `occursIn` tp
     TTuple tps -> any (occursIn i) tps
@@ -235,6 +239,7 @@ ftv = \case
     TInt -> S.empty
     TBool -> S.empty
     TString -> S.empty
+    TFloat -> S.empty
     TVar i -> S.singleton i
     TList tp -> ftv tp
     TTuple tps -> S.unions (fmap ftv tps)

@@ -30,6 +30,7 @@ checkTypeCons denv = \case
     TInt -> return ()
     TBool -> return ()
     TString -> return ()
+    TFloat -> return ()
     TVar _ -> return ()
     TList t -> checkTypeCons denv t
     TTuple ts -> mapM_ (checkTypeCons denv) ts

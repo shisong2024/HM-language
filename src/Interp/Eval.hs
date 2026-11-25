@@ -22,6 +22,7 @@ import Data.Char (chr, ord)
 import Data.Text (Text)
 import Data.Set (Set)
 import Data.Maybe (isJust)
+import Text.Read (readMaybe)
 
 type Eval m = (MonadState Runtime m, MonadReader Env m, MonadError (Located EvalError) m)
 
@@ -78,6 +79,7 @@ evaluate env d e =
     if d > maxDepth then Failed (Located Nothing (RecursionLimited d)) 
     else case e of
         ILit i -> Done $ VInt i
+        FLit x -> Done $ VFloat x
         BLit b -> Done $ VBool b
         SLit s -> Done $ VStr s
         Var v -> maybe (Failed $ Located Nothing $ UnboundVariable v) Done (M.lookup v env)
@@ -122,17 +124,9 @@ evaluate env d e =
             VCtor n ar args | length args < ar -> Done $ VCtor n ar (args ++ [v])
             _ -> Failed (Located Nothing $ IsNotFunction f)
         arithmetic bopr e1 e2 = case bopr of
-            OCmp c | c == OpEq || c == OpNe -> case eqV (e1, e2) of
+            OCmp c -> case eqV (e1, e2) of
                 Just x -> Done $ VBool (if c == OpEq then x else not x)
                 Nothing -> Failed $ Located Nothing $ OprArgIsNotComparable e1 e2
-            _ -> case (e1, e2) of
-                (VInt vi1, VInt vi2) -> case bopr of
-                    OArith OpDiv | vi2 == 0 -> Failed (Located Nothing $ DividedByZero vi2)
-                    OArith OpPow | vi2 < 0  -> Failed (Located Nothing $ NegativeExponent vi2)
-                    OArith opr -> Done $ VInt $ calArithOpr opr vi1 vi2
-                    OCmp opr   -> Done $ VBool $ calCmpOpr opr vi1 vi2
-                (VInt _, _) -> Failed (Located Nothing $ OprArgIsNotNum bopr e2)
-                _ -> Failed (Located Nothing $ OprArgIsNotNum bopr e1)
  
 evalProgram :: Eval m => Program -> m (Env, M.Map Int (Either (Located EvalError) V'))
 evalProgram = evalProgramSkipping S.empty
@@ -187,23 +181,6 @@ evalProgramSkippingWith host skipped prs = ask >>= \env -> do
         ctorValues :: [DataDecl] -> Env
         ctorValues ds = M.fromList [(c, VCtor c (length args) []) | d <- ds, (c, args) <- dCtors d]
 
-calArithOpr :: (Integral a, Num a) => LitOpr -> (a -> a -> a)
-calArithOpr = \case
-    OpAdd -> (+)
-    OpSub -> (-)
-    OpMul -> (*)
-    OpDiv -> div
-    OpPow -> (^)
-
-calCmpOpr :: Integral a => CmpOpr -> (a -> a -> Bool)
-calCmpOpr = \case
-    OpEq -> (==)
-    OpNe -> (/=)
-    OpLe -> (<=)
-    OpGe -> (>=)
-    OpLt -> (<)
-    OpGt -> (>)
-
 addSpan :: Span -> Located e -> Located e
 addSpan sp (Located Nothing err) = Located (Just sp) err
 addSpan _ l@(Located (Just _) _) = l
@@ -221,6 +198,7 @@ freeVars :: E' -> Set Text
 freeVars = \case
     Var v -> S.singleton v
     ILit _ -> S.empty
+    FLit _ -> S.empty
     BLit _ -> S.empty
     SLit _ -> S.empty
     ListLit vs -> S.unions (map freeVars vs)
@@ -308,6 +286,44 @@ applyPrim "uncons" [VStr s] = case T.uncons s of
                 _ -> throwError $ Located Nothing $ UnboundVariable n
 applyPrim "intCompare" [VInt a, VInt b] = return $ VInt $ case compare a b of
     LT -> -1; EQ -> 0; GT -> 1
+applyPrim "intAdd" [VInt a, VInt b] = return $ VInt (a + b)
+applyPrim "intMinus" [VInt a, VInt b] = return $ VInt (a - b)
+applyPrim "intTimes" [VInt a, VInt b] = return $ VInt (a * b)
+applyPrim "intNeg" [VInt a] = return $ VInt (negate a)
+applyPrim "intDiv" [VInt _, VInt 0] = throwError $ Located Nothing $ DividedByZero 0
+applyPrim "intDiv" [VInt a, VInt b] = return $ VInt (a `div` b)
+applyPrim "intMod" [VInt _, VInt 0] = throwError $ Located Nothing $ DividedByZero 0
+applyPrim "intMod" [VInt a, VInt b] = return $ VInt (a `mod` b)
+applyPrim "intPow" [VInt a, VInt b]
+    | b < 0 = throwError $ Located Nothing $ NegativeExponent b
+    | otherwise = return $ VInt (a ^ b)
+applyPrim "floatAdd" [VFloat a, VFloat b] = return $ VFloat (a + b)
+applyPrim "floatMinus" [VFloat a, VFloat b] = return $ VFloat (a - b)
+applyPrim "floatTimes" [VFloat a, VFloat b] = return $ VFloat (a * b)
+applyPrim "floatNeg" [VFloat a] = return $ VFloat (negate a)
+applyPrim "floatDiv" [VFloat _, VFloat 0] = throwError $ Located Nothing $ DividedByZeroF 0
+applyPrim "floatDiv" [VFloat a, VFloat b] = return $ VFloat (a / b)
+applyPrim "floatPow" [VFloat a, VInt b] = return $ VFloat (a ** fromIntegral b)
+applyPrim "floatSqrt" [VFloat a] = return $ VFloat (sqrt a)
+applyPrim "floatExp" [VFloat a] = return $ VFloat (exp a)
+applyPrim "floatLog" [VFloat a] = return $ VFloat (log a)
+applyPrim "floatPowF" [VFloat a, VFloat b] = return $ VFloat (a ** b)
+applyPrim "intToFloat" [VInt a] = return $ VFloat (fromIntegral a)
+applyPrim "floatToInt" [VFloat d]
+    | isNaN d || isInfinite d = throwError $ Located Nothing $ NotAFiniteFloat d
+    | otherwise = return $ VInt (truncate d)
+applyPrim "floatCompare" [VFloat a, VFloat b] = return $ VInt $ case compare a b of
+    LT -> -1; EQ -> 0; GT -> 1
+applyPrim "floatShow" [VFloat d] = return $ VStr (T.pack (show d))
+applyPrim "stringToFloat" [VStr s] = case readMaybe (T.unpack s) of
+    Nothing -> maybeCtor "None" []
+    Just d  -> maybeCtor "Just" [VFloat d]
+  where
+    maybeCtor n args = do
+        env <- ask
+        case env !? n of
+            Just (VCtor _ ar _) -> return $ VCtor n ar args
+            _ -> throwError $ Located Nothing $ UnboundVariable n
 applyPrim "$fieldErr" [VStr f, v] = throwError $ Located Nothing $ NoSuchField f v
 applyPrim n args = throwError $ Located Nothing $ PrimArgMismatch n args
 
@@ -330,6 +346,7 @@ matchArms v = \case
 eqV :: (V', V') -> Maybe Bool
 eqV = \case
     (VInt a, VInt b) -> Just (a == b)
+    (VFloat a, VFloat b) -> Just (a == b)
     (VBool a, VBool b) -> Just (a == b)
     (VStr a, VStr b) -> Just (a == b)
     (VList a, VList b) -> if length a == length b then and <$> mapM eqV (zip a b) else Just False

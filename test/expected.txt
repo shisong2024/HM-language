@@ -22,7 +22,7 @@ Value: -5
 Value: <closure x :: ...>
 12: Type : Int
 Eval Error:
-12 | 1 / 0;
+12 | div 1 0;
    | ^
 Divided by zero.
 13: Type : Int
@@ -99,25 +99,26 @@ oddx is an unbound variable.
 46: Type Error:
 46 | 1 2;
    | ^
-Type mismatch: expected (Int -> a0) but got Int.
+Type mismatch: a numeric literal cannot have type (a16809 -> {e16811} a16810).
 47: Type Error:
 47 | (lambda x -> x) 1 2;
    | ^
-Type mismatch: expected (Int -> a0) but got Int.
+Type mismatch: a numeric literal cannot have type (a16816 -> {e16818} a16817).
 48: Type : Bool
 Value: false
 49: Type Error:
 49 | 1 + true;
-   | ^
-Type mismatch: expected Int but got Bool.
+   |   ^
+No implicit value of type Num Bool is available.
 50: Type Error:
 50 | if 1 then 2 else 3;
    | ^
-Type mismatch: expected Bool but got Int.
+Type mismatch: a numeric literal cannot have type Bool.
 51: Type Error:
 51 | 1 + (lambda x -> x);
-   | ^
-Type mismatch: expected Int but got (a0 -> a0).
+   |   ^
+Cannot determine the type required by implicit parameter Num (a0 -> a0).
+  note: implicit search does not choose ordinary type variables.
 52: def inc : (Int -> Int)
 53: def twice_inc : (Int -> Int)
 54: Type : Int
@@ -136,7 +137,7 @@ Value: 0
 63: def fact : (Int -> Int)
 64: Type : Int
 Value: 2432902008176640000
-65: def fib : {ord0 :: Ord Int} => (Int -> Int)
+65: def fib : (Int -> Int)
 66: Type : Int
 Value: 610
 67: Type : Int
@@ -156,11 +157,11 @@ Value: (1, (2, true))
 74: Type Error:
 74 | [1,true];
    | ^
-Type mismatch: expected Bool but got Int.
+Type mismatch: a numeric literal cannot have type Bool.
 75: Type Error:
 75 | if true then (1,2) else (1,2,3);
    | ^
-Type mismatch: expected (Int, Int, Int) but got (Int, Int).
+Type mismatch: expected (a2, a3, a4) but got (a0, a1).
 76: Type Error:
 76 | let p = (1,p) in 1;
    |            ^

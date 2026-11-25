@@ -74,7 +74,7 @@
       "name": "constant.numeric.integer.interp"
     },
     "builtin-type": {
-      "match": "\\b(Int|Bool|String)\\b",
+      "match": "\\b(Int|Bool|String|Float)\\b",
       "name": "support.type.builtin.interp"
     },
     "operator-special": {

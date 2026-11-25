@@ -302,7 +302,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 ### 6.4 运算与工具
 | 函数 | 详解 |
 |------|------|
-| `calArithOpr`（190）/`calCmpOpr`（198） | 算术/比较运算符到具体函数的映射。 |
+| 数值原语 | `intAdd/intMinus/intTimes/intNeg/intDiv/intMod/intPow`、`floatAdd/…/floatDiv/floatPow/floatSqrt/floatExp/floatLog/floatPowF`；算术运算符已移到 prelude 的 `Num`/`Fractional`，`BOpr` 只剩 `==/!=`。 |
 | `addSpan`（207）/`stripAt`（211） | 给 `Located` 加 span / 剥掉表达式外层的 `At`。 |
 | `freeVars`（220） | 表达式的自由变量集合（SCC 依赖分析用）。 |
 | `deps`（242） | 从 `Program` 算出 `(Decl, 名字, 依赖名列表)`，喂给 `stronglyConnComp`。**依赖 = body 自由变量 − 本 def 的参数**（否则参数名与顶层 def 同名会造出假 SCC、把双方按单态推断，见 DN-014）。 |
@@ -310,7 +310,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `matchP`（267） | 单条模式匹配：`(P', V') -> Maybe [(名字, 值)]`，成功返回绑定。 |
 | `matchArms`（320） | 依次试每个臂，第一个 `matchP` 成功的用它；全失败报 `MatchError`。 |
 | `patVars/patVarsList`（256/259） | 模式里的变量集合/列表。 |
-| `applyPrim`（287） | 应用宿主原语（`VPrim`）：putStr/append/cons/字符码等的真实实现。 |
+| `applyPrim`（287） | 应用宿主原语（`VPrim`）：putStr/append/cons/字符码/`intToFloat`/`floatToInt`/`floatCompare`/`floatShow`/`stringToFloat` 的真实实现。 |
 | `recordOutput`（311） | 把一个 `OutputEvent` 追加进 `Runtime` 的输出序列。 |
 | `eqV/eqOp`（327/338） | 值的结构相等（`eqV` 返回 `Maybe Bool`，不同类型不可比时 `Nothing`）。 |
 | `paramName/explicitParams/implicitParams`（343-352） | 从 `[Param]` 取名字/显式参名/隐式参 (名,类型)。 |
@@ -321,7 +321,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 
 ## 7. Qualify.hs —— 模块名限定与裸名改写（详解）
 
-作用：把**模块内部**的顶层名字加上 `"Alias."` 前缀，实现 V1 模块作用域隔离。导入 `import "x" as M` 后，`M` 里的 `foo` 变成 `M.foo`，避免和主程序冲突。另提供 `renameTypeRefs/renameTypeRefStmt`，供 `import … unqualified` 把裸名类型/构造子引用改写回限定名（见 §9.3）。
+作用：把**模块内部**的顶层名字加上**规范模块名**前缀（`Data.Table.foo`），实现模块作用域隔离与稳定的类型/构造子身份。别名只是源码层访问前缀：`resolveAliases` 在批处理前把 `T.foo` 解析成 `Data.Table.foo`；`renameTypeRefs/renameTypeRefStmt` 则负责 `import … unqualified` 的裸名类型/构造子改写。
 
 | 函数 | 详解 |
 |------|------|
@@ -337,7 +337,10 @@ V'（运行时值） + OutputEvent（Console 输出）
 
 > 直觉：`qualifyProgram` = 「给这个模块的所有自由顶层名字打上模块前缀」，绑定变量和本地变量不动，宿主效应不动。
 
-`renameTypeRefs`（121）/`renameTypeRefStmt`（124）：按 `sBare`（裸名 → 限定名）把 `PCtor` 与 `TCon`（含参数、`TFunc` 效果行参数）改写为限定名；`Var` 不动（裸值由会话 env 的裸名条目解析）。在 `execBatch`、`checkTypesFile`、`doTypeOf` 进入 `expandProgram` 前调用，保证类型身份仍是 `A.T`。
+`renameTypeRefs`（121）/`renameTypeRefStmt`（124）：按 `sBare`（裸名 → 规范名）把 `PCtor` 与 `TCon`（含参数、`TFunc` 效果行参数）改写为规范名；`Var` 不动（裸值由会话 env 的裸名条目解析）。在 `execBatch`、`checkTypesFile`、`doTypeOf` 进入 `expandProgram` 前调用。
+
+`floatifyLiterals`（-）：类型检查后用 span 类型表把 Float 位置的整数字面量改写成 `FLit`（数值字面量默认化的运行期定稿）。
+`resolveAliases`（-）/`resolveAliasStmt`（-）：源码层别名 → 规范模块名。只改写「单段别名 + 单段名字」（如 `T.foo`、`T.Table`）的形式，已经是规范名（含多个点）的引用不动；覆盖 `Var`、`PCtor`、`TCon`、effect 标签与 `Handle` 的效果名。模块体在 `qualifyProgram` 之前、顶层批在 `execBatch` 之前调用，保证模块内部依赖别名不会泄漏成公开类型身份。
 
 ---
 
@@ -391,18 +394,19 @@ V'（运行时值） + OutputEvent（Console 输出）
 | 函数 | 详解 |
 |------|------|
 | `loadFile`（182）/`loadScript`（185） | 加载一个脚本文件进 session。`loadScript` 分批 `execBatch`。 |
-| `loadModule`（433） | **隔离编译**一个模块：独立环境编译，带循环导入检测（`[FilePath]` 是导入栈）。解析模块头并限制导出集合，返回 `ModuleRef`。 |
+| `loadModule`（433） | **隔离编译**一个模块：独立环境编译，带循环导入检测（`[FilePath]` 是导入栈）。规范名取模块头声明的名字（无头路径导入回退别名）；先用模块自己的 import 别名表跑 `resolveAliases`，再用规范名 `qualifyProgram`；检测「同一规范名被多个文件声明」。返回 `ModuleRef`（含 `mrName` 规范名）。 |
 | `moduleExports`（493） | 计算模块的**导出闭包**：哪些类型/构造子/值应该对外可见（用 `closeTypes`/`ctorClosure` 递归收集被引用到的名字）。 |
 | `restrictSession`（547） | 把 session 限制到只保留导出的名字（作用域隔离）；模块视图的 `sBare` 清空（内部裸名不外泄）。 |
 | `applyView`（572） | 把模块视图合并进当前 session，做冲突检查；合并 `sBare`。 |
 | `checkImportTarget`（634） | 校验导入目标合法性。 |
 | `resolveImportDecl`（833）/`resolveModule`（845） | 路径导入 ⇒ 相对导入文件目录解析；名字导入 ⇒ 在 `[".", "utils"]` 按 `Data/Map.itr` 查找并校验模块头名字。 |
 | `restrictExportsByList`（873） | 模块头导出列表裁剪：列出类型连带构造子、列出 effect 连带操作，值/算子按限定名取交集。 |
-| `applyImportSel`（889） | 选择性 `(…)` / `hiding (…)`：收窄值的可见集合，`hiding` 同时过滤隐式候选。 |
+| `applyImportSel`（889） | 选择性 `(…)` / `hiding (…)`：按**规范名前缀**收窄值的可见集合，`hiding` 同时过滤隐式候选。 |
 | `checkBareClash`（909） | 裸名导入 vs 本文件 `def/data/type` 定义 → duplicate 诊断（imports 先于正文应用，需按文本补查）。 |
-| `addBareIfNeeded`（933） | `unqualified`：把选中的值以裸名注入 `sTEnv/sEnv`，并把裸名 → 限定名记进 `sBare`；重复裸名报 duplicate。 |
+| `addBareIfNeeded`（933） | `unqualified`：把选中的值以裸名注入 `sTEnv/sEnv`，并把裸名 → **规范名**记进 `sBare`；重复裸名报 duplicate。 |
 | `checkSelNames`（962） | 选择/hiding 里的名字必须真由该模块导出，否则报错（防拼写错误被静默忽略）。 |
 | `applyLoaded`（977） | 加载后的统一收尾：`checkSelNames` → 选择性/`hiding` → `applyView` → 裸名注入。四个导入入口（文件、`:load`、REPL、模块体）共用。 |
+| `sessionAliasMap`（-） | 顶层 `sImports` 的「别名 → 规范名」映射；`execBatch`/`checkTypesFile`/`doTypeOf` 用它做 `resolveAliases`。 |
 | `mergeCounter`（-）/`mergeResume`（-） | 合并两个 `Counter`（取 nextId 较大者、并 effDefs/effRels）/ 合并 resume token 状态。 |
 | `unloadModule`（663）/`deleteExports`（-） | `:unimport`：从 session 删掉模块导出的名字，并撤回该导入带进来的裸名（`sBare` 按别名前缀过滤）。 |
 | `doImport`（696） | REPL 的 `import` 实现：`loadModule` + `applyLoaded True`。 |
@@ -640,7 +644,8 @@ V'（运行时值） + OutputEvent（Console 输出）
 - **`Var n`**：查 `env` 拿 `Scheme` → `instantiate` 特化 → 为它的每个 `Pred`（隐式约束）造一个 **`Wanted` 洞** → 若被应用则插 `ImpHole`。这是隐式参数的入口。
 - **`ListLit es`**：递归推断各元素，`foldM` 逐一 `unify` 成同一类型 `a`，结果 `[a]`。
 - **`TupleLit es`**：递归各分量，组 `TTuple`。
-- **`BOpr o a b`**：按运算符查期望类型（算术 `Int->Int->Int`、比较 `Int->Int->Bool` 等），`compatible` 检查两操作数。
+- **`BOpr o a b`**：只剩 `==/!=`（结构相等）。算术已移到 prelude：`+ - * / ^` 是 `Num`/`Fractional` 的普通函数，`^` 指数为 Int。
+- **数值字面量**：`ILit` 推断成 `Counter.numFlex` 里的柔性变量；泛化时排除其根（`flexRootsOf`），边界处由 `defaultAllFlexIn`/`flexCheck` 默认成 Int 或报告 `NumericLitMismatch`。
 - **`Let/StrictLet`** → `inferLet`（232）。
 - **`Handle`** → `inferHandler`（345）。
 - **`DictCall`** → `inferDictCall`（275）。

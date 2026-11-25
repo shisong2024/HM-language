@@ -1,0 +1,5 @@
+===ALIAS-BEGIN===
+load: OK rows=9
+save: OK
+bad: ERR line 3: expected 2 columns, got 1
+===ALIAS-END===

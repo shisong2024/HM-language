@@ -7,7 +7,7 @@ import qualified Data.Text as T
 import qualified Data.Map as M
 
 import Text.Megaparsec
-import Text.Megaparsec.Char (string, char, eol, space, hspace1, hexDigitChar)
+import Text.Megaparsec.Char (string, char, digitChar, eol, space, hspace1, hexDigitChar)
 import Text.Megaparsec.Char.Lexer (decimal)
 import Text.Megaparsec.State (initialState)
 
@@ -26,12 +26,6 @@ import qualified Data.Set as S
 opInfo :: Opr -> Fixity
 opInfo = \case
     OCmp _ -> Fixity 4 AssocL
-    OArith op -> case op of
-        OpAdd -> Fixity 6 AssocL
-        OpSub -> Fixity 6 AssocL
-        OpMul -> Fixity 7 AssocL
-        OpDiv -> Fixity 7 AssocL
-        OpPow -> Fixity 8 AssocR
 
 reservedOps :: [Text]
 reservedOps = ["|", "=", "->", "::"]
@@ -67,7 +61,7 @@ reserved =
     ]
 
 reservedType :: [Text]
-reservedType = ["Int", "Bool", "String"]
+reservedType = ["Int", "Bool", "String", "Float"]
 
 isVarFirst :: Char -> Bool
 isVarFirst c = isLower c || c == '_'
@@ -240,6 +234,16 @@ parseImportLineText file l0 =
         Just (c, r) -> isUpper c && T.all (\x -> isAlphaNum x || x `elem` ['_', '\'']) r
         Nothing -> False
 
+parseFLit :: Parser E'
+parseFLit = withSpan $ FLit <$> lexeme (try floatLiteral <?> "float literal")
+  where
+    floatLiteral = do
+        a <- some digitChar
+        _ <- char '.'
+        b <- some digitChar
+        nextNotVar
+        return (read (a <> "." <> b) :: Double)
+
 parseILit :: Parser E'
 parseILit = withSpan $ ILit <$> lexeme (decimal <* nextNotVar <?> "integer literal")
 
@@ -370,22 +374,31 @@ parseParen tab = withSpan $ do
                     return $ if null rest then lhs else TupleLit (lhs : rest))
     try reference <|> try rightSection <|> ordin
 
+-- 字面量的负号直接折叠（穿透 At 包装；否则 -1 会变成 0 - 1，在 Num 实例定义里自引用）。
+negateLit :: E' -> Maybe E'
+negateLit = \case
+    ILit n  -> Just (ILit (-n))
+    FLit d  -> Just (FLit (-d))
+    At sp x -> At sp <$> negateLit x
+    _       -> Nothing
+
 parseUnary :: Tabs -> Parser E'
 parseUnary tab = withSpan $ do
+    start <- getSourcePos
     m <- optional $ try $ lexeme $ char '-'
     case m of
         Nothing -> parseApp tab
         Just _  -> do
-            e <- parseOpr (Tabs M.empty (tbFld tab)) 8
-            case e of
-                ILit n -> return $ ILit (-n)
-                _      -> return $ BOpr (OArith OpSub) (ILit 0) e
+            e <- parseOpr (Tabs (tbFix tab) (tbFld tab)) 8
+            case negateLit e of
+                Just e' -> return e'
+                Nothing -> return $ App (App (Var "-") (At (Span start start) (ILit 0))) e
 
 parseAtom :: Tabs -> Parser E'
 parseAtom tab = withSpan (parseAtomHead tab >>= atomTail tab)
 
 parseAtomHead :: Tabs -> Parser E'
-parseAtomHead tab = parseILit <|> parseBLit <|> parseStrLit <|> parseVar <|> parseCtorExpr tab <|> parseListLit tab <|> parseParen tab
+parseAtomHead tab = parseFLit <|> parseILit <|> parseBLit <|> parseStrLit <|> parseVar <|> parseCtorExpr tab <|> parseListLit tab <|> parseParen tab
 
 atomTail :: Tabs -> E' -> Parser E'
 atomTail tab e = do
@@ -523,6 +536,7 @@ parseTypeName vars = do
         "Int" -> return TInt
         "Bool" -> return TBool
         "String" -> return TString
+        "Float" -> return TFloat
         _ -> case (lookup n vars, varIndex n) of
             (Just i, _) -> return $ TVar i
             (Nothing, Just i) -> return $ TVar i
@@ -1036,6 +1050,7 @@ strayTvs = \case
     TInt -> []
     TBool -> []
     TString -> []
+    TFloat -> []
     TVar i -> [i | i < 0]
     TList t -> strayTvs t
     TTuple ts -> concatMap strayTvs ts
@@ -1158,6 +1173,7 @@ desugarE :: FieldTab -> E' -> Either Text E'
 desugarE tab = \case
     ImpHole i       -> Right (ImpHole i)
     ILit i          -> Right (ILit i)
+    FLit d          -> Right (FLit d)
     BLit b          -> Right (BLit b)
     SLit s          -> Right (SLit s)
     Var n           -> Right (Var n)

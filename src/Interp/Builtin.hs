@@ -15,6 +15,28 @@ builtinEnv = M.fromList
     , ("uncons", VPrim "uncons" 1 [])
     , ("fromCode", VPrim "fromCode" 1 [])
     , ("intCompare", VPrim "intCompare" 2 [])
+    , ("intToFloat", VPrim "intToFloat" 1 [])
+    , ("floatToInt", VPrim "floatToInt" 1 [])
+    , ("floatCompare", VPrim "floatCompare" 2 [])
+    , ("intAdd", VPrim "intAdd" 2 [])
+    , ("intMinus", VPrim "intMinus" 2 [])
+    , ("intTimes", VPrim "intTimes" 2 [])
+    , ("intNeg", VPrim "intNeg" 1 [])
+    , ("intDiv", VPrim "intDiv" 2 [])
+    , ("intMod", VPrim "intMod" 2 [])
+    , ("intPow", VPrim "intPow" 2 [])
+    , ("floatAdd", VPrim "floatAdd" 2 [])
+    , ("floatMinus", VPrim "floatMinus" 2 [])
+    , ("floatTimes", VPrim "floatTimes" 2 [])
+    , ("floatNeg", VPrim "floatNeg" 1 [])
+    , ("floatDiv", VPrim "floatDiv" 2 [])
+    , ("floatPow", VPrim "floatPow" 2 [])
+    , ("floatSqrt", VPrim "floatSqrt" 1 [])
+    , ("floatExp", VPrim "floatExp" 1 [])
+    , ("floatLog", VPrim "floatLog" 1 [])
+    , ("floatPowF", VPrim "floatPowF" 2 [])
+    , ("floatShow", VPrim "floatShow" 1 [])
+    , ("stringToFloat", VPrim "stringToFloat" 1 [])
     , ("putStr", VPrim "putStr" 1 [])
     , ("putStrLn", VPrim "putStrLn" 1 [])
     , ("readFileRaw", VOperation "FileIO" "readFileRaw")
@@ -30,6 +52,28 @@ builtinTEnv = M.fromList
     , ("uncons", unconsTy)
     , ("fromCode", fromCodeTy)
     , ("intCompare", intCompareTy)
+    , ("intToFloat", intToFloatTy)
+    , ("floatToInt", floatToIntTy)
+    , ("floatCompare", floatCompareTy)
+    , ("intAdd", intBinTy)
+    , ("intMinus", intBinTy)
+    , ("intTimes", intBinTy)
+    , ("intNeg", intUnTy)
+    , ("intDiv", intBinTy)
+    , ("intMod", intBinTy)
+    , ("intPow", intBinTy)
+    , ("floatAdd", floatBinTy)
+    , ("floatMinus", floatBinTy)
+    , ("floatTimes", floatBinTy)
+    , ("floatNeg", floatUnTy)
+    , ("floatDiv", floatBinTy)
+    , ("floatPow", floatPowTy)
+    , ("floatSqrt", floatUnTy)
+    , ("floatExp", floatUnTy)
+    , ("floatLog", floatUnTy)
+    , ("floatPowF", floatBinTy)
+    , ("floatShow", floatShowTy)
+    , ("stringToFloat", stringToFloatTy)
     , ("putStr", outputTy)
     , ("putStrLn", outputTy)
     , ("readFileRaw", readFileTy)
@@ -57,6 +101,36 @@ fromCodeTy = Forall S.empty [] (pureFunc TInt TString)
 
 intCompareTy :: S'
 intCompareTy = Forall S.empty [] (pureFunc TInt (pureFunc TInt TInt))
+
+intToFloatTy :: S'
+intToFloatTy = Forall S.empty [] (pureFunc TInt TFloat)
+
+floatToIntTy :: S'
+floatToIntTy = Forall S.empty [] (pureFunc TFloat TInt)
+
+floatCompareTy :: S'
+floatCompareTy = Forall S.empty [] (pureFunc TFloat (pureFunc TFloat TInt))
+
+floatShowTy :: S'
+floatShowTy = Forall S.empty [] (pureFunc TFloat TString)
+
+stringToFloatTy :: S'
+stringToFloatTy = Forall S.empty [] (pureFunc TString (TCon "Maybe" [TFloat]))
+
+intBinTy :: S'
+intBinTy = Forall S.empty [] (pureFunc TInt (pureFunc TInt TInt))
+
+intUnTy :: S'
+intUnTy = Forall S.empty [] (pureFunc TInt TInt)
+
+floatBinTy :: S'
+floatBinTy = Forall S.empty [] (pureFunc TFloat (pureFunc TFloat TFloat))
+
+floatUnTy :: S'
+floatUnTy = Forall S.empty [] (pureFunc TFloat TFloat)
+
+floatPowTy :: S'
+floatPowTy = Forall S.empty [] (pureFunc TFloat (pureFunc TInt TFloat))
 
 readFileTy :: S'
 readFileTy = Forall S.empty [] readFileOpTy
@@ -86,7 +160,7 @@ emptyDEnv :: DEnv
 emptyDEnv = DEnv M.empty M.empty S.empty (S.fromList ["Console", "FileIO"]) M.empty M.empty
 
 emptyCounter :: Int -> Counter
-emptyCounter n = Counter n M.empty [] M.empty S.empty []
+emptyCounter n = Counter n M.empty [] M.empty S.empty S.empty []
 
 consoleEff :: Eff
 consoleEff = Eff (S.singleton "Console") S.empty

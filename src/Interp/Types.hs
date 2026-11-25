@@ -26,6 +26,7 @@ data P'
 
 data E'
     = ILit Integer
+    | FLit Double
     | BLit Bool
     | SLit Text
     | Var Text
@@ -45,9 +46,9 @@ data E'
     | ImpHole HoleId
     deriving (Show, Eq)
 
-data Opr    = OArith LitOpr | OCmp CmpOpr deriving (Show, Eq)
-data LitOpr = OpAdd | OpMul | OpSub | OpDiv | OpPow deriving (Show, Eq)
-data CmpOpr = OpEq | OpNe | OpLt | OpGt | OpLe | OpGe deriving (Show, Eq)
+-- | 运算符只剩结构相等；算术/比较都由 prelude 的 ability 函数承担。
+data Opr    = OCmp CmpOpr deriving (Show, Eq)
+data CmpOpr = OpEq | OpNe deriving (Show, Eq)
 data Assoc  = AssocL | AssocR | AssocN deriving (Show, Eq)
 data Span   = Span SourcePos SourcePos deriving (Show, Eq)
 
@@ -89,6 +90,7 @@ data Tabs = Tabs
 
 data V'
     = VInt Integer
+    | VFloat Double
     | VBool Bool
     | VStr Text
     | VList [V']
@@ -131,6 +133,8 @@ data EvalError
     | ConsNeedsList V'
     | OprArgIsNotComparable V' V'
     | NotACodepoint Integer
+    | DividedByZeroF Double
+    | NotAFiniteFloat Double
     | PrimArgMismatch Text [V']
     | NoSuchField Text V'
     | UnhandledEff Text Text
@@ -153,7 +157,7 @@ emptyRuntime = Runtime 0 Seq.empty 0 S.empty
 data Located e = Located (Maybe Span) e deriving (Show, Eq)
 
 data T' 
-    = TInt | TBool | TString 
+    = TInt | TBool | TString | TFloat
     | TVar TypeVar 
     | TList T'
     | TTuple [T']
@@ -161,7 +165,7 @@ data T'
     | TCon Text [T'] 
     deriving (Show, Eq, Ord)
 
-{-# COMPLETE TInt, TBool, TString, TVar, TList, TTuple, TFunc, TCon #-}
+{-# COMPLETE TInt, TBool, TString, TFloat, TVar, TList, TTuple, TFunc, TCon #-}
 
 data StmtTy 
     = TyDef Text S'
@@ -219,6 +223,8 @@ data Counter = Counter
     , effRels :: [(Eff, Eff)]
     , effTypeSub :: TSub
     , effParamRows :: Set Int
+    -- ^ 数值字面量柔性变量：只允许与 Int/Float 统一，边界处未决则默认 Int。
+    , numFlex :: Set Int
     -- ^ 编辑器 hover 用：记录带 span 的表达式在推断时得到的类型（原始、未替换；
     --   由 programCheckerCore 用最终替换 + normalizeT 归一化后放进 CProgram.cSpanTypes）。
     , spanTypes :: [(Span, T')]
@@ -227,6 +233,7 @@ data Counter = Counter
 data TypeError
     = UnboundVar Text
     | TypeMismatch T' T'
+    | NumericLitMismatch T'
     | DuplicateDef Text
     | DuplicatePatVar Text
     | NonExhaustivePat T'
@@ -417,6 +424,7 @@ data ImportDecl = ImportDecl
 
 data ModuleRef = ModuleRef
     { mrAlias     :: Text
+    , mrName      :: Text
     , mrCanonical :: FilePath
     , mrPath      :: FilePath
     , mrExports   :: ModuleExports
@@ -438,11 +446,6 @@ data ModuleExports = ModuleExports
 
 opTable :: [(Text, Opr)]
 opTable = 
-    [ ("+", OArith OpAdd)
-    , ("-", OArith OpSub)
-    , ("*", OArith OpMul)
-    , ("/", OArith OpDiv)
-    , ("^", OArith OpPow)
-    , ("==", OCmp OpEq)
+    [ ("==", OCmp OpEq)
     , ("!=", OCmp OpNe)
     ]

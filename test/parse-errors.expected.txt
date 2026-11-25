@@ -4,5 +4,5 @@ test/parse-errors.txt:1:4:
 1 | 123abc
   |    ^
 unexpected 'a'
-expecting digit
+expecting digit or float literal
 

@@ -39,6 +39,7 @@ replaceSolvedHoles :: HoleSol -> E' -> E'
 replaceSolvedHoles solved e = let go = replaceSolvedHoles solved in case e of
     ImpHole h -> M.findWithDefault e h solved
     ILit _ -> e
+    FLit _ -> e
     BLit _ -> e
     SLit _ -> e
     Var _ -> e
@@ -62,6 +63,7 @@ fillHoles solved = go
         go = \case
             ImpHole h -> maybe (Left h) Right (M.lookup h solved)
             ILit n -> Right (ILit n)
+            FLit d -> Right (FLit d)
             BLit b -> Right (BLit b)
             SLit s -> Right (SLit s)
             Var n -> Right (Var n)

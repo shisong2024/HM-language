@@ -20,6 +20,7 @@ prettyBOpr opr = maybe "?" fst (find ((== opr) . snd) opTable)
 debugE' :: E' -> Text
 debugE' = \case
     ILit n -> pack (show n)
+    FLit d -> pack (show d)
     BLit b -> pack (show b)
     SLit s -> quoted s
     Var t -> t
@@ -43,6 +44,7 @@ debugE' = \case
 prettyV' :: V' -> Text
 prettyV' = \case
     VInt n -> pack $ show n
+    VFloat d -> pack $ show d
     VBool b -> if b then "true" else "false"
     VStr s -> quoted s
     VList vs -> "[" <> T.intercalate ", " (fmap prettyV' vs) <> "]"
@@ -64,6 +66,8 @@ prettyEvalError = \case
     OprArgIsNotNum op v -> T.unwords [prettyBOpr op, "expects a number but gets", prettyV' v] <> "."
     IsNotFunction v -> prettyV' v <> " is not a function."
     DividedByZero _ -> "Divided by zero."
+    DividedByZeroF _ -> "Divided by zero."
+    NotAFiniteFloat d -> "Float value is not finite: " <> pack (show d) <> "."
     NegativeExponent i -> "Negative exponent at " <> pack (show i) <> "."
     IfNeedsBool v -> "Expected Bool in if expression but get " <> prettyV' v <> "."
     RecursionLimited n -> "Recursion Limited " <> pack (show n) <> "."
@@ -87,6 +91,7 @@ printT' = go False
             TInt -> "Int"
             TBool -> "Bool"
             TString -> "String"
+            TFloat -> "Float"
             TList tp -> "[" <> go False tp <> "]"
             TTuple tps -> "(" <> T.intercalate ", " (fmap (go False) tps) <> ")"
             TVar i -> "a" <> pack (show i)
@@ -115,6 +120,7 @@ prettyTypeError = \case
     TypeMismatch t1 t2 -> case normalizeTs [t1, t2] of
         [a, b] -> T.unwords ["Type mismatch: expected", printT' b, "but got", printT' a] <> "."
         _ -> "Type mismatch."
+    NumericLitMismatch t -> "Type mismatch: a numeric literal cannot have type " <> printT' t <> "."
     DuplicateDef tx -> "Duplicated definition: " <> tx <> "."
     OccurCheck -> "Occurs check failed."
     DuplicatePatVar x -> "The variable " <> x <> " is bound more than once in the same pattern."
@@ -193,7 +199,12 @@ prettyS' sch@(Forall vars preds ty) =
         quantified = ["a" <> pack (show i) | i <- [0..length bOrd - 1]] 
             <> ["e" <> pack (show (M.findWithDefault i i ren)) | i <- boundEffs]
         varsText = if null quantified then "" else "Forall " <> T.unwords quantified <> ". "
-        predsText = case preds of
+        -- 自动命名的闭合字典（如 {num0 :: Num Int}）只是实现细节：调用点会自动补，
+        -- 显示层隐藏它们，避免每个用算术的 def 都泄漏参数。显式命名槽仍然显示。
+        predsShown = filter keepPred preds
+        keepPred (AutoImplicit _ t) = not (null (varOrder t))
+        keepPred _                  = True
+        predsText = case predsShown of
             [] -> ""
             _  -> "{" <> T.intercalate ", "
                     [
@@ -201,7 +212,7 @@ prettyS' sch@(Forall vars preds ty) =
                         Implicit t -> printT' (renumberT ren t)
                         NameImplicit n t -> predText n (renumberT ren t)
                         AutoImplicit n t -> predText n (renumberT ren t)
-                    | p <- preds
+                    | p <- predsShown
                     ]
                 <> "} => "
     in varsText <> predsText <> printT' (renumberT ren ty) <> constraintsText
@@ -326,6 +337,7 @@ renumberT m = go
         go = \case
             TInt -> TInt
             TBool -> TBool
+            TFloat -> TFloat
             TList t -> TList (go t)
             TTuple ts -> TTuple (fmap go ts)
             TFunc g e r -> TFunc (go g) (e {effVars = S.map (\i -> M.findWithDefault i i m) (effVars e)
@@ -341,6 +353,7 @@ varOrder = \case
     TInt -> []
     TBool -> [] 
     TString -> []
+    TFloat -> []
     TVar i -> [i]
     TList t -> varOrder t
     TTuple ts -> concatMap varOrder ts

@@ -359,3 +359,35 @@ V1 可见性建议：导出本文件顶层值、类型、构造器、能力、�
 验收：`test/csv-m1.txt`（16 个解析/序列化用例 + round-trip + Table 访问器）与 `test/pipeline.txt`（真实读写 `test/sales.csv`/`test/bad.csv` → `test/out/summary.csv` + `report.md` 并读回）都已入 `run-golden.sh`（marker 过滤，避免模块回显行号抖动）；`cabal test` 347/0。
 
 代价/边界：整文件读入内存；递归深度约几千行（解释器无尾调用优化）；无 Float（avg 为整数除）、无 schema 推断、无 join/pivot、无流式；报表按码点对齐，CJK 双宽会偏。性能优化（一次遍历的聚合、CSE/TCO）按基准数据再决定，见本轮性能讨论。
+
+## DN-016：Canonical 模块身份——别名只作用于源码层（2026-11-24）
+
+问题/初衷：用户在 REPL 里先 `import Data.Csv`，再 `import Data.Table`（默认别名 `Table`）、`import Effects`（默认别名 `Effects`），结果 `loadCsv` 的类型是 `T.Table`（Csv 源码内部 `import Data.Table as T` 的别名），与 `Table.Table` 不兼容；`runError` 也一样——Csv 的 effect 标签是 `E.Error`，用 `Effects.Error` 的 handler 接不住，成功路径的类型里错误类型退化成无约束变量，失败路径直接 `Unhandled effect operation: E.Error.E.raise`。根因是类型/构造子/effect 身份按**调用者/源码别名**字符串比较，模块内部依赖别名会随导出签名泄漏。既有金标没炸纯属巧合（parsejson 恰好也 `import Effects as E`）。
+
+方案（已实施，用户要求“一劳永逸”）：别名只保留为源码层访问前缀，**模块身份一律用规范名**——模块头声明的名字（`Data.Table`）；无模块头的路径导入回退到别名。具体：①`ModuleRef` 新增 `mrName`；`loadModule` 用规范名 `qualifyProgram`，并用模块自己的「导入别名 → 规范名」表先跑 `Qualify.resolveAliases`；导出集合、`restrictExportsByList`、`applyImportSel`、`addBareIfNeeded`、`checkSelNames`、`unloadModule` 全部改用规范名前缀。②顶层批次在 `execBatch`/`checkTypesFile`/`doTypeOf` 里用 `sessionAliasMap`（`sImports` 的别名 → 规范名）执行 `resolveAliases`，把 `T.foo`/`T.Table` 与 `E.Error` 解析成规范名，运行期构造子名也随之统一。③同一个规范名被两个不同文件声明时在导入期报错（模块体内与顶层 `applyView` 各查一次）。
+
+行为变化：`show`/`:t`/错误信息/模块回显显示规范名（`def Data.Table.headers`、`ModSelP.b`）；`test/modsel-hidden.expected.txt` 因此更新。新增回归 `test/alias-id.txt`：故意用默认别名（`Table`/`Effects`/`Csv`）消费内部用 `T`/`E` 的库，覆盖类型统一、错误捕获与写文件。`cabal test` 347/0，`run-golden.sh` 全绿。
+
+剩余边界：一个模块仍只允许一个用户别名（换名先 `:unimport`）；无头文件规范名回退别名，同一文件经不同别名仍是不同身份；编辑器 hover 的 symbols 现在输出规范名，按别名写的限定引用（`T.foo`）需要扩展侧再做一次别名映射（后续）；`resolveAliases` 不改写 `Handle` 的操作臂名（裸名）与算子名（全局）。
+
+## DN-017：Float 与数值字面量（flex vars + 边界默认化，2026-11-24）
+
+问题/初衷：数据管线只能算整数，`avg`/金额/比率需要小数；同时希望 `5 + 1.2` 能work，而不是强制 `5.0`。评估过 Haskell 式 `Num a => a`、`Int :<: Float` 子类型与完整 Num ability：子类型要重写统一/强制转换且与 ability 字典的 coherence 冲突，被否决；完整 Num ability 推迟（待第三种数值类型或用户自定义数值类型时再做）。
+
+方案（已实施）：①新增 `TFloat`/`VFloat Double`、浮点字面量 `1.5`、`Ord`/`Show` 实例与 `floatCompare/floatShow/stringToFloat/intToFloat/floatToInt` 原语，prelude 提供 `toFloat/fromFloat/readFloat`；②整数字面量推断成**数值柔性变量**（`Counter.numFlex`），只允许落成 Int/Float：算术 `BOpr` 先统一操作数，再由 `numericType` 接受 Int/Float/柔性变量（普通类型变量仍按旧行为钉成 Int）；`^` 保持 Int-only；③默认化：`closeBinding`（def/顶层表达式边界）、`typeChecker`、`settle` 每轮与批次边界把未决柔性变量默认 `Int`，纯 do/let 内部不默认（共享变量可见后文约束：`do { a = 5 + 2; b = a + 1.2; b }` → Float）；泛化排除柔性变量的根（`flexRootsOf`），因此绑定共享、按 MR 风格单态；④字面量定稿：类型检查后用 span 类型表把 Float 位置的 `ILit` 改写为 `FLit`（`Qualify.floatifyLiterals`），保证运行期值与类型一致；⑤误用检查：柔性变量落到非数值具体类型时报 `NumericLitMismatch`（如 `if 1 ...`、`[1,true]`），错误带表达式 span；隐式约束求解前先默认化，避免 `show 5` 的伪歧义。
+
+语义与限制：整数字面量与 Float 的混合由字面量承担；**非字面量 Int 与 Float 仍是类型错**（无子类型）；模式字面量 Int-only；`^` 不支持 Float 底数；`Float` 是 IEEE 双精度（NaN 的 `==` 为 false）；默认化是 MR 风格的（`def x = 5` → Int，`def f x = x + 1` → Int→Int，`def h x = x + 1.2` → Float→Float）。
+
+验证：`cabal test` 357/0；`run-golden.sh` 全绿（新增 `test/float.txt`）；基线中既有的类型错误文案按新规则更新（如 `1 2` 报 “numeric literal cannot have type function”，`if 1 ...` 报 Bool）。编辑器扩展补 Float 高亮/补全。
+
+## DN-018：数值塔落地——算术移入 prelude 的 ability（2026-11-25）
+
+背景：Float 之后 `<`/`Ord` 已是 prelude 泛型，但 `+ - * / ^` 仍是内置 `BOpr`，导致 Int/Float 各写一套。用户选择「一个 Num 承载公共操作 + 独立 Fractional」的平铺方案（方案 A/2）：`Num` 含 `fromInt'/plus'/minus'/times'/negate'/abs'/signum'/pow'`（`^` 的指数固定为 Int），`Fractional` 只有 `divide'`；不引入 superclass（原型证明现有解析器不会自动把父字典当给定），泛型签名需要哪几个能力就写哪几个约束。
+
+语言侧：`opTable` 只留 `== !=`（删除 `OArith/LitOpr/OpLt…`）；一元负号 `-e` 抽象为 `0 - e`（字面量仍直接折叠，并穿透 `At`，避免在 Num 实例里自引用）；新增原语 `intAdd/intMinus/intTimes/intNeg/intDiv/intMod/intPow`、`floatAdd/floatMinus/floatTimes/floatNeg/floatDiv/floatPow/floatSqrt/floatExp/floatLog/floatPowF`（`intDiv/intMod` 向下取整；除零/负指数沿用原错误；Float 走 IEEE）；`BOpr` 推断/求值只剩相等。
+
+prelude：`Num`/`Fractional` ability、`+ - * / ^ fromInt abs negate signum` 前缀函数与 fixity、`numInt/numFloat/numComplex/fractionalFloat/fractionalComplex` 实例；`div/mod/even/odd/gcd` 改为 Int 普通函数；`sum` 用 `fromInt 0` 保持多态；`_showInt` 改用整数原语；Complex 的 `pow'` 从恒等改为真正的整数幂，乘除复用 `_complexMul/_complexDiv`，`negate'/fromInt'/show` 修正。`**`/`sqrt` 仍是 Float 专用（Floating 接口待做）。
+
+实现细节：算术 helper 的隐式参数是命名的，因此具体类型的约束会以 auto 命名隐藏参数进入 def scheme，调用点自动补；为减少噪音，`Pretty` 在显示层隐藏「auto 命名的**闭合**字典」（`{num0 :: Num Int}`），显式命名槽与开放约束仍显示。曾尝试在 def 边界直接解闭合 named 约束，但会与会话/递归 SCC 的预置 scheme 产生洞不一致（递归调用把字典当首参），已回退；相关测试迁移见 Spec。
+
+验证：`cabal test` 357/0；`run-golden.sh` 全绿（`test/expected.txt`、`test/float.txt`、`test/check-types.expected.json` 按新语义重生成；`test.txt` 的 `1/0` 改为 `div 1 0`）。测试基建：`runSrc`/`progSteps`/`okProg` 改为 prelude 起点（运算符不再是内置）；`test/check-types` 新增 `(+)` 的 span 类型。

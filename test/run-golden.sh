@@ -121,7 +121,8 @@ if [ "${1:-}" = "--regen" ]; then
                 "test/modsel.txt:test/modsel.expected.txt" \
                 "test/modsel-clash.txt:test/modsel-clash.expected.txt" \
                 "test/modsel-hidden.txt:test/modsel-hidden.expected.txt" \
-                "test/modsel-hide.txt:test/modsel-hide.expected.txt"; do
+                "test/modsel-hide.txt:test/modsel-hide.expected.txt" \
+                "test/float.txt:test/float.expected.txt"; do
         corpus=${pair%%:*}; golden=${pair##*:}
         actual "$corpus" > "$golden"
         echo "已重写 $golden（$(wc -l < "$golden") 行，来自 $corpus）"
@@ -132,6 +133,10 @@ if [ "${1:-}" = "--regen" ]; then
     # pipeline 同样只固化标记区间
     actual test/pipeline.txt | sed -n '/===PIPE-BEGIN===/,/===PIPE-END===/p' > test/pipeline.expected.txt
     echo "已重写 test/pipeline.expected.txt（$(wc -l < test/pipeline.expected.txt) 行，来自 test/pipeline.txt）"
+    # 别名身份回归
+    actual test/alias-id.txt | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' > test/alias-id.expected.txt
+    echo "已重写 test/alias-id.expected.txt（$(wc -l < test/alias-id.expected.txt) 行，来自 test/alias-id.txt）"
+
     if command -v node >/dev/null 2>&1 && [ -f test/check-types.itr ]; then
         check_types_json test/check-types.itr > test/check-types.expected.json
         echo "已重写 test/check-types.expected.json（来自 test/check-types.itr）"
@@ -233,6 +238,24 @@ if [ -f test/pipeline.txt ] && [ -f test/pipeline.expected.txt ]; then
         diff -u test/pipeline.expected.txt \
             <( { timeout 30 "$EXE" test/pipeline.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
                | sed -n '/===PIPE-BEGIN===/,/===PIPE-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
+# Float 与数值字面量（标量类型、默认化、do 共享、显示/解析/限制）。
+check test/float.txt test/float.expected.txt "Float 与数值字面量（test/float.txt）"
+
+# 别名身份回归：Csv 内部用 T/E，调用者用默认别名（Table/Effects）也必须一致。
+if [ -f test/alias-id.txt ] && [ -f test/alias-id.expected.txt ]; then
+    if diff -u test/alias-id.expected.txt \
+        <( { timeout 30 "$EXE" test/alias-id.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' ) >/dev/null; then
+        echo "✓ 别名身份回归（test/alias-id.txt）"
+    else
+        echo "✗ 别名身份回归 —— 与 test/alias-id.expected.txt 不一致："
+        diff -u test/alias-id.expected.txt \
+            <( { timeout 30 "$EXE" test/alias-id.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' ) | sed 's/^/    /'
         fail=1
     fi
 fi

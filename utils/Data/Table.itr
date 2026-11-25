@@ -52,7 +52,7 @@ def dropRows n (t :: Table) = t { rows = drop n t.rows };
 
 def _sort ord l = if length l <= 1 then l
     else do {
-        mid = length l / 2;
+        mid = div (length l) 2;
         prs = splitAt mid l;
         lls = _sort ord (fst prs);
         rls = _sort ord (snd prs);

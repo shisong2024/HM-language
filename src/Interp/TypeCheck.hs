@@ -17,7 +17,7 @@ import Interp.Parser (dataDeclsOf)
 import qualified Data.Map as M
 import qualified Data.Set as S
 
-import Control.Monad (foldM, forM, forM_, when)
+import Control.Monad (foldM, forM, forM_, unless, when)
 import Control.Monad.Error.Class (MonadError (throwError))
 import Control.Monad.State (get, modify)
 import Control.Monad.Reader (MonadReader (ask), local)
@@ -34,6 +34,7 @@ import Interp.TypeCheck.Declarations
 import Interp.TypeCheck.Elaboration
 import Interp.TypeCheck.Implicit
 import Interp.TypeCheck.Infer
+import Interp.Qualify (floatifyLiterals)
 import Interp.Pretty (tick, normalizeT, spanStart, spanEnd)
 import Data.Maybe (isJust)
 
@@ -91,6 +92,7 @@ programChecker outT outI p = withInferRollback $ do
 programCheckerCore :: Checker m => TEnv -> IFrame -> Program -> m CProgram
 programCheckerCore outerT outerI program = do
     -- 每批清空 hover 记录，避免跨批/跨会话残留。
+    flexBefore <- numFlex <$> get
     modify (\s -> s { spanTypes = [] })
     let datas = dataDeclsOf program
         ctorEnv = M.unions (map ctorSchemes datas)
@@ -134,18 +136,24 @@ programCheckerCore outerT outerI program = do
         case blocked of
             n: _ -> return (i, Left $ Located Nothing $ CalleeNotChecked n)
             [] -> do
+                flexBeforeE <- numFlex <$> get
                 r <- tryInfer $ do
                     rr <- inferExpr env scope e
                     -- 顶层表达式的替换不属于 def 那趟的 ordSub；就地应用到已记录的
                     -- span 类型（对无关变量是 no-op，因为类型变量 id 全局唯一）。
                     -- 否则 hover 会留下未解析的类型变量（如 f 1 里 f 的实例化类型）。
                     modify (\st -> st { spanTypes = [(sp, apply (irSub rr) ty) | (sp, ty) <- spanTypes st] })
-                    let ws = map (applyWanted (irSub rr)) (irWanted rr)
+                    let ws0 = map (applyWanted (irSub rr)) (irWanted rr)
+                    defaultFlexInWanted ws0
+                    stW <- get
+                    let ws = map (applyWanted (effTypeSub stW)) ws0
                     solved <- forM ws $ \w -> resolveWanted env w <&> (wtdHole w,)
                     e' <- case fillHoles (M.fromList solved) (irExpr rr) of
                         Left h -> throwError $ Located Nothing $ EscapedImpHole h
                         Right x -> return x
                     validateEffects
+                    stE <- get
+                    flexCheckAt (outerSpan e) (numFlex stE `S.difference` flexBeforeE)
                     _ <- closeBinding env (apply (irSub rr) (irType rr)) [] e' (applyEff (irSub rr) (irNow rr))
 
                     get >>= \st -> return
@@ -153,12 +161,29 @@ programCheckerCore outerT outerI program = do
                         , resolveEff st (applyEff (irSub rr) (irNow rr)))
                 return (i, r)
 
-    -- 取本批收集的 span 类型（定义体 + 顶层表达式），用普通定义那趟的最终替换归一化。
+    -- 数值字面量的批次边界：本批新增的柔性变量里，未决的默认 Int，
+    -- 已经落到非数值类型的直接报错（例如 5 == "x"）。
+    stFlex <- get
+    let localFlex = numFlex stFlex `S.difference` flexBefore
+        flexRes i = apply (effTypeSub stFlex) (TVar i)
+        pendingNum = S.fromList
+            [ j | i <- S.toList localFlex
+                , TVar j <- [flexRes i]
+                , S.member j localFlex
+            ]
+    unless (S.null pendingNum) $
+        modify (\c -> c { effTypeSub = M.union
+            (M.fromList [(j, TInt) | j <- S.toList pendingNum]) (effTypeSub c) })
+
+    -- 取本批收集的 span 类型（定义体 + 顶层表达式），用最终替换归一化
+    -- （含数值字面量的边界默认化：ordSub 之外还有全局 effTypeSub）。
+    stFinal <- get
+    let finalSub = effTypeSub stFinal
     rawSpans <- spanTypes <$> get
     -- 同一 span 可能因重推断被记多次；按 span 去重，保留最新（rawSpans 前插、最前最新，
     -- 故 reverse 后用 fromListWith const 让最后插入者胜出）。
     let spanTypesN = M.elems $ M.fromListWith const
-            [ ((sl, sc, el, ec), (sp, normalizeT (apply ordSub ty)))
+            [ ((sl, sc, el, ec), (sp, normalizeT (apply finalSub (apply ordSub ty))))
             | (sp, ty) <- reverse rawSpans
             , let (sl, sc) = spanStart sp
                   (el, ec) = spanEnd sp
@@ -174,12 +199,19 @@ programCheckerCore outerT outerI program = do
             StmtImp d@(Def n _ _) -> StmtDef (rebuild n d)
             other -> other
         exprByIndex = M.fromList [(i, e) | (i, Right (_, e, _)) <- exprRes]
-        elaborated =
+        elaborated0 =
             [ case stmt of
                 StmtExpr e -> StmtExpr (M.findWithDefault e i exprByIndex)
                 _          -> elaborateStmt stmt
             | (i, stmt) <- zip [0..] program
             ]
+        floatTab = M.fromList
+            [ ((sl, sc, el, ec), ty)
+            | (sp, ty) <- spanTypesN
+            , let (sl, sc) = spanStart sp
+                  (el, ec) = spanEnd sp
+            ]
+        elaborated = floatifyLiterals floatTab elaborated0
         typeMap = M.fromList
             [ (i, M.findWithDefault (TyDefSkipped []) n defRes)
             | (i, stmt) <- zip [0..] program

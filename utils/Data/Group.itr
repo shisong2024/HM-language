@@ -59,7 +59,7 @@ def countIntCol i grp = length (filter isJust (_readIntCol i grp));
 
 def avgIntCol i (grp :: Group) =
     let vals = map (fromMaybe 0) (filter isJust (_readIntCol i grp))
-    in if null vals then None else Just (sum vals / length vals);
+    in if null vals then None else Just (div (sum vals) (length vals));
 
 def minIntCol i (grp :: Group) =
     minimum (map (fromMaybe 0) (filter isJust (_readIntCol i grp)));

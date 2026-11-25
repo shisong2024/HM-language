@@ -17,7 +17,7 @@ const DECL = ['def', 'data', 'type', 'ability', 'effect',
   'implicit', 'infix', 'infixl', 'infixr', 'import', 'as',
   'module', 'hiding', 'unqualified'];
 const CONSTS = ['true', 'false'];
-const BUILTIN_TYPES = ['Int', 'Bool', 'String'];
+const BUILTIN_TYPES = ['Int', 'Bool', 'String', 'Float'];
 
 function completionItem(label, kind, detail) {
   const ci = new vscode.CompletionItem(label, kind);

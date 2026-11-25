@@ -2,7 +2,7 @@
   "name": "interp-lang",
   "displayName": "Interp Language",
   "description": "Syntax highlighting, snippets and keyword completion for the interp HM language.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "local",
   "license": "MIT",
   "engines": {

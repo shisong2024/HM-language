@@ -1,8 +1,8 @@
 # Language Reference：当前语言参考
 
-更新：2026-11-14。主版本基线为 HEAD `9e56a12`；具体边界见[文档入口](README.md)。未来方案与决策见 [Design Notes](DesignNotes.md)。
+更新：2026-11-24。主版本基线为 HEAD `9e56a12`；具体边界见[文档入口](README.md)。未来方案与决策见 [Design Notes](DesignNotes.md)。
 
-主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）与模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）。当前源码：`cabal build`、`cabal test`（341 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
+主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float/数值字面量默认化与 Num/Fractional/Integral 数值塔（prelude）。当前源码：`cabal build`、`cabal test`（357 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
 
 第 6、7 节描述 ability/固定 effect 基础版。第 10 节的参数化 effect/handler/do 也已进入主源码，`cabal run interp` 直接支持；[36](../TODO/36-参数化Effect与深层Handler完整代码.md) 保留其完整代码、原理与验证记录。
 
@@ -40,7 +40,16 @@ cabal run interp -- example.txt
 
 ## 2. 值、函数与表达式
 
-基础类型包括任意精度整数 `Int`、`Bool`、`String`、同质列表 `[a]` 和异构元组 `(a, b, ...)`。`Unit` 当前通过 Prelude 的 `data Unit = Unit;` 提供，使用 `Unit` 值。
+基础类型包括任意精度整数 `Int`、双精度浮点 `Float`（2026-11-24 起）、`Bool`、`String`、同质列表 `[a]` 和异构元组 `(a, b, ...)`。`Unit` 当前通过 Prelude 的 `data Unit = Unit;` 提供，使用 `Unit` 值。
+
+数值字面量（`2026-11-24` 起）：整数字面量在**同一个批次/表达式**内是「数值柔性」的——可以与 `Int` 或 `Float` 统一，未受约束时在定义/批次边界默认 `Int`。因此 `5 + 1.2` 是 `Float`，`5 + 2` 是 `Int`，`do { a = 5 + 2; b = a + 1.2; b }` 里的 `a` 会跟着变成 `Float`；标注 `(x :: Float)` 的参数可以接受整数字面量（`f 5`）。没有子类型：**已经是 `Int` 的表达式不能与 `Float` 混用**；模式字面量仍只匹配 `Int`。
+
+算术（2026-11-25 起）由 prelude 的 ability 承担，不再内建：
+- `Num a`：`+ - * negate abs signum fromInt (^)`；`^` 的指数是 `Int`（重复乘法的代价是任意 Num 类型都可实现）。
+- `Fractional a`：`(/)`（Float、Complex；Int 没有）。
+- Int 的除法/取模是普通函数 `div`/`mod`（向下取整，底层原语）。
+- `**`（真指数幂）与 `sqrt` 目前是 Float 专用函数；`Complex` 有 `Num`/`Fractional`/`Show` 实例与 `norm`，但还没有 `sqrt`/`**` 的通用 Floating 接口。
+`Ord Float`/`Show Float` 已提供；转换与解析用 `toFloat`、`fromFloat`、`readFloat`。隐式字典由调用点自动补齐；实现层 auto 命名的**闭合**字典（如 `{num0 :: Num Int}`）在类型显示中被隐藏，泛型定义仍显示 `{num::Num a}`。
 
 ```text
 def square x = x * x;
@@ -183,7 +192,7 @@ infixl 1 |>;
 
 支持自定义运算符、引用以及左右段。`infixl`、`infixr`、`infix` 指定结合性，优先级为 0–9 的单个数字。语法保留的 `=`、`->` 等不作为普通可定义运算符；内建运算符 fixity 不可随意重定义。
 
-算术主要作用于整数。`==`、`!=` 是内建比较机制，不通过用户定义的 `Eq` 字典。当前 `<`、`>`、`<=`、`>=` 的通用排序行为由 Prelude 的 `Ord` 字典定义。
+`==`、`!=` 仍是内建结构比较，不通过用户定义的 `Eq` 字典。`<`、`>`、`<=`、`>=` 的通用排序行为由 Prelude 的 `Ord` 字典定义。算术/除法/取模由 `Num`/`Fractional` 与 `div`/`mod` 承担（见上文数值段落）。
 
 ## 6. Ability、隐式参数与字典
 
@@ -273,7 +282,7 @@ def greet s = putStrLn s;
 
 基础版通过 `effect Name;` 声明固定静态效果标签。`Console` 内建可用，显式写 `effect Console;` 也允许。同批重复声明会报错，跨批再次声明同一标签允许。类型与效果使用不同命名空间，效果声明不生成值、构造器、操作或字典。上面的纯函数可满足 `{Audit}` 上界，但声明 Audit 本身不产生任何实际操作。
 
-注解中的效果名必须已声明；函数箭头、Record/能力字段及未使用的类型别名中的效果名都会检查。导入模块的标签使用 `{M.Audit}`，不同模块别名下的标签不同；`Console` 保持全局内建身份。当前沿用既有模块别名与重载规则，没有另行引入基于规范文件路径的标签身份。
+注解中的效果名必须已声明；函数箭头、Record/能力字段及未使用的类型别名中的效果名都会检查。导入模块的标签使用**规范模块名**（如 `{Data.X.Audit}`），与调用者的别名无关；`Console` 保持全局内建身份。
 
 箭头上的集合描述调用可能产生的潜在效果；表达式另有立即效果。取出函数或构造闭包不自动执行其 body；调用会将函数潜在效果和求值实参的立即效果传播出去。分支/模式分支采用保守合并，即使运行时某个分支未执行，其效果仍可能出现在静态集合中。
 
@@ -330,7 +339,7 @@ import Data.Map (Map, empty) unqualified; -- 选择性导入 + 裸名
 import Data.Map hiding (empty);           -- 隐藏若干导出
 ```
 
-分号可省略。路径可以加引号，也可以不加（不加时不能含空白和 `;`）。别名必须大写起始且只含字母数字/`_`/`'`；`Prelude` 与内建类型名（`Int`、`Bool`、`String` 等）不能作别名。`unqualified` 只能与正选择列表同用（`hiding … unqualified` 与无列表的 `unqualified` 都是解析错误）。
+分号可省略。路径可以加引号，也可以不加（不加时不能含空白和 `;`）。别名必须大写起始且只含字母数字/`_`/`'`；`Prelude` 与内建类型名（`Int`、`Bool`、`String`、`Float` 等）不能作别名。`unqualified` 只能与正选择列表同用（`hiding … unqualified` 与无列表的 `unqualified` 都是解析错误）。
 
 相对**路径导入**按当前文件所在目录解析，支持 `/`、`\`、`..` 和绝对路径；反斜杠统一按 `/` 处理。**名字导入**在搜索路径 `[".", "utils"]`（相对进程工作目录）里找 `<段/路径>.itr`，并校验文件头声明的模块名与请求一致；找不到、无模块头或名字不符都报错。模块身份是**规范化绝对路径**：`x`、`./x`、`a/../x` 指向同一模块；Windows 下比较时忽略大小写。相同路径不能再用另一个别名导入（先 `:unimport`）。
 
@@ -352,11 +361,11 @@ import Data.Map hiding (empty);           -- 隐藏若干导出
 
 **选择性与 hiding** 在导入侧再收窄一次：`import M (a, b)` 只让 `M.a`、`M.b` 进入会话；`import M hiding (a)` 排除 `M.a`，其余照常。隐式候选默认随模块自动导入，可用 `hiding (名字)` 排除。选择/hiding 里写了模块没导出的名字会报 `module \`M\` does not export \`x\``。
 
-**裸名（unqualified）** 让正选择列表里的名字额外以不带前缀的形式可用：值、构造子、类型与类型别名都支持（`import Data.Map (Map, empty) unqualified` 之后可以直接写 `empty`、`x :: Map k v`、模式 `Node l r`）。实现上类型/构造子引用会在类型检查前改写回限定名，所以类型身份仍是 `Map.Map`，不会因裸名分裂。裸名与**本文件自己的同名定义**或**另一个导入的裸名**冲突时都报 `duplicate definition`。effect 与算子暂不支持裸名（操作名在模块内已被限定，裸名无解析路径）。
+**裸名（unqualified）** 让正选择列表里的名字额外以不带前缀的形式可用：值、构造子、类型与类型别名都支持（`import Data.Map (Map, empty) unqualified` 之后可以直接写 `empty`、`x :: Map k v`、模式 `Node l r`）。实现上类型/构造子引用会在类型检查前改写回规范名，所以类型身份仍是 `Data.Map.Map`，不会因裸名分裂。裸名与**本文件自己的同名定义**或**另一个导入的裸名**冲突时都报 `duplicate definition`。effect 与算子暂不支持裸名（操作名在模块内已被限定，裸名无解析路径）。
 
-算子仍是全局名字，不随模块限定：两个模块定义同名算子会报冲突。字段名不再全局唯一：跨模块的同名字段允许共存，字段访问/更新按 scrutinee 的具体（带别名限定的）data 类型解析，故无歧义（2026-10-31 起）。
+算子仍是全局名字，不随模块限定：两个模块定义同名算子会报冲突。字段名不再全局唯一：跨模块的同名字段允许共存，字段访问/更新按 scrutinee 的具体（带规范模块名的）data 类型解析，故无歧义（2026-10-31 起）。
 
-别名规则：一个模块只有一个用户别名；一个别名只指向一个模块。重复导入同一别名+同一文件会先卸载再加载（等同对单个模块做 `:reload`）。`:unimport M` 会连同该导入带进来的裸名一起撤回。
+别名规则：别名只是**源码层**的访问前缀；模块自己的值/类型/构造子/effect 在会话里一律以**规范名**（模块头声明的名字，如 `Data.Table`）存储。批处理前 `T.foo` 会被解析成 `Data.Table.foo`，因此模块内部的依赖别名（库源码里的 `import Data.Table as T`）不会泄漏给调用者，调用者用什么别名导入都得到同一类型身份。一个模块仍只允许一个用户别名；一个别名只指向一个模块。重复导入同一别名+同一文件会先卸载再加载（等同对单个模块做 `:reload`）。`:unimport M` 会连同该导入带进来的裸名一起撤回。`show`/错误信息/`:t` 里显示的是规范名。
 
 ### 9.4 失败与诊断
 
@@ -368,7 +377,7 @@ import Data.Map hiding (empty);           -- 隐藏若干导出
 
 ### 9.6 当前缺口
 
-没有 re-export 与抽象类型（导出类型必然连带构造子）；算子不能限定（`M.***` 未支持）；effect/算子不能裸名导入；类型身份仍由别名字符串表示（同一文件经不同别名不会出现，因为一个模块只允许一个别名）；选择性与 hiding 目前只裁剪值（含构造子值）和隐式候选，类型/构造子/效果/别名仍按模块导出集合可见（都带别名前缀，不会撞名）；`:load` 不具备事务性清理。
+没有 re-export 与抽象类型（导出类型必然连带构造子）；算子不能限定（`M.***` 未支持）；effect/算子不能裸名导入；一个模块仍只允许一个用户别名（换名要先 `:unimport`）；无模块头的文件（只能路径导入）规范名回退为别名，因此同一文件在不同别名下仍是不同身份；选择性与 hiding 目前只裁剪值（含构造子值）和隐式候选，类型/构造子/效果/别名仍按模块导出集合可见（都带规范名前缀，不会撞名）；`:load` 不具备事务性清理。
 
 已有源码位置、定义/调用说明、隐式缺候选/歧义、效果不匹配与求值错误。类型检查器有局部恢复机制，但当前 Main 遇到一个坏定义时可能拒绝整批提交；“能够继续检查”不等于“其余定义一定成功提交”。
 

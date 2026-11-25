@@ -25,18 +25,27 @@ import Interp.TypeCheck.Elaboration
 import Interp.TypeCheck.Pattern (patType, checkDupPatVar, exhaustive)
 import Interp.TypeCheck.Solver
 import Interp.TypeCheck.Common
-import Interp.TypeCheck.Implicit (groupWanted, nameGroups, deferWanted, resolveWanted)
+import Interp.TypeCheck.Implicit (groupWanted, nameGroups, deferWanted, resolveWanted, isClosedType)
 import Interp.Pretty (tick)
 import Data.Maybe (fromMaybe)
 import Data.Set (Set)
 
+outerSpan :: E' -> Maybe Span
+outerSpan = \case
+    At sp _ -> Just sp
+    _       -> Nothing
+
 typeChecker :: Checker m => TEnv -> E' -> m (TSub, T')
 typeChecker env e = do
     r <- inferExpr env [] e
-    case irWanted r of
-        [] -> get >>= \st -> return (irSub r, freezeType st $ irType r)
-        w: _ -> throwError $ Located (wtdSpan w)
-            (AmbiguousImpType (apply (irSub r) (wtdType w)))
+    defaultAllFlexIn (irType r) (irWanted r)
+    st0 <- get
+    flexCheckAt (outerSpan e) (numFlex st0)
+    st <- get
+    let ws = map (applyWanted (effTypeSub st)) (irWanted r)
+    case ws of
+        [] -> return (irSub r, freezeType st $ irType r)
+        w: _ -> throwError $ Located (wtdSpan w) (AmbiguousImpType (wtdType w))
 
 typeOfExprWE :: Checker m => TEnv -> IEnv -> E' -> m (S', Eff)
 typeOfExprWE outT outI e = withInferRollback $ typeOfExprWECore outT outI e
@@ -69,7 +78,12 @@ inferExpr env ienv e = do
 
 inferExprCore :: Checker m => TEnv -> IEnv -> E' -> m InferRes
 inferExprCore env ienv e = case e of
-    ILit _ -> return $ pureInfer e TInt
+    ILit _ -> do
+        tv <- freshHole
+        modify (\st -> st { numFlex = S.insert tv (numFlex st) })
+        return $ pureInfer e (TVar tv)
+
+    FLit _ -> return $ pureInfer e TFloat
 
     BLit _ -> return $ pureInfer e TBool
 
@@ -134,31 +148,23 @@ inferExprCore env ienv e = case e of
         rb <- inferExpr env ienv b
         let su0 = compose (irSub rb) (irSub ra)
         case op of
-            OCmp cmp | cmp == OpEq || cmp == OpNe -> do
+            OCmp _ -> do
                 u <- unify (apply su0 (irType ra), apply su0 (irType rb))
                 let su = compose u su0
                 return $ InferRes su (map (applyWanted su) (irWanted ra <> irWanted rb))
                     TBool (BOpr op (irExpr ra) (irExpr rb))
-                    (applyEff su (unionEff (irNow ra) (irNow rb)))
-            _ -> do
-                u1 <- unify (apply su0 (irType ra), TInt)
-                u2 <- unify (apply u1 (apply su0 (irType rb)), TInt)
-                let su = compose u2 (compose u1 su0)
-                    out = case op of
-                        OArith _ -> TInt
-                        OCmp _   -> TBool
-                return $ InferRes su (map (applyWanted su) (irWanted ra <> irWanted rb))
-                    out (BOpr op (irExpr ra) (irExpr rb))
                     (applyEff su (unionEff (irNow ra) (irNow rb)))
 
     Let n rhs body -> inferLet env ienv n rhs body
 
     StrictLet n rhs body -> do
         rr <- inferExpr env ienv rhs
+        stFlex <- get
         let env1 = applyTEnv (irSub rr) env
             wantedVs = S.unions (map (ftv . wtdType) (irWanted rr))
             ordinarySch = if irNow rr == emptyEff then
-                Forall (ftv (irType rr) `S.difference` (ftvTEnv env1 `S.union` wantedVs)) [] (irType rr)
+                Forall (ftv (irType rr) `S.difference`
+                        (ftvTEnv env1 `S.union` wantedVs `S.union` numFlex stFlex `S.union` flexRootsOf stFlex)) [] (irType rr)
                 else Forall S.empty [] (irType rr)
         (sch, rhsIR, rhsWanted) <- case stripAt rhs of
             Lambda {} -> do
@@ -536,8 +542,11 @@ inferDictCall env ienv head0 ordinary dicts = do
             let su0 = compose (irSub rd) su
                 actual = apply su0 (irType rd)
                 expected = apply su0 (dsType slot)
-            u <- unify (actual, expected) `catchError` \(Located _ reason) ->
-                throwError $ Located (Just (daSpan d)) (DictArgMismatch (daName d) actual expected reason)
+            defaultAllFlexIn expected []
+            stD <- get
+            let expected' = apply (effTypeSub stD) expected
+            u <- unify (actual, expected') `catchError` \(Located _ reason) ->
+                throwError $ Located (Just (daSpan d)) (DictArgMismatch (daName d) actual expected' reason)
             tmp <- freshInternal "dict"
             return (compose u su0, ws <> irWanted rd,
                 M.insert (dsHole slot) (Var tmp) solved, bs <> [(tmp, irExpr rd)], unionEff  now (irNow rd))
@@ -636,15 +645,21 @@ inferBindingGroupWithNotes annoate outer ienv ds = do
                 let renv = M.unions [applyTEnv sub schs, applyTEnv sub outer, applyTEnv sub hs]
                 (su, rev) <- foldM (inferOne renv) (sub, []) (zip ppd types)
                 let inferred = reverse rev
-                    next = M.fromList [(n, Forall S.empty
+                mapM_ (\(_, r) -> defaultAllFlexIn (irType r) (irWanted r)) inferred
+                stD <- get
+                let nextRaw = M.fromList [(n, Forall S.empty
                         (map fst (nameGroups (groupWanted (filter deferWanted (irWanted (applyInfer su r))))))
                         (apply su ty)) | ((n, r), ty) <- zip inferred types]
+                    next = applyTEnv (effTypeSub stD) nextRaw
                 if next /= applyTEnv su schs then settle (fuel - 1) su next ppd types hs
                 else do
                     let strictEnv = M.union (applyTEnv su next) (applyTEnv su outer)
                     (finalSu, finalRev) <- foldM (inferOne strictEnv) (su, []) (zip ppd types)
                     checked <- forM (reverse finalRev) $ \(n, r0) -> do
                         let r = applyInfer finalSu r0
+                        defaultAllFlexIn (irType r) (irWanted r)
+                        stN <- get
+                        flexCheck (numFlex stN)
                         (sch, body) <- note n $ closeBinding (applyTEnv finalSu outer) (irType r) (irWanted r) (irExpr r) (irNow r)
                         return (n, sch, body)
                     return (finalSu, checked)
@@ -661,11 +676,70 @@ widenAnswer = \case
     TFunc a e b -> freshEff >>= \ex -> TFunc a (unionEff e ex) <$> widenAnswer b
     t -> return t
 
+-- closeBinding 解隐式约束前：把约束里仍未定的数值字面量变量默认成 Int，
+-- 否则 `show 5` 会在 α 未定时被当成歧义。
+defaultFlexInWanted :: Checker m => [Wanted] -> m ()
+defaultFlexInWanted ws = do
+    st <- get
+    let flex = flexRootsOf st
+        roots = [i | w <- ws, i <- S.toList (ftv (wtdType w))]
+        resolve i = case apply (effTypeSub st) (TVar i) of
+            TVar j -> Just j
+            _      -> Nothing
+        pending = S.fromList [j | i <- roots, Just j <- [resolve i], S.member j flex]
+    unless (S.null pending) $
+        modify (\c -> c { effTypeSub = M.union
+            (M.fromList [(j, TInt) | j <- S.toList pending]) (effTypeSub c) })
+
 closeBinding :: Checker m => TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
-closeBinding = closeBindingWithOpen S.empty
+closeBinding outer ty wanted body now = do
+    -- def / 顶层表达式的边界：仍未定的数值字面量变量默认成 Int（do/let 内部不走这里）。
+    defaultAllFlexIn ty wanted
+    closeBindingWithOpen S.empty outer ty wanted body now
+
+-- 柔性字的「根」：字面量变量经过统一可能指向另一个变量；
+-- 根集合用于默认化与泛化排除（避免把字面量共享到的参数变量泛化掉）。
+flexRootsOf :: Counter -> S.Set Int
+flexRootsOf st = S.fromList
+    [ j | i <- S.toList (numFlex st)
+        , TVar j <- [apply (effTypeSub st) (TVar i)]
+    ]
+
+-- 数值字面量检查：给定的柔性变量里，未决的默认 Int，
+-- 已经落到非数值具体类型的直接报错（例如 5 出现在需要 Bool 的位置）。
+flexCheck :: Checker m => S.Set Int -> m ()
+flexCheck = flexCheckAt Nothing
+
+flexCheckAt :: Checker m => Maybe Span -> S.Set Int -> m ()
+flexCheckAt msp ids = do
+    st <- get
+    let res i = apply (effTypeSub st) (TVar i)
+        bad = [(i, t) | i <- S.toList ids, let t = res i, isBad t]
+        isBad t = case t of
+            TInt -> False; TFloat -> False; TVar _ -> False; _ -> True
+        pending = S.fromList [j | i <- S.toList ids, TVar j <- [res i], S.member j ids]
+    case bad of
+        (_ : _) -> throwError (Located msp (NumericLitMismatch (snd (head bad))) :: Located TypeError)
+        [] -> unless (S.null pending) $
+            modify (\c -> c { effTypeSub = M.union
+                (M.fromList [(j, TInt) | j <- S.toList pending]) (effTypeSub c) })
+
+-- 边界默认化：出现在类型或被求值约束里的柔性数值变量，未决 → Int。
+defaultAllFlexIn :: Checker m => T' -> [Wanted] -> m ()
+defaultAllFlexIn ty ws = do
+    st <- get
+    let flex = flexRootsOf st
+        vars = S.unions (ftv ty : map (ftv . wtdType) ws)
+        resolve i = case apply (effTypeSub st) (TVar i) of
+            TVar j -> Just j
+            _      -> Nothing
+        pending = S.fromList [j | i <- S.toList vars, Just j <- [resolve i], S.member j flex]
+    unless (S.null pending) $
+        modify (\c -> c { effTypeSub = M.union
+            (M.fromList [(j, TInt) | j <- S.toList pending]) (effTypeSub c) })
 
 closeBindingWithOpen ::  Checker m => Set HoleId -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
-closeBindingWithOpen open outer ty0 wanted0 body now = do
+closeBindingWithOpen open outer ty0 wantedRaw body now = do
     initial <- get
     let provisional = freezeType initial ty0
         anchored = relationClosure initial $
@@ -677,8 +751,10 @@ closeBindingWithOpen open outer ty0 wanted0 body now = do
             && S.null (effVars (resolveEff initial (Eff S.empty (S.singleton v))) `S.intersection` anchored)) $
             modify (\c -> c { effDefs = M.insert v emptyEff (effDefs c) })
     validateEffects
+    defaultFlexInWanted wantedRaw
     st <- get
-    let ty = freezeType st ty0
+    let wanted0 = map (applyWanted (effTypeSub st)) wantedRaw
+        ty = freezeType st ty0
         callNow = resolveEff st now
         seedVars = S.unions [ftv ty, ftvEff callNow, S.unions (map (ftv . wtdType) wanted0)]
             `S.difference` ftvTEnv outer
@@ -725,7 +801,8 @@ closeBindingWithOpen open outer ty0 wanted0 body now = do
         body'' = foldr (Lambda . (\(_, n, _, _) -> n)) (foldr aliasOne bodyB hidden) hidden
         relations = relevantRelations st genVars
         needed = S.unions [ftv ty, ftvPreds predicates, ftvEff callNow,
-            S.unions [ftvEff a `S.union` ftvEff b | (a, b) <- relations]] `S.difference` ftvTEnv outer
+            S.unions [ftvEff a `S.union` ftvEff b | (a, b) <- relations]]
+            `S.difference` (ftvTEnv outer `S.union` numFlex st `S.union` flexRootsOf st)
         scheme = (Forall needed predicates ty)
             { sDictCall = if null hidden then emptyEff else callNow
             , sEffCs    = relations

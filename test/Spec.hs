@@ -14,7 +14,7 @@
 module Main where
 
 import Interp.Types
-import Interp.Parser (run, runProg, runProgWith, maskComments, moduleHeaderOf, stripModuleHeader)
+import Interp.Parser (run, runProg, runProgWith, runWith, maskComments, moduleHeaderOf, stripModuleHeader)
 import Interp.Synonym (expandProgram)
 import Interp.TypeCheck (typeChecker, programChecker, buildProgramDEnv, mergeDEnv)
 import Interp.Eval (evalwDepth, evalCheckedProgram)
@@ -50,13 +50,7 @@ data Outcome
     deriving (Show, Eq)
 
 runSrc :: Text -> Outcome
-runSrc src = case run src of
-    Left perr -> ParseErr perr
-    Right ast -> case tcRun ast of
-        Left terr -> TypeErr (tcMsg terr)
-        Right ty  -> case evRun ast of
-            Left eerr -> EvalErr (evMsg eerr)
-            Right v   -> Ok (prettyT' ty) (prettyV' v)
+runSrc = runSrcP
 
 -- 会话起点一律取 initSession：内置函数（cons）在它里面。
 -- 少了这一层，`cons 1 []` 会以 "cons is an unbound variable" 失败 ——
@@ -64,15 +58,19 @@ runSrc src = case run src of
 -- 不是被测代码的问题。
 -- 单表达式走不到 data 声明，所以 DEnv 一律取空的那个 —— 和 initSession 的 sDEnv 一致。
 runSrcP :: Text -> Outcome
-runSrcP src = case run src of
-    Left e -> ParseErr e
-    Right _ -> case preludeState >>= (\s -> progRun s (src <> ";")) of
-        Left e -> TypeErr e
-        Right s -> case (M.lookup 0 (prTys s), M.lookup 0 (prVals s)) of
-            (Just (TyExpr (Right ty)), Just (Right value)) -> Ok (prettyT' ty) (prettyV' value)
-            (Just (TyExpr (Left e)), _) -> TypeErr (tcMsg e)
-            (_, Just (Left e)) -> EvalErr (evMsg e)
-            _ -> TypeErr "missing expression result"
+runSrcP src = case preludeState of
+    Left e -> TypeErr ("prelude: " <> e)
+    Right s ->
+        -- 先用 prelude 的 fixity 表做「单表达式入口」预检：def 仍应报 Parse error。
+        case runWith (Tabs (prFix s) (prFld s)) (T.stripEnd (maskComments src)) of
+            Left e -> ParseErr e
+            Right _ -> case progRun s (src <> "\n;") of
+                Left e -> TypeErr e
+                Right s' -> case (M.lookup 0 (prTys s'), M.lookup 0 (prVals s')) of
+                    (Just (TyExpr (Right ty)), Just (Right value)) -> Ok (prettyT' ty) (prettyV' value)
+                    (Just (TyExpr (Left e)), _) -> TypeErr (tcMsg e)
+                    (_, Just (Left e)) -> EvalErr (evMsg e)
+                    _ -> TypeErr "missing expression result"
 
 preludeState :: Either Text ProgRes
 preludeState = progRun emptyProg preludeText
@@ -234,7 +232,9 @@ defFailure src tys = case [e | TyDefFailed e <- M.elems tys] of
 --   互递归的 def 必须写在同一次 progRun 里（同一份文件 = 同一个批），
 --   逐行喂给它们只会得到 unbound variable。
 progSteps :: [Text] -> Either Text [ProgRes]
-progSteps = go emptyProg
+progSteps srcs = case preludeState of
+    Left e   -> Left e
+    Right s0 -> go s0 srcs
   where
     go _ []     = Right []
     go s (x:xs) = case progRun s x of
@@ -257,7 +257,7 @@ okSteps srcs = case progSteps srcs of
 
 -- | 单次 progRun（一份多行源码 = 一个批），出错就当作断言失败。
 okProg :: Text -> IO ProgRes
-okProg src = case progRun emptyProg src of
+okProg src = case preludeState >>= \s -> progRun s src of
     Right s -> return s
     Left e  -> do
         expectationFailure ("不该出错：" <> T.unpack e)
@@ -471,7 +471,7 @@ spec = do
     it "幂号比乘号紧"      $ runSrc "2 * 3 ^ 2" `shouldBe` Ok "Int" "18"
     it "加号左结合"        $ runSrc "1 - 2 - 3" `shouldBe` Ok "Int" "-4"
     it "幂号右结合"        $ runSrc "2 ^ 3 ^ 2" `shouldBe` Ok "Int" "512"
-    it "整除是向下取整"    $ runSrc "10 / 3"    `shouldBe` Ok "Int" "3"
+    it "整除是向下取整"    $ runSrc "div 10 3"    `shouldBe` Ok "Int" "3"
 
   -------------------------------------------------------------------------
   describe "一元负号" $ do
@@ -481,6 +481,45 @@ spec = do
     it "负号比幂号松"          $ runSrc "-2 ^ 2"     `shouldBe` Ok "Int" "-4"
     it "括号改变结合"          $ runSrc "(-2) ^ 2"   `shouldBe` Ok "Int" "4"
     it "减一个负数"            $ runSrc "2 - -3"     `shouldBe` Ok "Int" "5"
+
+  -------------------------------------------------------------------------
+  describe "Float 与数值字面量" $ do
+
+    it "浮点字面量与运算" $
+        runSrc "1.5 + 2.5" `shouldBe` Ok "Float" "4.0"
+
+    it "浮点除法是真除" $
+        runSrc "7.0 / 2.0" `shouldBe` Ok "Float" "3.5"
+
+    it "5 + 1.2：整数字面量按上下文变 Float" $
+        runSrcP "5 + 1.2" `shouldBe` Ok "Float" "6.2"
+
+    it "do 绑定共享数值字面量变量" $
+        runSrcP "do { a = 5 + 2; b = a + 1.2; b }" `shouldBe` Ok "Float" "8.2"
+
+    it "未受 Float 约束的字面量默认 Int" $
+        runSrc "5 + 2" `shouldBe` Ok "Int" "7"
+
+    it "标注 Float 的参数接受整数字面量" $ do
+        st <- okProgP "def f (x :: Float) = x * 2.0;\nf 5;"
+        stmtType 0 st `shouldBe` "(Float -> Float)"
+        stmtVal 1 st `shouldBe` "10.0"
+
+    it "Float 的比较与显示" $ do
+        runSrcP "1.5 < 2.5" `shouldBe` Ok "Bool" "true"
+        runSrcP "show 1.5" `shouldBe` Ok "String" "\"1.5\""
+
+    it "readFloat 解析失败给 None" $ do
+        runSrcP "readFloat \"abc\"" `shouldBe` Ok "Maybe Float" "None"
+        runSrcP "readFloat \"3.25\"" `shouldBe` Ok "Maybe Float" "(Just 3.25)"
+
+    it "整数字面量落进非数值类型要报错" $
+        runSrcP "if 1 then 2 else 3" `shouldSatisfy` hasTypeErrText "Type mismatch"
+
+    it "非字面量的 Int 与 Float 混用仍是类型错" $
+        case progRunP emptyProg "def g (x :: Int) = x + 1;\ndef bad = g 1.5;" of
+            Left msg -> msg `shouldSatisfy` T.isInfixOf "Type mismatch"
+            Right _  -> expectationFailure "期待 Type error"
 
   -------------------------------------------------------------------------
   describe "整数是 Integer，不是机器字" $ do
@@ -497,7 +536,7 @@ spec = do
             Ok "Int" "99999999999999999999999"
 
     it "除零是 Eval error" $
-        evalErr "Divided by zero" "1 / 0"
+        evalErr "Divided by zero" "div 1 0"
 
   -------------------------------------------------------------------------
   describe "比较运算符" $ do
@@ -1046,8 +1085,8 @@ spec = do
             Left e   -> expectationFailure ("s1 应当还能用：" <> T.unpack e)
 
     it "def 绑定的语法是 =，lambda 参数用 ->（两者不一致，见报告）" $ do
-        progRun emptyProg "def f x = x + 1;"  `shouldSatisfy` isRight
-        progRun emptyProg "def f x -> x + 1;" `shouldSatisfy` isLeft
+        progRunP emptyProg "def f x = x + 1;"  `shouldSatisfy` isRight
+        progRunP emptyProg "def f x -> x + 1;" `shouldSatisfy` isLeft
 
   -------------------------------------------------------------------------
   describe "ADT：data / 构造子 / 构造子模式" $ do
@@ -1067,9 +1106,9 @@ spec = do
         stmtVal  0 (at 1 ss) `shouldBe` "Red"
 
     it "带参 data 能声明（当前红：parseData 的 varName 不吃空格）" $ do
-        ss <- okSteps ["data Maybe a = None | Some a;", "Some 1;", "None;"]
-        stmtType 0 (at 1 ss) `shouldBe` "Maybe Int"
-        stmtVal  0 (at 1 ss) `shouldBe` "(Some 1)"
+        ss <- okSteps ["data MyMaybe a = MyNone | MySome a;", "MySome 1;", "MyNone;"]
+        stmtType 0 (at 1 ss) `shouldBe` "MyMaybe Int"
+        stmtVal  0 (at 1 ss) `shouldBe` "(MySome 1)"
 
     it "构造子模式：match 能匹配构造子" $ do
         ss <- okSteps
@@ -1081,11 +1120,11 @@ spec = do
 
     it "ADT 让多态 head 第一次写得出来（这是整件事的收益）" $ do
         ss <- okSteps
-            [ "data Maybe a = None | Some a;"
-            , "def head l = match l with [] -> None | x: xs -> Some x;"
-            , "head [1];" ]
-        stmtType 0 (at 1 ss) `shouldBe` "Forall a0. ([a0] -> Maybe a0)"
-        stmtType 0 (at 2 ss) `shouldBe` "Maybe Int"
+            [ "data MyMaybe a = MyNone | MySome a;"
+            , "def headM l = match l with [] -> MyNone | x: xs -> MySome x;"
+            , "headM [1];" ]
+        stmtType 0 (at 1 ss) `shouldBe` "Forall a0. ([a0] -> MyMaybe a0)"
+        stmtType 0 (at 2 ss) `shouldBe` "MyMaybe Int"
 
     it "构造子部分应用：还差参数时不报错，饱和后就是值" $ do
         ss <- okSteps ["data Pair a b = MkPair a b;", "MkPair 1;"]
@@ -1093,7 +1132,7 @@ spec = do
 
     it "构造子模式数量不符要报错" $
         -- 必须写在同一个 progRun 里：跨行的 ctor 靠 prDEnv 传（见上面 progRun 的 mergeDEnv）
-        progSteps ["data Maybe a = None | Some a;\ndef bad m = match m with Some x y -> x;"]
+        progSteps ["data MyMaybe a = MyNone | MySome a;\ndef bad m = match m with MySome x y -> x;"]
             `shouldSatisfy` \r -> case r of
                 Left e  -> "expects 1 argument" `T.isInfixOf` e
                 Right _ -> False
@@ -1152,10 +1191,12 @@ spec = do
 
     it "插入符的列号 == 出错 token 在源码行里的列号" $ do
         let src = "1 + zzz"
-            txt = case run src of
-                    Right ast -> case tcRun ast of
-                                    Left terr -> prettyTypeErrorWith "" src terr
-                                    Right _   -> ""
+            txt = case preludeState of
+                    Right s0 -> case runWith (Tabs (prFix s0) (prFld s0)) src of
+                        Right ast -> case runState (runExceptT (runReaderT (typeChecker (prTEnv s0) ast) (prDEnv s0))) (prNext s0) of
+                            (Left terr, _) -> prettyTypeErrorWith "" src terr
+                            _ -> ""
+                        Left _ -> ""
                     Left _ -> ""
             ls = T.lines txt
         length ls `shouldBe` 3
@@ -1228,9 +1269,9 @@ spec = do
     -- 已翻面成正向断言，搬去上面的「let 求值」组。
 
     it "互递归只有 def 支持；let 仍然不行（let 不是互递归结点）" $
-        runSrc "let even = lambda n -> if n == 0 then true else odd (n - 1) in even 4"
+        runSrc "let ev = lambda n -> if n == 0 then true else od (n - 1) in ev 4"
             `shouldSatisfy` \o -> case o of
-                TypeErr t -> T.isInfixOf "odd is an unbound variable" t
+                TypeErr t -> T.isInfixOf "od is an unbound variable" t
                 _         -> False
 
     -- 2026-09-27：原来这里还有一条「if / let 少分支误报 reserved symbol」，
@@ -1397,7 +1438,7 @@ spec = do
         stmtVal 2 s `shouldBe` "8"
 
     it "infix 链式被拒（不是悄悄左结合）" $ do
-        case progRun emptyProg "def <+> a b = a - b;\ninfix 6 <+>;\n1 <+> 2 <+> 3;" of
+        case progRunP emptyProg "def <+> a b = a - b;\ninfix 6 <+>;\n1 <+> 2 <+> 3;" of
             Left e  -> e `shouldSatisfy` T.isInfixOf "non-associative"
             Right _ -> expectationFailure "非结合链竟然通过了"
 
@@ -1405,10 +1446,8 @@ spec = do
         s <- okProg "def <+> a b = a * 100 + b;\ninfixl 6 <+>;\n-1 <+> 2;"
         stmtVal 2 s `shouldBe` "-98"
 
-    it "改内建操作符的 fixity 被拒" $ do
-        case runProg "infixl 6 +;" of
-            Left e  -> e `shouldSatisfy` T.isInfixOf "operator"
-            Right _ -> expectationFailure "改内建 fixity 竟然通过了"
+    it "算术运算符已是普通用户操作符：单独声明 fixity 合法" $
+        runProg "infixl 6 +;" `shouldSatisfy` isRight
 
     -- 2026-10-30：DN-013 复核后 isOpChar 纳入了 `|` 与 `$`，reservedOps 拒绝保留符号。
     -- 因此 `.`/`:`/`#` 仍"不是操作符名"；`|` 作为保留符号被拒（文案不同）；
@@ -1429,9 +1468,9 @@ spec = do
 
     -- 当前行为（缺陷）：`def (+)` / `def (<)` 被接受，但记号仍走内建 —— 声明成了死代码。
     -- 而 `def <+>` 这条路是设计支持的。见 build-tmp\排查报告.md 的 F-8。
-    it "当前行为（缺陷）：def (+) 被接受，但 + 记号仍走内建" $ do
+    it "def (+) 覆盖 prelude 的 +" $ do
         s <- okProg "def (+) a b = 999;\n1 + 2;"
-        stmtVal 1 s `shouldBe` "3"
+        stmtVal 1 s `shouldBe` "999"
 
     it "def (<) 可以替换库比较函数" $ do
         s <- okProg "def (<) a b = true;\n1 < 2;"
@@ -1463,7 +1502,7 @@ spec = do
                 Right _ -> False)
 
     it "合法单行声明可以解析" $ do
-        runProgWith (Tabs M.empty M.empty) "infixl 1 <+>; def <+> a b = a * 10 + b;\n1 + 2 <+> 3;"
+        progRunP emptyProg "infixl 1 <+>; def <+> a b = a * 10 + b;\n1 + 2 <+> 3;"
             `shouldSatisfy` isRight
 
 
@@ -1695,7 +1734,7 @@ spec = do
         st <- okProgP "LT < EQ; EQ <= EQ; GT > EQ; GT >= GT;"
         [prettyV' v | (_, Right v) <- M.toAscList (prVals st)] `shouldBe` ["true", "true", "true", "true"]
     it "r2-arithmetic-ref" $ do
-        st <- okProgP "(+) 2 3; (* 2) 4; (8 /) 2; (== 3) 3;"
+        st <- okProgP "(+) 2 3; (* 2) 4; (div 8) 2; (== 3) 3;"
         [prettyV' v | (_, Right v) <- M.toAscList (prVals st)] `shouldBe` ["5", "8", "4", "true"]
     it "r2-minus-power" $ do
         st <- okProgP "-2 ^ 2; (-2); (10 -) 3; flip (-) 2 7;"
@@ -1779,10 +1818,10 @@ spec = do
     it "a deferred closure does not execute merely by definition" $
         expectOutput "def say text=putStrLn text; say;" []
     it "prefix output survives a caught expression failure" $
-        expectOutput "let u=putStrLn \"prefix\" in 1/0; putStrLn \"after\";"
+        expectOutput "let u=putStrLn \"prefix\" in div 1 0; putStrLn \"after\";"
             [WriteLine "prefix", WriteLine "after"]
     it "prefix output survives fatal definition initialization failure" $ do
-        let source="def bad=let u=putStrLn \"prefix\" in 1/0;"
+        let source="def bad=let u=putStrLn \"prefix\" in div 1 0;"
         case loggedEval source of
             Right (Left message, runtime) -> do
                 message `shouldSatisfy` T.isInfixOf "Divided by zero"
@@ -2059,7 +2098,7 @@ spec = do
 
     it "Stage1 tuple 模式参数：def sum2 (x, y) = x + y" $ do
         st <- okProgP "def sum2 (x, y) = x + y;\nsum2 (3, 4);"
-        stmtType 0 st `shouldBe` "((Int, Int) -> Int)"
+        stmtType 0 st `shouldBe` "Forall a0. {num0 :: Num a0} => ((a0, a0) -> a0)"
         stmtVal 1 st `shouldBe` "7"
 
     it "Stage1 标注与模式混合：(x :: Int) 仍钉住类型" $ do

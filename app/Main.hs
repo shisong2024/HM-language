@@ -113,7 +113,8 @@ checkTypesFile base path = do
                         emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
                             ((Nothing, msg) : impDiags)
                 Right (_tb, lprs) ->
-                    case expandProgram (sSyns s1) (map (renameTypeRefStmt (sBare s1) . snd) lprs) of
+                    case expandProgram (sSyns s1)
+                            (map (renameTypeRefStmt (sBare s1) . resolveAliasStmt (sessionAliasMap s1) . snd) lprs) of
                         Left msg -> emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
                                         ((Nothing, msg) : impDiags)
                         Right (_syns, prs) -> do
@@ -188,8 +189,14 @@ emitCheckJson content defsList symbolsList mc extraDiags =
 -- prelude / import 的同名条目，供 hover 显示“定义处泛化类型”。
 symbolsOf :: Session -> Maybe CProgram -> [(Text, Text)]
 symbolsOf s mc =
-    [ (n, prettyS' sch)
-    | (n, sch) <- M.toList env ]
+    [ (n, prettyS' sch) | (n, sch) <- M.toList env ]
+    <> [ (mrAlias r <> T.drop (T.length (mrName r)) n, prettyS' sch)
+       | (_, r) <- M.toList (sImports s)
+       , mrAlias r /= mrName r
+       , not (T.null (mrName r))
+       , (n, sch) <- M.toList env
+       , (mrName r <> ".") `T.isPrefixOf` n
+       ]
   where
     env = case mc of
         Just c  -> M.union (cTEnv c) (sTEnv s)
@@ -280,7 +287,8 @@ jsonEscape = T.concatMap esc
 -- 批处理：类型检查 + 求值 + 提交。事务性由调用方保证（失败返回输入 session）。
 execBatch :: Bool -> Session -> Text -> [(Int, Statement)] -> [(Int, Text)] -> IO (Session, Bool)
 execBatch loud ss src lprs perr =
-    case expandProgram (sSyns ss) (map (renameTypeRefStmt (sBare ss) . snd) lprs) of
+    case expandProgram (sSyns ss)
+            (map (renameTypeRefStmt (sBare ss) . resolveAliasStmt (sessionAliasMap ss) . snd) lprs) of
     Left msg -> TIO.putStrLn ("Type Error:\n" <> msg) >> return (ss, False)
     Right (syns, prs) ->
         execBatch' syns loud ss src (zip (map fst lprs) prs) perr
@@ -351,7 +359,8 @@ execBatch' pendingSyns loud ss src lprs perr = do
 doTypeOf :: Session -> Text -> IO Session
 doTypeOf s e = case runWith (Tabs (sFixities s) (sFields s)) (T.dropWhileEnd (== ';') (T.strip e)) of
     Left perr -> TIO.putStrLn ("Parse Error:\n" <> perr) >> return s
-    Right ex -> case expandProgram (sSyns s) [renameTypeRefStmt (sBare s) (StmtExpr ex)] of
+    Right ex -> case expandProgram (sSyns s)
+            [renameTypeRefStmt (sBare s) (resolveAliasStmt (sessionAliasMap s) (StmtExpr ex))] of
       Left msg -> TIO.putStrLn ("Type Error:\n" <> msg) >> return s
       Right (_, prs) -> case prs of
         [StmtExpr e'] ->do
@@ -450,6 +459,7 @@ loadModule loud base stack alias display resolved = do
                 <> ": import alias `" <> a <> "` appears twice")
             Nothing -> do
                 let dir = takeDirectory resolved
+                    mname = maybe alias fst mh   -- 规范名：模块头声明的名字；无头（仅路径导入）回退到别名
                 depResults <- mapM (\d -> do
                                 rr <- resolveImportDecl dir d
                                 case rr of
@@ -462,20 +472,24 @@ loadModule loud base stack alias display resolved = do
                         | any (\(ref, _) -> mrAlias ref == alias) views ->
                             return $ Left ("module " <> T.pack display <> ": import alias `"
                                 <> alias <> "` collides with the module's own alias")
+                        | (n : _) <- canonClashes views ->
+                            return $ Left ("module " <> T.pack display
+                                <> ": canonical module name `" <> n <> "` is provided by multiple files")
                         | otherwise ->
                             case foldM (\acc (d, (r0, v0)) -> applyLoaded False d acc r0 v0) base (zip imps views) of
                                 Left err -> return (Left err)
-                                Right compileEnv -> compileModule mh alias display resolved compileEnv content imps
-    compileModule mh a disp rp env content imps =
+                                Right compileEnv -> compileModule mh mname alias display resolved compileEnv content imps views
+    compileModule mh mname a disp rp env content imps views =
         let body = stripModuleHeader (blanckImportLines content)
+            aliasMap = M.fromList [(importAlias d, mrName r) | (d, (r, _)) <- zip imps views]
         in case runProgWithAt disp (Tabs (sFixities env) (sFields env)) body of
             Left perr -> return $ Left perr
             Right (_tb, lprs)
                 | Just msg <- checkBareClash imps (map snd lprs) -> return $ Left msg
             Right (tb, lprs) -> do
-                let unq = map snd lprs
-                    prs = qualifyProgram a unq
-                    env1 = aliasFields (Just a) lprs
+                let unq = resolveAliases aliasMap (map snd lprs)
+                    prs = qualifyProgram mname unq
+                    env1 = aliasFields (Just mname) lprs
                         (env { sFixities = tbFix tb
                              , sFields   = tbFld tb
                              , sBatch    = T.pack disp })
@@ -485,10 +499,16 @@ loadModule loud base stack alias display resolved = do
                     else do
                         let ex0 = moduleExports modS prs
                             ex  = case mh of
-                                    Just (_, Just keep) -> restrictExportsByList a (sDEnv modS) keep ex0
+                                    Just (_, Just keep) -> restrictExportsByList mname (sDEnv modS) keep ex0
                                     _                   -> ex0
-                            ref = ModuleRef a (canonKey rp) disp ex Nothing
+                            ref = ModuleRef a mname (canonKey rp) disp ex Nothing
                         return $ Right (ref, restrictSession ex modS)
+    -- 同一个规范名被两个不同文件声明：合并视图会静默串味，直接报错。
+    canonClashes views =
+        [n | n <- S.toList names
+           , S.size (S.fromList [mrCanonical r | (r, _) <- views, mrName r == n]) > 1
+        ]
+      where names = S.fromList (map (mrName . fst) views)
 
 moduleExports :: Session -> Program -> ModuleExports
 moduleExports modS prs =
@@ -572,6 +592,7 @@ restrictSession ex s = s
 applyView :: Bool -> Session -> ModuleRef -> Session -> Either Text Session
 applyView register target ref view = do
     when register (checkAlias target ref)
+    when register (checkCanonName target ref)
     checkConflicts target ref view
     let merged = target
             { sTEnv     = M.union (sTEnv view) (sTEnv target)
@@ -611,6 +632,14 @@ applyView register target ref view = do
                 Left ("module " <> T.pack (mrPath r) <> " is already imported as `" <> other
                     <> "`; use `:unimport " <> other <> "` first")
             _ -> return ()
+
+    -- 规范名是类型/构造子身份的一部分：两个不同文件声明同一个规范名会串味。
+    checkCanonName t r = case [old | old <- M.elems (sImports t)
+                                    , mrName old == mrName r
+                                    , mrCanonical old /= mrCanonical r] of
+        (old : _) -> Left ("module name `" <> mrName r <> "` is already used by "
+            <> T.pack (mrPath old) <> "; use `:unimport " <> mrAlias old <> "` first")
+        [] -> return ()
 
     checkConflicts t r v = case badFix <> badOps of
         (m:_) -> Left m
@@ -664,7 +693,7 @@ unloadModule :: Text -> Session -> Session
 unloadModule a s = case M.lookup a (sImports s) of
     Nothing -> s
     Just ref ->
-        let gone = M.filter (\qn -> T.isPrefixOf (a <> ".") qn) (sBare s)
+        let gone = M.filter (\qn -> T.isPrefixOf (mrName ref <> ".") qn) (sBare s)
         in (deleteExports (mrExports ref) s)
             { sImports  = M.delete a (sImports s)
             , sModAlias = M.delete (mrCanonical ref) (sModAlias s)
@@ -869,9 +898,9 @@ firstExisting (p : ps) = do
     if ok then return (Just p) else firstExisting ps
 
 -- 模块导出列表：只导出列出的值/算子；列出的类型带上其构造子、列出的 effect 带上其操作。
--- 导出集合里的值是限定名（`M.pub`），所以 keep 也要按别名限定（算子不限定）。
--- 只裁剪**本模块自己的**类型/构造子/effect/ability/同义词（别名前缀）；
--- 依赖模块的可达类型继续按可达性透传，否则导出签名里的 `T.Table` 等无法被调用者命名。
+-- 导出集合里的名字都是**规范模块名**（`Data.Table.pub`），keep 也按规范名限定（算子不限定）。
+-- 只裁剪**本模块自己的**类型/构造子/effect/ability/同义词（规范名前缀）；
+-- 依赖模块的可达类型继续按可达性透传，否则导出签名里的 `Data.Table.Table` 等无法被调用者命名。
 restrictExportsByList :: Text -> DEnv -> [Text] -> ModuleExports -> ModuleExports
 restrictExportsByList a denv keep ex =
     ex { meVals   = S.intersection (meVals ex) keep'
@@ -903,7 +932,7 @@ applyImportSel d ref view = case importSel d of
         Just hid -> restrictOut (S.fromList [a <> "." <> n | n <- hid]) hid view
         Nothing -> view
   where
-    a = mrAlias ref
+    a = mrName ref
     restrictTo ks v = v
         { sTEnv = M.filterWithKey (\k _ -> k `S.member` ks) (sTEnv v)
         , sEnv  = M.filterWithKey (\k _ -> k `S.member` ks) (sEnv v)
@@ -945,10 +974,11 @@ addBareIfNeeded d ref s
     | not (importUnqualified d) = Right s
     | otherwise = foldM addOne s (maybe [] id (importSel d))
   where
-    a = mrAlias ref
+    a = mrName ref
+    disp = mrAlias ref
     addOne s0 n
-        | dup = Left ("duplicate definition: `" <> n <> "` (bare import from `" <> a <> "`)")
-        | not found = Left ("cannot import `" <> n <> "` unqualified from `" <> a
+        | dup = Left ("duplicate definition: `" <> n <> "` (bare import from `" <> disp <> "`)")
+        | not found = Left ("cannot import `" <> n <> "` unqualified from `" <> disp
             <> "`: only values, constructors, types and synonyms are supported")
         | otherwise = Right s0
             { sTEnv = maybe id (M.insert n) mVal (sTEnv s0)
@@ -972,10 +1002,11 @@ addBareIfNeeded d ref s
 checkSelNames :: ImportDecl -> ModuleRef -> Either Text ()
 checkSelNames d ref =
     case [n | n <- names, not (exported n)] of
-        (n : _) -> Left ("module `" <> a <> "` does not export `" <> n <> "`")
+        (n : _) -> Left ("module `" <> disp <> "` does not export `" <> n <> "`")
         [] -> Right ()
   where
-    a = mrAlias ref
+    a = mrName ref
+    disp = mrAlias ref
     names = maybe [] id (importSel d) <> maybe [] id (importHiding d)
     ex = mrExports ref
     allNames = S.unions
@@ -989,6 +1020,11 @@ applyLoaded register d target ref view = do
     checkSelNames d ref
     s' <- applyView register target ref (applyImportSel d ref view)
     addBareIfNeeded d ref s'
+
+-- | 顶层导入的别名 → 规范模块名。批处理前用它把源码里的 `T.foo` 解析成 `Data.Table.foo`，
+-- 使类型身份、构造子名与 effect 标签都不再随调用者别名漂移。
+sessionAliasMap :: Session -> M.Map Text Text
+sessionAliasMap s = M.fromList [(mrAlias r, mrName r) | r <- M.elems (sImports s)]
 
 readFileSafe :: FilePath -> IO (Either Text Text)
 readFileSafe p = do

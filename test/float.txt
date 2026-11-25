@@ -1,0 +1,16 @@
+-- Float 与数值字面量验收：混合字面量、默认化、do 共享、显示/解析/转换、限制。
+1.5 + 2.5;
+5 + 1.2;
+do { a = 5 + 2; b = a + 1.2; b };
+5 + 2;
+def f (x :: Float) = x * 2.0;
+f 5;
+1.5 < 2.5;
+show 1.5;
+readFloat "3.25";
+readFloat "abc";
+toFloat 3 + 1.2;
+max 1.5 2.5;
+if 1 then 2 else 3;
+1 + (lambda x -> x);
+1.5 ^ 2;

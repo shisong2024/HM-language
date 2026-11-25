@@ -1,3 +1,4 @@
+tmp/
 dist-newstyle/
 node_modules/
 build-tmp/
@@ -19,7 +20,7 @@ utils/*.json
 package-lock.json
 lang.txt
 test.txt
-_*.itr
+Test.itr
 _*.txt
 
 # M3 pipeline 金标每次运行会重写这两个产物，只保留目录占位

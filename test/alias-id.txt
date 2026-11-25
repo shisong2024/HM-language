@@ -1,0 +1,29 @@
+-- 回归：模块内部依赖别名不得泄漏成公开类型身份。
+-- Data.Csv 内部用 `import Data.Table as T` / `import Effects as E`；
+-- 这里故意用默认别名（Table / Effects / Csv）导入，必须照常工作。
+
+import Data.Csv (loadCsv, saveCsv, renderPipelineError) unqualified;
+import Data.Table (takeRows, nrows) unqualified;
+import Effects (runError) unqualified;
+
+def showR r = match r with
+      Left e -> "ERR " ++ renderPipelineError e
+    | Right tab -> "OK rows=" ++ show (nrows tab)
+    ;
+
+putStrLn "===ALIAS-BEGIN===";
+
+def loaded = runError (lambda u -> loadCsv "test/sales.csv");
+
+putStrLn ("load: " ++ showR loaded);
+
+match loaded with
+      Left e -> putStrLn "save: skipped"
+    | Right tab -> putStrLn ("save: " ++ (match runError (lambda u -> saveCsv "test/out/alias.csv" (takeRows 2 tab)) with
+              Left e -> "ERR " ++ renderPipelineError e
+            | Right u -> "OK"))
+    ;
+
+putStrLn ("bad: " ++ showR (runError (lambda u -> loadCsv "test/bad.csv")));
+
+putStrLn "===ALIAS-END===";
