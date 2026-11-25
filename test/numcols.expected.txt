@@ -1,0 +1,11 @@
+===NUMCOLS-BEGIN===
+groups: [east,west]
+sumInt: [10,7]
+countInt: [1,1]
+sumNumber: [12.5,7.0]
+countNumber: [2,1]
+avgNumber: [Just 6.25,Just 7.0]
+minNumber: [Just 2.5,Just 7.0]
+maxNumber: [Just 10.0,Just 7.0]
+num-sorted: [-3,2.5,7,10,x]
+===NUMCOLS-END===

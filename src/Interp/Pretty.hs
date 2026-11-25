@@ -120,7 +120,7 @@ prettyTypeError = \case
     TypeMismatch t1 t2 -> case normalizeTs [t1, t2] of
         [a, b] -> T.unwords ["Type mismatch: expected", printT' b, "but got", printT' a] <> "."
         _ -> "Type mismatch."
-    NumericLitMismatch t -> "Type mismatch: a numeric literal cannot have type " <> printT' t <> "."
+    NumericLitMismatch t -> "Type mismatch: a numeric literal cannot have type " <> prettyT' t <> "."
     DuplicateDef tx -> "Duplicated definition: " <> tx <> "."
     OccurCheck -> "Occurs check failed."
     DuplicatePatVar x -> "The variable " <> x <> " is bound more than once in the same pattern."

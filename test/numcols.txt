@@ -1,0 +1,26 @@
+-- Number 家族（Float 聚合）与数值排序验收。
+-- 输出只比对 markers 之间的段落（run-golden.sh）。
+
+import Data.Group as DG;
+import Data.Table as T;
+
+putStrLn "===NUMCOLS-BEGIN===";
+
+def t = T.tableOf ["region", "amount"]
+    [["east", "10"], ["east", "2.5"], ["east", "x"], ["west", "7"]];
+
+def gs = DG.groupByCol 0 t;
+
+putStrLn ("groups: " ++ show (map (lambda g -> g.key) gs));
+putStrLn ("sumInt: " ++ show (map (lambda g -> DG.sumIntCol 1 g) gs));
+putStrLn ("countInt: " ++ show (map (lambda g -> DG.countIntCol 1 g) gs));
+putStrLn ("sumNumber: " ++ show (map (lambda g -> DG.sumNumberCol 1 g) gs));
+putStrLn ("countNumber: " ++ show (map (lambda g -> DG.countNumberCol 1 g) gs));
+putStrLn ("avgNumber: " ++ show (map (lambda g -> DG.avgNumberCol 1 g) gs));
+putStrLn ("minNumber: " ++ show (map (lambda g -> DG.minNumberCol 1 g) gs));
+putStrLn ("maxNumber: " ++ show (map (lambda g -> DG.maxNumberCol 1 g) gs));
+
+def nums = T.tableOf ["n"] [["10"], ["2.5"], ["x"], ["-3"], ["7"]];
+putStrLn ("num-sorted: " ++ show (T.column 0 (T.sortByNumberColumn 0 nums)));
+
+putStrLn "===NUMCOLS-END===";

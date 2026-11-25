@@ -308,6 +308,9 @@ applyPrim "floatSqrt" [VFloat a] = return $ VFloat (sqrt a)
 applyPrim "floatExp" [VFloat a] = return $ VFloat (exp a)
 applyPrim "floatLog" [VFloat a] = return $ VFloat (log a)
 applyPrim "floatPowF" [VFloat a, VFloat b] = return $ VFloat (a ** b)
+applyPrim "floatSin" [VFloat a] = return $ VFloat (sin a)
+applyPrim "floatCos" [VFloat a] = return $ VFloat (cos a)
+applyPrim "floatAtan2" [VFloat y, VFloat x] = return $ VFloat (atan2 y x)
 applyPrim "intToFloat" [VInt a] = return $ VFloat (fromIntegral a)
 applyPrim "floatToInt" [VFloat d]
     | isNaN d || isInfinite d = throwError $ Located Nothing $ NotAFiniteFloat d

@@ -3,7 +3,8 @@ module Data.Table (
     tableOf, headers, nrows, ncols,
     rowAt, column, columnIndex, columnByName, cellAt,
     selectCols, mapColumn, addCol, filterRows, mapRows, takeRows, dropRows,
-    sortRowsBy, sortByColumn, sortByIntColumn, sortByColumns, sortByIntColumnDesc
+    sortRowsBy, sortByColumn, sortByIntColumn, sortByColumns, sortByIntColumnDesc,
+    sortByNumberColumn, sortByNumberColumnDesc
 );
 
 -- utils/Data/Table.itr
@@ -80,8 +81,24 @@ def _ordByIntColumn i r1 r2 = match (readInt (cellAt i r1), readInt (cellAt i r2
     | (Just x, Just y) -> cmp x y
     ;
 
+def sortByNumberColumn i = sortRowsBy (_ordByNumberColumn i);
+def _ordByNumberColumn i r1 r2 = match (readFloat (cellAt i r1), readFloat (cellAt i r2)) with
+      (None, None) -> EQ
+    | (None, _) -> GT
+    | (_, None) -> LT
+    | (Just x, Just y) -> cmp x y
+    ;
+
 def sortByIntColumnDesc i = sortRowsBy (_ordByIntColumnDesc i);
 def _ordByIntColumnDesc i r1 r2 = match (readInt (cellAt i r1), readInt (cellAt i r2)) with
+      (None, None) -> EQ
+    | (None, _) -> GT
+    | (_, None) -> LT
+    | (Just x, Just y) -> match cmp x y with LT -> GT | GT -> LT | EQ -> EQ
+    ;
+
+def sortByNumberColumnDesc i = sortRowsBy (_ordByNumberColumnDesc i);
+def _ordByNumberColumnDesc i r1 r2 = match (readFloat (cellAt i r1), readFloat (cellAt i r2)) with
       (None, None) -> EQ
     | (None, _) -> GT
     | (_, None) -> LT

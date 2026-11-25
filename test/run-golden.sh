@@ -133,6 +133,9 @@ if [ "${1:-}" = "--regen" ]; then
     # pipeline 同样只固化标记区间
     actual test/pipeline.txt | sed -n '/===PIPE-BEGIN===/,/===PIPE-END===/p' > test/pipeline.expected.txt
     echo "已重写 test/pipeline.expected.txt（$(wc -l < test/pipeline.expected.txt) 行，来自 test/pipeline.txt）"
+    # Number 家族（Float 聚合）
+    actual test/numcols.txt | sed -n '/===NUMCOLS-BEGIN===/,/===NUMCOLS-END===/p' > test/numcols.expected.txt
+    echo "已重写 test/numcols.expected.txt（$(wc -l < test/numcols.expected.txt) 行，来自 test/numcols.txt）"
     # 别名身份回归
     actual test/alias-id.txt | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' > test/alias-id.expected.txt
     echo "已重写 test/alias-id.expected.txt（$(wc -l < test/alias-id.expected.txt) 行，来自 test/alias-id.txt）"
@@ -244,6 +247,17 @@ fi
 
 # Float 与数值字面量（标量类型、默认化、do 共享、显示/解析/限制）。
 check test/float.txt test/float.expected.txt "Float 与数值字面量（test/float.txt）"
+
+# Number 家族（Float 聚合）与数值排序。
+if [ -f test/numcols.txt ] && [ -f test/numcols.expected.txt ]; then
+    if diff -u test/numcols.expected.txt         <( { timeout 30 "$EXE" test/numcols.txt < /dev/null 2>&1 || true; } | tr -d ''            | sed -n '/===NUMCOLS-BEGIN===/,/===NUMCOLS-END===/p' ) >/dev/null; then
+        echo "✓ Number 家族（test/numcols.txt）"
+    else
+        echo "✗ Number 家族 —— 与 test/numcols.expected.txt 不一致："
+        diff -u test/numcols.expected.txt             <( { timeout 30 "$EXE" test/numcols.txt < /dev/null 2>&1 || true; } | tr -d ''                | sed -n '/===NUMCOLS-BEGIN===/,/===NUMCOLS-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
 
 # 别名身份回归：Csv 内部用 T/E，调用者用默认别名（Table/Effects）也必须一致。
 if [ -f test/alias-id.txt ] && [ -f test/alias-id.expected.txt ]; then

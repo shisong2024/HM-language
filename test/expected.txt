@@ -99,11 +99,11 @@ oddx is an unbound variable.
 46: Type Error:
 46 | 1 2;
    | ^
-Type mismatch: a numeric literal cannot have type (a16809 -> {e16811} a16810).
+Type mismatch: a numeric literal cannot have type (a0 -> {e0} a1).
 47: Type Error:
 47 | (lambda x -> x) 1 2;
    | ^
-Type mismatch: a numeric literal cannot have type (a16816 -> {e16818} a16817).
+Type mismatch: a numeric literal cannot have type (a0 -> {e0} a1).
 48: Type : Bool
 Value: false
 49: Type Error:
