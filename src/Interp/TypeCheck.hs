@@ -18,7 +18,7 @@ import qualified Data.Map as M
 import qualified Data.Set as S
 
 import Control.Monad (foldM, forM, forM_, unless, when)
-import Control.Monad.Error.Class (MonadError (throwError))
+import Control.Monad.Error.Class (MonadError (throwError, catchError))
 import Control.Monad.State (get, modify)
 import Control.Monad.Reader (MonadReader (ask), local)
 
@@ -34,8 +34,8 @@ import Interp.TypeCheck.Declarations
 import Interp.TypeCheck.Elaboration
 import Interp.TypeCheck.Implicit
 import Interp.TypeCheck.Infer
-import Interp.Qualify (floatifyLiterals)
 import Interp.Pretty (tick, normalizeT, spanStart, spanEnd)
+import Text.Megaparsec (SourcePos (sourceLine, sourceColumn), unPos)
 import Data.Maybe (isJust)
 
 sccChecker :: Checker m => TEnv -> [Binding] -> m (TSub, TEnv)
@@ -211,8 +211,7 @@ programCheckerCore outerT outerI program = do
             , let (sl, sc) = spanStart sp
                   (el, ec) = spanEnd sp
             ]
-        elaborated = floatifyLiterals floatTab elaborated0
-        typeMap = M.fromList
+        baseTypes = M.fromList
             [ (i, M.findWithDefault (TyDefSkipped []) n defRes)
             | (i, stmt) <- zip [0..] program
             , n <- case stmt of
@@ -222,6 +221,17 @@ programCheckerCore outerT outerI program = do
             ] <> M.fromList
             [(i, TyExpr (fmap (\(j, _, _) -> j) r)) | (i, r) <- exprRes]
 
+    -- 字面量定稿按语句隔离错误：表达式的失败记成 TyExpr，def 的失败记成
+    -- TyDefFailed，与推断期的错误粒度一致（不因为一个坏字面量拖垮整批）。
+    (elaborated, litErrs) <- elaborateLiterals env floatTab elaborated0
+    let litTypes = M.fromList
+            [ (i, case stmt of
+                    StmtExpr _ -> TyExpr (Left err)
+                    _          -> TyDefFailed err)
+            | (i, stmt) <- zip [0..] program
+            , Just err <- [M.lookup i litErrs]
+            ]
+        typeMap = M.union litTypes baseTypes
     return CProgram
         { cSub     = M.empty
         , cTEnv    = M.unions [oprEnv, ctorEnv, newT]
@@ -232,6 +242,148 @@ programCheckerCore outerT outerI program = do
         , cIFrame  = impNames
         , cSpanTypes = spanTypesN
         }
+
+-- ---------------------------------------------------------------------------
+-- 字面量定稿（重载）
+--
+-- 整/小数字面量在推断期只是柔性变量；到这里每个字面量的最终类型已知
+-- （span 类型表）。Int/Float 直接变常量（快速路径）；其它类型解析
+-- Num/Fractional 字典，投影出 fromInt'/fromRational' 现场构造。
+-- 放在整批检查完之后做：字典实例可能就在本批里定义（prelude 自举），
+-- 推断期间解析会自引用。
+-- ---------------------------------------------------------------------------
+
+elaborateLiterals :: Checker m => TEnv -> M.Map (Int, Int, Int, Int) T' -> Program
+                  -> m (Program, M.Map Int (Located TypeError))
+elaborateLiterals tenv tab program = do
+    results <- forM (zip [0..] program) $ \(i, st) -> do
+        r <- (Right <$> stmt st) `catchError` (return . Left)
+        return $ case r of
+            Right st' -> (st', Nothing)
+            Left err  -> (literalConsts st, Just (i, err))
+    return (map fst results, M.fromList [(i, e) | (_, Just (i, e)) <- results])
+  where
+    tyAt (Span s e) =
+        let (sl, sc) = (unPos (sourceLine s), unPos (sourceColumn s))
+            (el, ec) = (unPos (sourceLine e), unPos (sourceColumn e))
+        in M.lookup (sl, sc, el, ec) tab
+
+    litWanted scope ty =
+        Wanted { wtdHole = -1, wtdType = ty, wtdScope = scope, wtdSpan = Nothing
+               , wtdBind = Nothing, wtdName = Nothing, wtdSearch = Nothing }
+
+    -- 字面量要求的是「某个类型上有 Num/Fractional」；找不到实例时
+    -- 仍报 NumericLitMismatch（保持原有错误文案）。
+    resolveClass cls sp scope ty =
+        resolveWanted tenv (litWanted scope (TCon cls [ty]))
+            `catchError` \(Located _ e) -> case e of
+                NoImplicit _ -> throwError (Located (Just sp) (NumericLitMismatch ty))
+                _            -> throwError (Located (Just sp) e)
+
+    fieldFun cls fld sp scope ty = do
+        dict <- resolveClass cls sp scope ty
+        denv <- ask
+        (ctor, idx, arity, solo) <- dataFieldInfo (Just sp) denv cls fld
+        return (projectionExpr fld ctor idx arity solo dict)
+
+    -- 类型里还有自由变量（如 `let (a,b) = 1 in ...`）说明无法确定具体数值
+    -- 类型：照旧报 NumericLitMismatch，而不是去解一个带洞的字典。
+    intLit scope sp n = case tyAt sp of
+        Just TInt   -> return (ILit n)
+        Just TFloat -> return (FLit (fromIntegral n) n 1)
+        Just ty
+            | not (S.null (ftv ty)) ->
+                throwError (Located (Just sp) (NumericLitMismatch ty))
+            | otherwise ->
+                App <$> fieldFun "Num" "fromInt'" sp scope ty <*> pure (ILit n)
+        Nothing     -> return (ILit n)
+
+    fracLit scope sp d n den = case tyAt sp of
+        Just TFloat -> return (FLit d n den)
+        Just TInt   -> throwError (Located (Just sp) (NumericLitMismatch TInt))
+        Just ty
+            | not (S.null (ftv ty)) ->
+                throwError (Located (Just sp) (NumericLitMismatch ty))
+            | otherwise -> do
+                f <- fieldFun "Fractional" "fromRational'" sp scope ty
+                return (App (App f (ILit n)) (ILit den))
+        Nothing     -> return (FLit d n den)
+
+    atExpr sp e = case e of
+        NLit scope n -> intLit scope sp n
+        RLit scope d n den -> fracLit scope sp d n den
+        At sp' inner -> At sp' <$> atExpr sp' inner
+        _ -> expr e
+
+    stmt = \case
+        StmtDef d -> StmtDef <$> decl d
+        StmtImp d -> StmtImp <$> decl d
+        StmtExpr e -> StmtExpr <$> expr e
+        StmtData d -> return (StmtData d)
+        StmtAbility d -> return (StmtAbility d)
+        StmtType n ps ty -> return (StmtType n ps ty)
+        StmtEff n -> return (StmtEff n)
+        StmtOperations d -> return (StmtOperations d)
+        StmtInfix n fx -> return (StmtInfix n fx)
+
+    decl (Def n ps b) = Def n ps <$> expr b
+
+    expr = \case
+        ILit i -> return (ILit i)
+        FLit d n den -> return (FLit d n den)
+        NLit _ n -> return (ILit n)
+        RLit _ d n den -> return (FLit d n den)
+        BLit b -> return (BLit b)
+        SLit s -> return (SLit s)
+        Var n -> return (Var n)
+        ListLit es -> ListLit <$> mapM expr es
+        TupleLit es -> TupleLit <$> mapM expr es
+        Let n u v -> Let n <$> expr u <*> expr v
+        StrictLet n u v -> StrictLet n <$> expr u <*> expr v
+        Handle b n ts r rb os -> Handle <$> expr b <*> pure n <*> pure ts <*> pure r
+            <*> expr rb <*> mapM (\(o, x, k, e) -> (o, x, k, ) <$> expr e) os
+        If b u v -> If <$> expr b <*> expr u <*> expr v
+        BOpr o u v -> BOpr o <$> expr u <*> expr v
+        Lambda n b -> Lambda n <$> expr b
+        App u v -> App <$> expr u <*> expr v
+        Match s as -> Match <$> expr s <*> mapM (\(p, b) -> (,) p <$> expr b) as
+        DictCall h as ds -> DictCall <$> expr h <*> mapM expr as
+            <*> mapM (\d -> (\e -> d { daExpr = e }) <$> expr (daExpr d)) ds
+        AnnT e ty -> AnnT <$> expr e <*> pure ty
+        At sp e -> At sp <$> atExpr sp e
+        ImpHole h -> return (ImpHole h)
+
+-- | 定稿失败时的保底：字面量按旧的 Int/Float 语义变成常量（该语句不会被求值）。
+literalConsts :: Statement -> Statement
+literalConsts = stmt
+  where
+    stmt = \case
+        StmtDef d -> StmtDef (decl d)
+        StmtImp d -> StmtImp (decl d)
+        StmtExpr e -> StmtExpr (expr e)
+        other -> other
+
+    decl (Def n ps b) = Def n ps (expr b)
+
+    expr = \case
+        NLit _ n -> ILit n
+        RLit _ d n den -> FLit d n den
+        ListLit es -> ListLit (map expr es)
+        TupleLit es -> TupleLit (map expr es)
+        Let n u v -> Let n (expr u) (expr v)
+        StrictLet n u v -> StrictLet n (expr u) (expr v)
+        Handle b n ts r rb os -> Handle (expr b) n ts r (expr rb)
+            [(o, x, k, expr e) | (o, x, k, e) <- os]
+        If b u v -> If (expr b) (expr u) (expr v)
+        BOpr o u v -> BOpr o (expr u) (expr v)
+        Lambda n b -> Lambda n (expr b)
+        App u v -> App (expr u) (expr v)
+        Match s as -> Match (expr s) [(p, expr b) | (p, b) <- as]
+        DictCall h as ds -> DictCall (expr h) (map expr as)
+            [d { daExpr = expr (daExpr d) } | d <- ds]
+        AnnT e ty -> AnnT (expr e) ty
+        At sp e -> At sp (expr e)
+        e -> e
 
 sccCheckerElab :: Checker m => TEnv -> IEnv -> [(Bool, Decl)] -> m (TSub, [CBinding], M.Map Text StmtTy, Set Text)
 sccCheckerElab outer ienv declarations = do

@@ -1,0 +1,54 @@
+-- 字面量重载验收：整数/小数字面量按上下文落到任意 Num/Fractional 类型。
+-- 输出只比对 ===LIT-BEGIN===/===LIT-END=== 之间的段落（run-golden.sh）。
+
+import Num.Complex as C;
+
+putStrLn "===LIT-BEGIN===";
+
+def z = C.Complex 1.0 2.0;
+
+putStrLn ("default-int: " ++ show (5 + 2));
+putStrLn ("mixed-float: " ++ show (5 + 1.2));
+putStrLn ("default-float: " ++ show (1.5));
+putStrLn ("complex+int: " ++ show (z + 3));
+putStrLn ("int+complex: " ++ show (2 + z));
+putStrLn ("int*complex: " ++ show (2 * z));
+putStrLn ("complex+frac: " ++ show (z + 1.5));
+putStrLn ("frac*complex: " ++ show (1.5 * z));
+putStrLn ("annot-int: " ++ show (5 :: C.Complex));
+putStrLn ("annot-frac: " ++ show (1.5 :: C.Complex));
+putStrLn ("frac-div: " ++ show (C.Complex 1.0 0.0 / 4));
+putStrLn ("neg-lit: " ++ show (z + (-2)));
+putStrLn ("pow: " ++ show (z ^ 2));
+
+-- 用户自定义数值类型：只需 Num/Fractional 实例，字面量同样可用。
+data Wrap = Wrap Float;
+
+implicit def numWrap = Num {
+    fromInt' = lambda n -> Wrap (intToFloat n),
+    plus' = lambda x y -> match (x, y) with (Wrap a, Wrap b) -> Wrap (a + b),
+    minus' = lambda x y -> match (x, y) with (Wrap a, Wrap b) -> Wrap (a - b),
+    times' = lambda x y -> match (x, y) with (Wrap a, Wrap b) -> Wrap (a * b),
+    pow' = lambda x k -> Wrap (floatPow (match x with Wrap a -> a) k),
+    negate' = lambda x -> match x with Wrap a -> Wrap (floatNeg a),
+    abs' = lambda x -> x,
+    signum' = lambda x -> Wrap 1.0
+} :: Num Wrap;
+
+implicit def fractionalWrap = Fractional {
+    divide' = lambda x y -> match (x, y) with (Wrap a, Wrap b) -> Wrap (floatDiv a b),
+    fromRational' = lambda n d -> Wrap (floatDiv (intToFloat n) (intToFloat d))
+} :: Fractional Wrap;
+
+implicit def showWrap = Show { show' = lambda x -> match x with Wrap a -> "Wrap " ++ show a } :: Show Wrap;
+
+def w = Wrap 1.5;
+putStrLn ("wrap+int: " ++ show (w + 2));
+putStrLn ("annot-wrap: " ++ show (7 :: Wrap));
+putStrLn ("wrap+frac: " ++ show (w + 0.25));
+
+-- MR 不变：无注解的函数里字面量仍默认 Int（inc :: Int -> Int）。
+def inc x = x + 1;
+putStrLn ("inc: " ++ show (inc 41));
+
+putStrLn "===LIT-END===";

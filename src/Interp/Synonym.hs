@@ -50,7 +50,9 @@ expandDecl tab (Def n ps body) = Def n <$> mapM expandParam ps <*> expandE tab b
 expandE :: SynTable -> E' -> Either Text E'
 expandE tab = \case
     ILit i -> Right (ILit i)
-    FLit d -> Right (FLit d)
+    FLit d n den -> Right (FLit d n den)
+    NLit sc i -> Right (NLit sc i)
+    RLit sc d n den -> Right (RLit sc d n den)
     BLit b -> Right (BLit b)
     SLit s -> Right (SLit s)
     Var n -> Right (Var n)

@@ -26,7 +26,13 @@ data P'
 
 data E'
     = ILit Integer
-    | FLit Double
+    -- | 小数字面量的源节点：值、分子、分母（分母 = 10^小数位数）。
+    | FLit Double Integer Integer
+    -- | 字面量重载：推断后、定稿前的中间节点，携带字面量所在作用域。
+    --   定稿阶段按 span 的最终类型消去：Int/Float 变常量，其它类型解析
+    --   Num/Fractional 字典并用 fromInt'/fromRational' 构造。
+    | NLit IEnv Integer
+    | RLit IEnv Double Integer Integer
     | BLit Bool
     | SLit Text
     | Var Text
@@ -223,8 +229,10 @@ data Counter = Counter
     , effRels :: [(Eff, Eff)]
     , effTypeSub :: TSub
     , effParamRows :: Set Int
-    -- ^ 数值字面量柔性变量：只允许与 Int/Float 统一，边界处未决则默认 Int。
+    -- ^ 整数字面量的柔性变量：边界处未决则默认 Int。
     , numFlex :: Set Int
+    -- ^ 小数字面量的柔性变量：边界处未决则默认 Float（与整数共享根时优先 Float）。
+    , fracFlex :: Set Int
     -- ^ 编辑器 hover 用：记录带 span 的表达式在推断时得到的类型（原始、未替换；
     --   由 programCheckerCore 用最终替换 + normalizeT 归一化后放进 CProgram.cSpanTypes）。
     , spanTypes :: [(Span, T')]

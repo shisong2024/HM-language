@@ -2,7 +2,7 @@
 
 更新：2026-11-24。主版本基线为 HEAD `9e56a12`；具体边界见[文档入口](README.md)。未来方案与决策见 [Design Notes](DesignNotes.md)。
 
-主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float/数值字面量默认化与 Num/Fractional/Integral 数值塔（prelude）。当前源码：`cabal build`、`cabal test`（357 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
+主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float、数值字面量重载与 Num/Fractional/Floating 数值塔（prelude）。当前源码：`cabal build`、`cabal test`（360 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
 
 第 6、7 节描述 ability/固定 effect 基础版。第 10 节的参数化 effect/handler/do 也已进入主源码，`cabal run interp` 直接支持；[36](../TODO/36-参数化Effect与深层Handler完整代码.md) 保留其完整代码、原理与验证记录。
 
@@ -42,11 +42,13 @@ cabal run interp -- example.txt
 
 基础类型包括任意精度整数 `Int`、双精度浮点 `Float`（2026-11-24 起）、`Bool`、`String`、同质列表 `[a]` 和异构元组 `(a, b, ...)`。`Unit` 当前通过 Prelude 的 `data Unit = Unit;` 提供，使用 `Unit` 值。
 
-数值字面量（`2026-11-24` 起）：整数字面量在**同一个批次/表达式**内是「数值柔性」的——可以与 `Int` 或 `Float` 统一，未受约束时在定义/批次边界默认 `Int`。因此 `5 + 1.2` 是 `Float`，`5 + 2` 是 `Int`，`do { a = 5 + 2; b = a + 1.2; b }` 里的 `a` 会跟着变成 `Float`；标注 `(x :: Float)` 的参数可以接受整数字面量（`f 5`）。没有子类型：**已经是 `Int` 的表达式不能与 `Float` 混用**；模式字面量仍只匹配 `Int`。
+数值字面量与重载（`2026-11-24` 起，`2026-11-26` 扩展）：字面量在**同一个批次/表达式**内是「柔性」的——整数字面量可以落到任何带 `Num` 实例的类型，小数字面量落到任何带 `Fractional` 实例的类型。未受约束时在定义/批次边界默认：整数 → `Int`，小数 → `Float`。因此 `5 + 1.2` 是 `Float`，`5 + 2` 是 `Int`，`do { a = 5 + 2; b = a + 1.2; b }` 里的 `a` 会跟着变成 `Float`；`z + 2`、`2 * z`、`z + 1.5`（`z :: Complex`）都成立，`(5 :: Complex)` 与 `(1.5 :: Complex)` 也是 `Complex`。没有子类型：**已经求值为 `Int` 的表达式不能与 `Float` 混用**；模式字面量仍只匹配 `Int`。
+
+重载沿用 MR 风格的单态默认化：无注解函数里与参数共享的字面量变量不泛化，`def inc x = x + 1` 仍是 `Int -> Int`（传 `2.5` 是类型错）；要把字面量落到别的类型，需要上下文已确定（参数/返回值标注、构造子字段、`::` 注解）。落到没有对应实例的类型时报 `NumericLitMismatch`（如 `if 1 then ...`、`1 2`）；定稿阶段找不到字典也归到这个错误。
 
 算术（2026-11-25 起）由 prelude 的 ability 承担，不再内建：
 - `Num a`：`+ - * negate abs signum fromInt (^)`；`^` 的指数是 `Int`（重复乘法的代价是任意 Num 类型都可实现）。
-- `Fractional a`：`(/)`（Float、Complex；Int 没有）。
+- `Fractional a`：`(/)` 与 `fromRational'`（字段，`Int -> Int -> a`；小数字面量重载时用分子/分母构造）；Float、Complex，Int 没有。
 - Int 的除法/取模是普通函数 `div`/`mod`（向下取整，底层原语）。
 - `Floating a`：`sqrt`、`exp`、`log`、`**`（字段 `sqrt'/exp'/log'/powF'`）——2026-11-26 起 `**`/`sqrt` 不再是 Float 专用。
 - `Complex`（`utils/Num/Complex.itr`）：`Complex { real, imagine }`，带 `Num`/`Fractional`/`Floating`/`Show` 实例与 `norm`；`sqrt z`、`exp z`、`log z`、`z ** n` 都走通用接口（极坐标实现），`show` 对负虚部输出 `1.0-2.0i` 这类形式。

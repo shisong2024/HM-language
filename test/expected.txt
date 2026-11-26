@@ -99,11 +99,11 @@ oddx is an unbound variable.
 46: Type Error:
 46 | 1 2;
    | ^
-Type mismatch: a numeric literal cannot have type (a0 -> {e0} a1).
+Type mismatch: a numeric literal cannot have type (Int -> {e0} a0).
 47: Type Error:
 47 | (lambda x -> x) 1 2;
-   | ^
-Type mismatch: a numeric literal cannot have type (a0 -> {e0} a1).
+   |                 ^
+Type mismatch: a numeric literal cannot have type (Int -> {e0} a0).
 48: Type : Bool
 Value: false
 49: Type Error:
@@ -112,7 +112,7 @@ Value: false
 No implicit value of type Num Bool is available.
 50: Type Error:
 50 | if 1 then 2 else 3;
-   | ^
+   |    ^
 Type mismatch: a numeric literal cannot have type Bool.
 51: Type Error:
 51 | 1 + (lambda x -> x);
@@ -156,7 +156,7 @@ Value: (1, true)
 Value: (1, (2, true))
 74: Type Error:
 74 | [1,true];
-   | ^
+   |  ^
 Type mismatch: a numeric literal cannot have type Bool.
 75: Type Error:
 75 | if true then (1,2) else (1,2,3);

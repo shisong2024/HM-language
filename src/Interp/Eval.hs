@@ -79,7 +79,10 @@ evaluate env d e =
     if d > maxDepth then Failed (Located Nothing (RecursionLimited d)) 
     else case e of
         ILit i -> Done $ VInt i
-        FLit x -> Done $ VFloat x
+        FLit x _ _ -> Done $ VFloat x
+        -- 未定稿的兜底：正常流程里定稿阶段已消去 NLit/RLit。
+        NLit _ n -> Done $ VInt n
+        RLit _ d _ _ -> Done $ VFloat d
         BLit b -> Done $ VBool b
         SLit s -> Done $ VStr s
         Var v -> maybe (Failed $ Located Nothing $ UnboundVariable v) Done (M.lookup v env)
@@ -201,7 +204,9 @@ freeVars :: E' -> Set Text
 freeVars = \case
     Var v -> S.singleton v
     ILit _ -> S.empty
-    FLit _ -> S.empty
+    FLit _ _ _ -> S.empty
+    NLit _ _ -> S.empty
+    RLit _ _ _ _ -> S.empty
     BLit _ -> S.empty
     SLit _ -> S.empty
     ListLit vs -> S.unions (map freeVars vs)

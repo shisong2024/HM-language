@@ -31,7 +31,7 @@ square 9;
 putStrLn (show 81);
 ```
 
-当前 Prelude 用 `show` 展示值，`showInt` 是字典，不能继续照抄旧示例里的 `showInt n`。行尾 `--` 注释已经支持；ability/固定 effect、参数化 effect 与深层 handler、`do` 顺序块、`guard { … }` 多分支条件、模式函数方程（模式参数 + 同名多方程）、同名字段与字段多态、模块系统（名字导入 + 导出列表 + 选择性/hiding/unqualified）、Float 与数值字面量默认化、Num/Fractional 数值塔（算术由 prelude ability 承担）、Floating（sqrt/exp/log/**，含 Complex 实例）均已进入主源码，用法见 [Language Reference](docs/LanguageReference.md)，尚未落地的方案（pattern guard、完整 row polymorphism、HKT 等）见设计记录。
+当前 Prelude 用 `show` 展示值，`showInt` 是字典，不能继续照抄旧示例里的 `showInt n`。行尾 `--` 注释已经支持；ability/固定 effect、参数化 effect 与深层 handler、`do` 顺序块、`guard { … }` 多分支条件、模式函数方程（模式参数 + 同名多方程）、同名字段与字段多态、模块系统（名字导入 + 导出列表 + 选择性/hiding/unqualified）、Float、数值字面量重载（整数/小数可落到任意 Num/Fractional 类型，保留 MR 默认化）、Num/Fractional 数值塔（算术由 prelude ability 承担）、Floating（sqrt/exp/log/**，含 Complex 实例）均已进入主源码，用法见 [Language Reference](docs/LanguageReference.md)，尚未落地的方案（pattern guard、完整 row polymorphism、HKT 等）见设计记录。
 
 `utils/Data/` 里开始有数据处理库：`Table.itr`（表模型 + 行列变换 + 稳定排序/数值排序）、`Csv.itr`（CSV 解析/序列化，RFC 4180 子集）与 `Group.itr`（分组 + Int/Number 两套聚合）；报表渲染在 `utils/Report.itr`。端到端验收见 `test/csv-m1.txt`、`test/numcols.txt` 与 `test/pipeline.txt`（`test/sales.csv` 含 price 小数 → 过滤/分组/混合聚合/小数降序 → 真实写出 `test/out/summary.csv`、`report.md` 并读回校验，由 `test/run-golden.sh` 覆盖）。
 

@@ -66,7 +66,9 @@ qualifyProgram a prs = map (stmt (topsOf prs)) prs
         expr t bs = \case
             Var n -> Var (if n `S.member` bs then n else qual (S.union (tVals t) (tCtors t)) n)
             ILit i -> ILit i
-            FLit d -> FLit d
+            FLit d n den -> FLit d n den
+            NLit sc i -> NLit sc i
+            RLit sc d n den -> RLit sc d n den
             BLit b -> BLit b
             SLit s -> SLit s
             ListLit es -> ListLit (map (expr t bs) es)
@@ -160,7 +162,9 @@ renameTypeRefStmt m = stmt
         expr = \case
             Var n -> Var n
             ILit i -> ILit i
-            FLit d -> FLit d
+            FLit d n den -> FLit d n den
+            NLit sc i -> NLit sc i
+            RLit sc d n den -> RLit sc d n den
             BLit b -> BLit b
             SLit s -> SLit s
             ListLit es -> ListLit (map expr es)
@@ -249,7 +253,9 @@ resolveAliasStmt am = stmt
     expr = \case
         Var n -> Var (rn n)
         ILit i -> ILit i
-        FLit d -> FLit d
+        FLit d n den -> FLit d n den
+        NLit sc i -> NLit sc i
+        RLit sc d n den -> RLit sc d n den
         BLit b -> BLit b
         SLit s -> SLit s
         ListLit es -> ListLit (map expr es)
@@ -300,56 +306,3 @@ resolveAliasStmt am = stmt
             [(rn k, map (map typ) v) | (k, v) <- M.toList (effParams e)]
         , effExclusions = M.map (S.map rn) (effExclusions e)
         }
-
--- | 数值字面量定稿：按 span 的最终类型把整数字面量改写成 Float 字面量。
---   类型检查后调用（span 类型表来自检查器）；没有 span 的字面量保持原样。
-floatifyLiterals :: M.Map (Int, Int, Int, Int) T' -> Program -> Program
-floatifyLiterals tab = map stmt
-  where
-    isFloatAt (Span s e) =
-        let (sl, sc) = (unPos (sourceLine s), unPos (sourceColumn s))
-            (el, ec) = (unPos (sourceLine e), unPos (sourceColumn e))
-        in case M.lookup (sl, sc, el, ec) tab of
-            Just TFloat -> True
-            _           -> False
-
-    atExpr sp e = case e of
-        ILit n | isFloatAt sp -> FLit (fromIntegral n)
-        At sp' inner -> At sp' (atExpr sp' inner)
-        _            -> expr e
-
-    stmt = \case
-        StmtDef d -> StmtDef (decl d)
-        StmtImp d -> StmtImp (decl d)
-        StmtExpr e -> StmtExpr (expr e)
-        StmtData d -> StmtData d
-        StmtAbility d -> StmtAbility d
-        StmtType n ps ty -> StmtType n ps ty
-        StmtEff n -> StmtEff n
-        StmtOperations d -> StmtOperations d
-        StmtInfix n fx -> StmtInfix n fx
-
-    decl (Def n ps b) = Def n ps (expr b)
-
-    expr = \case
-        ILit i -> ILit i
-        FLit d -> FLit d
-        BLit b -> BLit b
-        SLit s -> SLit s
-        Var n -> Var n
-        ListLit es -> ListLit (map expr es)
-        TupleLit es -> TupleLit (map expr es)
-        Let n u v -> Let n (expr u) (expr v)
-        StrictLet n u v -> StrictLet n (expr u) (expr v)
-        DictCall h as ds -> DictCall (expr h) (map expr as)
-            [da { daExpr = expr (daExpr da) } | da <- ds]
-        If b u v -> If (expr b) (expr u) (expr v)
-        BOpr o u v -> BOpr o (expr u) (expr v)
-        Lambda n b -> Lambda n (expr b)
-        App u v -> App (expr u) (expr v)
-        Match s as -> Match (expr s) [(p, expr b) | (p, b) <- as]
-        AnnT e ty -> AnnT (expr e) ty
-        At sp e -> At sp (atExpr sp e)
-        ImpHole h -> ImpHole h
-        Handle b n ts r rb os -> Handle (expr b) n ts r (expr rb)
-            [(o, x, k, expr e) | (o, x, k, e) <- os]

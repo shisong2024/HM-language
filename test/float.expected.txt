@@ -23,7 +23,7 @@ Value: 4.2
 Value: 2.5
 14: Type Error:
 14 | if 1 then 2 else 3;
-   | ^
+   |    ^
 Type mismatch: a numeric literal cannot have type Bool.
 15: Type Error:
 15 | 1 + (lambda x -> x);

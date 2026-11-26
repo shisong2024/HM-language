@@ -1,0 +1,19 @@
+===LIT-BEGIN===
+default-int: 7
+mixed-float: 6.2
+default-float: 1.5
+complex+int: 4.0+2.0i
+int+complex: 3.0+2.0i
+int*complex: 2.0+4.0i
+complex+frac: 2.5+2.0i
+frac*complex: 1.5+3.0i
+annot-int: 5.0+0.0i
+annot-frac: 1.5+0.0i
+frac-div: 0.25+0.0i
+neg-lit: -1.0+2.0i
+pow: -3.0+4.0i
+wrap+int: Wrap 3.5
+annot-wrap: Wrap 7.0
+wrap+frac: Wrap 1.75
+inc: 42
+===LIT-END===

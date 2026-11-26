@@ -32,7 +32,8 @@ implicit def numComplex = Num {
 } :: Num Complex;
 
 implicit def fractionalComplex = Fractional {
-    divide' = _complexDiv
+    divide' = _complexDiv,
+    fromRational' = lambda n d -> Complex (floatDiv (intToFloat n) (intToFloat d)) 0.0
 } :: Fractional Complex;
 
 def _complexExp (z :: Complex) =

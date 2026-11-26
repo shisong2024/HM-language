@@ -235,14 +235,17 @@ parseImportLineText file l0 =
         Nothing -> False
 
 parseFLit :: Parser E'
-parseFLit = withSpan $ FLit <$> lexeme (try floatLiteral <?> "float literal")
+parseFLit = withSpan $ lexeme (try floatLiteral <?> "float literal")
   where
     floatLiteral = do
         a <- some digitChar
         _ <- char '.'
         b <- some digitChar
         nextNotVar
-        return (read (a <> "." <> b) :: Double)
+        -- 同时保留精确的分子/分母，供重载到非 Float 类型时构造（如 Complex）。
+        let num = read (a <> b) :: Integer
+            den = 10 ^ length b
+        return (FLit (read (a <> "." <> b) :: Double) num den)
 
 parseILit :: Parser E'
 parseILit = withSpan $ ILit <$> lexeme (decimal <* nextNotVar <?> "integer literal")
@@ -378,7 +381,7 @@ parseParen tab = withSpan $ do
 negateLit :: E' -> Maybe E'
 negateLit = \case
     ILit n  -> Just (ILit (-n))
-    FLit d  -> Just (FLit (-d))
+    FLit d n den -> Just (FLit (-d) (-n) den)
     At sp x -> At sp <$> negateLit x
     _       -> Nothing
 
@@ -1173,7 +1176,9 @@ desugarE :: FieldTab -> E' -> Either Text E'
 desugarE tab = \case
     ImpHole i       -> Right (ImpHole i)
     ILit i          -> Right (ILit i)
-    FLit d          -> Right (FLit d)
+    FLit d n den    -> Right (FLit d n den)
+    NLit sc i       -> Right (NLit sc i)
+    RLit sc d n den -> Right (RLit sc d n den)
     BLit b          -> Right (BLit b)
     SLit s          -> Right (SLit s)
     Var n           -> Right (Var n)
@@ -1213,7 +1218,9 @@ ctorFields :: Maybe Span -> FieldTab -> Text -> Either Text [Text]
 ctorFields sp tab c =
     case sortOn (fiIdx . snd) [(f, fi) | (f, fis) <- M.toList tab, fi <- fis, fiCtor fi == c] of
         [] -> Left $ badSpan sp ("`" <> c <> "` is not a record constructor.")
-        fs -> Right (map fst fs)
+        -- 导入模块时字段表会 merge 出重复条目（同一 data/ctor/field）；去重，
+        -- 否则记录构造会按重复的 order 生成多份参数。
+        fs -> Right (nub (map fst fs))
 
 recBuild :: Maybe Span -> FieldTab -> Text -> E' -> Either Text E'
 recBuild sp tab rest a = case T.splitOn "@" rest of

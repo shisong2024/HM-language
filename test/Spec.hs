@@ -516,6 +516,20 @@ spec = do
     it "整数字面量落进非数值类型要报错" $
         runSrcP "if 1 then 2 else 3" `shouldSatisfy` hasTypeErrText "Type mismatch"
 
+    -- 字面量重载只在上下文已确定时生效；保留 MR：无注解的函数仍默认 Int。
+    it "字面量重载保留 MR：inc 仍推断为 Int -> Int" $ do
+        st <- okProgP "def inc x = x + 1;"
+        stmtType 0 st `shouldBe` "(Int -> Int)"
+
+    it "MR 的函数不接受 Float 字面量" $
+        case progRunP emptyProg "def inc x = x + 1;\ndef bad = inc 2.5;" of
+            Left msg -> msg `shouldSatisfy` T.isInfixOf "Type mismatch"
+            Right _  -> expectationFailure "期待 Type error"
+
+    it "小数字面量的类型是 Float（默认化）" $ do
+        st <- okProgP "def half = 1.5;"
+        stmtType 0 st `shouldBe` "Float"
+
     it "非字面量的 Int 与 Float 混用仍是类型错" $
         case progRunP emptyProg "def g (x :: Int) = x + 1;\ndef bad = g 1.5;" of
             Left msg -> msg `shouldSatisfy` T.isInfixOf "Type mismatch"

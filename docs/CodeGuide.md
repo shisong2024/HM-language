@@ -339,7 +339,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 
 `renameTypeRefs`（121）/`renameTypeRefStmt`（124）：按 `sBare`（裸名 → 规范名）把 `PCtor` 与 `TCon`（含参数、`TFunc` 效果行参数）改写为规范名；`Var` 不动（裸值由会话 env 的裸名条目解析）。在 `execBatch`、`checkTypesFile`、`doTypeOf` 进入 `expandProgram` 前调用。
 
-`floatifyLiterals`（-）：类型检查后用 span 类型表把 Float 位置的整数字面量改写成 `FLit`（数值字面量默认化的运行期定稿）。
+`elaborateLiterals`（TypeCheck.hs）：字面量定稿。类型检查后用 span 类型表把 `NLit`/`RLit` 消去——Int/Float 变常量（`ILit`/`FLit`），其它具体类型解析 `Num`/`Fractional` 字典并投影 `fromInt'`/`fromRational'`。按语句隔离错误（表达式记 `TyExpr`、def 记 `TyDefFailed`）。放在整批检查之后，避免 prelude 自举时解析自身字典。
 `resolveAliases`（-）/`resolveAliasStmt`（-）：源码层别名 → 规范模块名。只改写「单段别名 + 单段名字」（如 `T.foo`、`T.Table`）的形式，已经是规范名（含多个点）的引用不动；覆盖 `Var`、`PCtor`、`TCon`、effect 标签与 `Handle` 的效果名。模块体在 `qualifyProgram` 之前、顶层批在 `execBatch` 之前调用，保证模块内部依赖别名不会泄漏成公开类型身份。
 
 ---
@@ -645,7 +645,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 - **`ListLit es`**：递归推断各元素，`foldM` 逐一 `unify` 成同一类型 `a`，结果 `[a]`。
 - **`TupleLit es`**：递归各分量，组 `TTuple`。
 - **`BOpr o a b`**：只剩 `==/!=`（结构相等）。算术已移到 prelude：`+ - * / ^` 是 `Num`/`Fractional` 的普通函数，`^` 指数为 Int。
-- **数值字面量**：`ILit` 推断成 `Counter.numFlex` 里的柔性变量；泛化时排除其根（`flexRootsOf`），边界处由 `defaultAllFlexIn`/`flexCheck` 默认成 Int 或报告 `NumericLitMismatch`。
+- **数值字面量**：`ILit`/`FLit` 推断成 `Counter.numFlex`/`fracFlex` 里的柔性变量（+ `NLit`/`RLit` 中间节点）；泛化时排除其根（`flexRootsOf`），边界处由 `defaultAllFlexIn`/`flexCheck` 默认成 Int/Float；最终类型上的 `Num`/`Fractional` 实例由定稿阶段 `elaborateLiterals` 解析，失败报 `NumericLitMismatch`。
 - **`Let/StrictLet`** → `inferLet`（232）。
 - **`Handle`** → `inferHandler`（345）。
 - **`DictCall`** → `inferDictCall`（275）。

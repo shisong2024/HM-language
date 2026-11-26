@@ -141,6 +141,9 @@ if [ "${1:-}" = "--regen" ]; then
     # Number 家族（Float 聚合与数值排序）。
     actual test/numcols.txt | tr -d '\r' | sed -n '/===NUMCOLS-BEGIN===/,/===NUMCOLS-END===/p' > test/numcols.expected.txt
     echo "已重写 test/numcols.expected.txt（$(wc -l < test/numcols.expected.txt) 行，来自 test/numcols.txt）"
+    # 字面量重载（整数/小数落到 Complex 与自定义 Num 类型）。
+    actual test/lit-overload.txt | tr -d '\r' | sed -n '/===LIT-BEGIN===/,/===LIT-END===/p' > test/lit-overload.expected.txt
+    echo "已重写 test/lit-overload.expected.txt（$(wc -l < test/lit-overload.expected.txt) 行，来自 test/lit-overload.txt）"
 
 # 别名身份回归
     actual test/alias-id.txt | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' > test/alias-id.expected.txt
@@ -280,6 +283,21 @@ if [ -f test/numcols.txt ] && [ -f test/numcols.expected.txt ]; then
         diff -u test/numcols.expected.txt \
             <( { timeout 30 "$EXE" test/numcols.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
                | sed -n '/===NUMCOLS-BEGIN===/,/===NUMCOLS-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
+# 字面量重载：整数/小数按上下文落到 Complex / 自定义 Num·Fractional 类型。
+if [ -f test/lit-overload.txt ] && [ -f test/lit-overload.expected.txt ]; then
+    if diff -u test/lit-overload.expected.txt \
+        <( { timeout 30 "$EXE" test/lit-overload.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===LIT-BEGIN===/,/===LIT-END===/p' ) >/dev/null; then
+        echo "✓ 字面量重载（test/lit-overload.txt）"
+    else
+        echo "✗ 字面量重载 —— 与 test/lit-overload.expected.txt 不一致："
+        diff -u test/lit-overload.expected.txt \
+            <( { timeout 30 "$EXE" test/lit-overload.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===LIT-BEGIN===/,/===LIT-END===/p' ) | sed 's/^/    /'
         fail=1
     fi
 fi

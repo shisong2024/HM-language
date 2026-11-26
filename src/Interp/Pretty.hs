@@ -20,7 +20,9 @@ prettyBOpr opr = maybe "?" fst (find ((== opr) . snd) opTable)
 debugE' :: E' -> Text
 debugE' = \case
     ILit n -> pack (show n)
-    FLit d -> pack (show d)
+    FLit d _ _ -> pack (show d)
+    NLit _ n -> pack (show n)
+    RLit _ d _ _ -> pack (show d)
     BLit b -> pack (show b)
     SLit s -> quoted s
     Var t -> t

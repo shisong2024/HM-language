@@ -403,3 +403,17 @@ Number 聚合：`Data.Group` 保留 Int 与 Number(Float) 两套聚合（sum/cou
 基准：新增 `bench/`（2000 行 CSV 管线、fib 27、H_4000、1000 元素排序），`bench/run.sh` 记录墙钟与 `+RTS -s` 分配，基线见 `bench/results.md`；exe 开 `-rtsopts` 以便取分配统计（仍是默认 -O0）。
 
 验证：`cabal test` 357/0；`run-golden.sh` 全绿（新增/更新 `test/complex.txt`、`test/numcols.txt`、`test/pipeline.txt`）；`bench/run.sh` 四个基准均通过自校验。
+
+## DN-020：字面量重载——上下文适配（保留 MR，整数 + 小数）（2026-11-26）
+
+背景：Floating/Complex 之后，`z + 2`、`2 * z`、`z + 1.5` 仍不成立——字面量只能落 Int/Float。用户选择「上下文适配、保留 MR」：字面量在上下文已确定时可落到任意 `Num`/`Fractional` 类型，但无注解函数里的字面量变量不泛化（`def inc x = x + 1` 仍是 `Int -> Int`）；整数与小数都支持。
+
+推断与默认化：`FLit` 额外携带精确的分子/分母（parser 算 `digits / 10^小数位`）。`ILit` → `NLit IEnv Integer`（`Counter.numFlex` 柔性变量）；`FLit` → `RLit IEnv Double Int Int`（`fracFlex`）。字面量不再生成隐式约束：字典在定稿阶段才需要，否则 prelude 里 `numInt` 等实例的自身字面量会在编译它们自己时自引用。默认化带出目标类型：未决的整数根 → `Int`，小数根 → `Float`；整数与小数共享同一个根时优先 `Float`（Int 可无损进 Float）。
+
+定稿（TypeCheck.hs `elaborateLiterals`）：整批检查完后按 span → 最终类型表消去 `NLit`/`RLit`。`Int`/`Float` 变常量（`ILit`/`FLit`，快速路径与旧行为一致）；其它具体类型 `resolveWanted` 出 `Num T`/`Fractional T` 字典，用 `projectionExpr` 投影 `fromInt'`/`fromRational'` 现场构造（如 `fromInt @Complex 3`）。类型里还有自由变量（`let (a,b) = 1 in ...`）或找不到实例时报 `NumericLitMismatch`（保持旧文案与 span）。定稿错误按语句隔离：表达式记 `TyExpr (Left …)`、def 记 `TyDefFailed`，不拖垮整批。
+
+配套改动：`Fractional` ability 增加 `fromRational' :: Int -> Int -> a`（Float/Complex 实例：`floatDiv (intToFloat n) (intToFloat d)`）；顺带修了 `ctorFields` 的去重——导入模块时字段表 `unionWith (++)` 会产生重复的 FieldInfo，记录构造按重复 order 生成双份参数，导致 `Num { … }` 在带 `import` 的文件里报 `expected Int but got Wrap`。
+
+语义：`z + 2`、`2 * z`、`z + 1.5`、`1.5 * z`、`(5 :: Complex)`、`(1.5 :: Complex)` 全部成立；用户自定义 `Wrap`（只写 `Num`/`Fractional` 实例）同样支持 `w + 2`、`w + 0.25`、`(7 :: Wrap)`。限制：MR 不变（无注解函数默认 Int）；模式字面量仍只匹配 Int；函数类型/元组等无实例类型报 NumericLitMismatch。
+
+验证：`cabal test` 360/0（新增 MR 与小数默认化断言）；`run-golden.sh` 全绿（新增 `test/lit-overload.txt`：Complex + 自定义 Wrap + 默认化；基线/float 的 NumericLitMismatch span 更精确，已重生成）；`bench/run.sh` 四项成绩与 DN-019 基线持平（Int/Float 仍走常量快速路径）。

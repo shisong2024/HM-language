@@ -32,7 +32,9 @@ ability Num a = Num {
 };
 
 ability Fractional a = Fractional {
-    divide' :: a -> a -> a
+    divide' :: a -> a -> a,
+    -- used by overloaded decimal literals: numerator / denominator -> a
+    fromRational' :: Int -> Int -> a
 };
 
 ability Floating a = Floating {
@@ -103,7 +105,8 @@ implicit def numFloat = Num {
 } :: Num Float;
 
 implicit def fractionalFloat = Fractional {
-    divide' = floatDiv
+    divide' = floatDiv,
+    fromRational' = lambda n d -> floatDiv (intToFloat n) (intToFloat d)
 } :: Fractional Float;
 
 implicit def floatingFloat = Floating {

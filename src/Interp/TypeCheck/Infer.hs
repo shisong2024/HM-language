@@ -40,7 +40,7 @@ typeChecker env e = do
     r <- inferExpr env [] e
     defaultAllFlexIn (irType r) (irWanted r)
     st0 <- get
-    flexCheckAt (outerSpan e) (numFlex st0)
+    flexCheckAt (outerSpan e) (numFlex st0 `S.union` fracFlex st0)
     st <- get
     let ws = map (applyWanted (effTypeSub st)) (irWanted r)
     case ws of
@@ -78,12 +78,28 @@ inferExpr env ienv e = do
 
 inferExprCore :: Checker m => TEnv -> IEnv -> E' -> m InferRes
 inferExprCore env ienv e = case e of
-    ILit _ -> do
+    ILit n -> do
+        -- 字面量重载（上下文适配）：先给柔性变量，定稿阶段再按最终类型决定
+        -- Int 常量 / Float 常量 / fromInt' 字典调用。
         tv <- freshHole
         modify (\st -> st { numFlex = S.insert tv (numFlex st) })
-        return $ pureInfer e (TVar tv)
+        return $ pureInfer (NLit ienv n) (TVar tv)
 
-    FLit _ -> return $ pureInfer e TFloat
+    FLit d num den -> do
+        tv <- freshHole
+        modify (\st -> st { fracFlex = S.insert tv (fracFlex st) })
+        return $ pureInfer (RLit ienv d num den) (TVar tv)
+
+    -- 定稿前的中间节点理论上不会被重新推断；按字面量重新给柔性变量兜底。
+    NLit _ n -> do
+        tv <- freshHole
+        modify (\st -> st { numFlex = S.insert tv (numFlex st) })
+        return $ pureInfer (NLit ienv n) (TVar tv)
+
+    RLit _ d num den -> do
+        tv <- freshHole
+        modify (\st -> st { fracFlex = S.insert tv (fracFlex st) })
+        return $ pureInfer (RLit ienv d num den) (TVar tv)
 
     BLit _ -> return $ pureInfer e TBool
 
@@ -164,7 +180,7 @@ inferExprCore env ienv e = case e of
             wantedVs = S.unions (map (ftv . wtdType) (irWanted rr))
             ordinarySch = if irNow rr == emptyEff then
                 Forall (ftv (irType rr) `S.difference`
-                        (ftvTEnv env1 `S.union` wantedVs `S.union` numFlex stFlex `S.union` flexRootsOf stFlex)) [] (irType rr)
+                        (ftvTEnv env1 `S.union` wantedVs `S.union` numFlex stFlex `S.union` fracFlex stFlex `S.union` flexRootsOf stFlex)) [] (irType rr)
                 else Forall S.empty [] (irType rr)
         (sch, rhsIR, rhsWanted) <- case stripAt rhs of
             Lambda {} -> do
@@ -659,7 +675,7 @@ inferBindingGroupWithNotes annoate outer ienv ds = do
                         let r = applyInfer finalSu r0
                         defaultAllFlexIn (irType r) (irWanted r)
                         stN <- get
-                        flexCheck (numFlex stN)
+                        flexCheck (numFlex stN `S.union` fracFlex stN)
                         (sch, body) <- note n $ closeBinding (applyTEnv finalSu outer) (irType r) (irWanted r) (irExpr r) (irNow r)
                         return (n, sch, body)
                     return (finalSu, checked)
@@ -676,21 +692,6 @@ widenAnswer = \case
     TFunc a e b -> freshEff >>= \ex -> TFunc a (unionEff e ex) <$> widenAnswer b
     t -> return t
 
--- closeBinding 解隐式约束前：把约束里仍未定的数值字面量变量默认成 Int，
--- 否则 `show 5` 会在 α 未定时被当成歧义。
-defaultFlexInWanted :: Checker m => [Wanted] -> m ()
-defaultFlexInWanted ws = do
-    st <- get
-    let flex = flexRootsOf st
-        roots = [i | w <- ws, i <- S.toList (ftv (wtdType w))]
-        resolve i = case apply (effTypeSub st) (TVar i) of
-            TVar j -> Just j
-            _      -> Nothing
-        pending = S.fromList [j | i <- roots, Just j <- [resolve i], S.member j flex]
-    unless (S.null pending) $
-        modify (\c -> c { effTypeSub = M.union
-            (M.fromList [(j, TInt) | j <- S.toList pending]) (effTypeSub c) })
-
 closeBinding :: Checker m => TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
 closeBinding outer ty wanted body now = do
     -- def / 顶层表达式的边界：仍未定的数值字面量变量默认成 Int（do/let 内部不走这里）。
@@ -699,44 +700,53 @@ closeBinding outer ty wanted body now = do
 
 -- 柔性字的「根」：字面量变量经过统一可能指向另一个变量；
 -- 根集合用于默认化与泛化排除（避免把字面量共享到的参数变量泛化掉）。
+-- 整数与小数共用这个集合；默认成 Int 还是 Float 由 fracRootsOf 再区分。
 flexRootsOf :: Counter -> S.Set Int
 flexRootsOf st = S.fromList
-    [ j | i <- S.toList (numFlex st)
+    [ j | i <- S.toList (numFlex st `S.union` fracFlex st)
         , TVar j <- [apply (effTypeSub st) (TVar i)]
     ]
 
--- 数值字面量检查：给定的柔性变量里，未决的默认 Int，
--- 已经落到非数值具体类型的直接报错（例如 5 出现在需要 Bool 的位置）。
+-- 小数字面量的根：默认化目标是 Float；与整数共享根时以 Float 优先
+--（Int 可以无损进 Float，反过来不行）。
+fracRootsOf :: Counter -> S.Set Int
+fracRootsOf st = S.fromList
+    [ j | i <- S.toList (fracFlex st)
+        , TVar j <- [apply (effTypeSub st) (TVar i)]
+    ]
+
+-- 把 seeds 里仍未决的柔性根定下来：小数 → Float，其余 → Int。
+-- 落在具体类型上的字面量不在这里检查实例：定稿阶段解析 Num/Fractional 字典。
+defaultFlexSeeds :: Checker m => S.Set Int -> m ()
+defaultFlexSeeds seeds = do
+    st <- get
+    let resolve i = case apply (effTypeSub st) (TVar i) of
+            TVar j -> Just j
+            _      -> Nothing
+        flex = flexRootsOf st
+        frac = fracRootsOf st
+        pending = S.fromList [j | i <- S.toList seeds, Just j <- [resolve i], S.member j flex]
+        target j = if S.member j frac then TFloat else TInt
+    unless (S.null pending) $
+        modify (\c -> c { effTypeSub = M.union
+            (M.fromList [(j, target j) | j <- S.toList pending]) (effTypeSub c) })
+
+-- 柔性字面量检查 = 默认化（实例是否存在的问题留给定稿阶段报 NumericLitMismatch）。
 flexCheck :: Checker m => S.Set Int -> m ()
 flexCheck = flexCheckAt Nothing
 
 flexCheckAt :: Checker m => Maybe Span -> S.Set Int -> m ()
-flexCheckAt msp ids = do
-    st <- get
-    let res i = apply (effTypeSub st) (TVar i)
-        bad = [(i, t) | i <- S.toList ids, let t = res i, isBad t]
-        isBad t = case t of
-            TInt -> False; TFloat -> False; TVar _ -> False; _ -> True
-        pending = S.fromList [j | i <- S.toList ids, TVar j <- [res i], S.member j ids]
-    case bad of
-        (_ : _) -> throwError (Located msp (NumericLitMismatch (snd (head bad))) :: Located TypeError)
-        [] -> unless (S.null pending) $
-            modify (\c -> c { effTypeSub = M.union
-                (M.fromList [(j, TInt) | j <- S.toList pending]) (effTypeSub c) })
+flexCheckAt _msp ids = defaultFlexSeeds ids
 
--- 边界默认化：出现在类型或被求值约束里的柔性数值变量，未决 → Int。
+-- 边界默认化：出现在类型或被求值约束里的柔性数值变量，未决 → Int/Float。
 defaultAllFlexIn :: Checker m => T' -> [Wanted] -> m ()
-defaultAllFlexIn ty ws = do
-    st <- get
-    let flex = flexRootsOf st
-        vars = S.unions (ftv ty : map (ftv . wtdType) ws)
-        resolve i = case apply (effTypeSub st) (TVar i) of
-            TVar j -> Just j
-            _      -> Nothing
-        pending = S.fromList [j | i <- S.toList vars, Just j <- [resolve i], S.member j flex]
-    unless (S.null pending) $
-        modify (\c -> c { effTypeSub = M.union
-            (M.fromList [(j, TInt) | j <- S.toList pending]) (effTypeSub c) })
+defaultAllFlexIn ty ws =
+    defaultFlexSeeds (S.unions (ftv ty : map (ftv . wtdType) ws))
+
+-- 解隐式约束前：把约束里仍未定的字面量变量默认掉（否则 `show 5` 会歧义）。
+defaultFlexInWanted :: Checker m => [Wanted] -> m ()
+defaultFlexInWanted ws =
+    defaultFlexSeeds (S.unions (map (ftv . wtdType) ws))
 
 closeBindingWithOpen ::  Checker m => Set HoleId -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
 closeBindingWithOpen open outer ty0 wantedRaw body now = do
@@ -802,7 +812,7 @@ closeBindingWithOpen open outer ty0 wantedRaw body now = do
         relations = relevantRelations st genVars
         needed = S.unions [ftv ty, ftvPreds predicates, ftvEff callNow,
             S.unions [ftvEff a `S.union` ftvEff b | (a, b) <- relations]]
-            `S.difference` (ftvTEnv outer `S.union` numFlex st `S.union` flexRootsOf st)
+            `S.difference` (ftvTEnv outer `S.union` numFlex st `S.union` fracFlex st `S.union` flexRootsOf st)
         scheme = (Forall needed predicates ty)
             { sDictCall = if null hidden then emptyEff else callNow
             , sEffCs    = relations
