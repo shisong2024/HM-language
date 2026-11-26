@@ -1,6 +1,6 @@
--- M3 数据管线验收：CSV → 过滤 → 分组聚合 → 降序 → 写文件 → 读回。
+-- M3 数据管线验收：CSV → 过滤 → 分组聚合（Int + Number）→ 小数降序 → 写文件 → 读回。
 -- 输出只比对 ===PIPE-BEGIN===/===PIPE-END=== 之间的段落（run-golden.sh）。
--- fixture：test/sales.csv（含引号逗号、非法 amount）、test/bad.csv（参差行）。
+-- fixture：test/sales.csv（含引号逗号、非法 amount、price 小数列）、test/bad.csv（参差行）。
 
 import Data.Csv as C;
 import Data.Table as T;
@@ -21,12 +21,12 @@ def keepRow r = match amountOf r with
     | None -> false
     ;
 
-def avgCell g = match DG.avgIntCol 2 g with
+def avgCell g = match DG.avgNumberCol 4 g with
       Just n -> show n
     | None -> "-"
     ;
 
-def summaryRow g = [g.key, show (DG.countG g), show (DG.sumIntCol 2 g), avgCell g];
+def summaryRow g = [g.key, show (DG.countG g), show (DG.sumIntCol 2 g), show (DG.sumIntCol 3 g), avgCell g];
 
 def saveTable path tab = match E.runError (lambda u -> C.saveCsv path tab) with
       Left e -> "save-error: " ++ C.renderPipelineError e
@@ -52,8 +52,8 @@ match loaded with
     | Right raw -> do {
         filtered = T.filterRows keepRow raw;
         groups = DG.groupByCol 0 filtered;
-        summary0 = DG.groupsToTable ["region", "orders", "revenue", "avg"] summaryRow groups;
-        summary = T.sortByIntColumnDesc 2 summary0;
+        summary0 = DG.groupsToTable ["region", "orders", "revenue", "units", "avg_price"] summaryRow groups;
+        summary = T.sortByNumberColumnDesc 4 summary0;
         report = "# Sales report\n\n" ++ Report.renderMarkdown summary;
 
         putStrLn ("filtered-rows: " ++ show (T.nrows filtered));

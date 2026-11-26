@@ -48,7 +48,8 @@ cabal run interp -- example.txt
 - `Num a`：`+ - * negate abs signum fromInt (^)`；`^` 的指数是 `Int`（重复乘法的代价是任意 Num 类型都可实现）。
 - `Fractional a`：`(/)`（Float、Complex；Int 没有）。
 - Int 的除法/取模是普通函数 `div`/`mod`（向下取整，底层原语）。
-- `**`（真指数幂）与 `sqrt` 目前是 Float 专用函数；`Complex` 有 `Num`/`Fractional`/`Show` 实例与 `norm`，但还没有 `sqrt`/`**` 的通用 Floating 接口。
+- `Floating a`：`sqrt`、`exp`、`log`、`**`（字段 `sqrt'/exp'/log'/powF'`）——2026-11-26 起 `**`/`sqrt` 不再是 Float 专用。
+- `Complex`（`utils/Num/Complex.itr`）：`Complex { real, imagine }`，带 `Num`/`Fractional`/`Floating`/`Show` 实例与 `norm`；`sqrt z`、`exp z`、`log z`、`z ** n` 都走通用接口（极坐标实现），`show` 对负虚部输出 `1.0-2.0i` 这类形式。
 `Ord Float`/`Show Float` 已提供；转换与解析用 `toFloat`、`fromFloat`、`readFloat`。隐式字典由调用点自动补齐；实现层 auto 命名的**闭合**字典（如 `{num0 :: Num Int}`）在类型显示中被隐藏，泛型定义仍显示 `{num::Num a}`。
 
 ```text

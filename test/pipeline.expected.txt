@@ -3,19 +3,19 @@ filtered-rows: 7
 saved test/out/summary.csv
 saved test/out/report.md
 --- summary.csv ---
-region,orders,revenue,avg
-north,2,180,90
-west,3,180,60
-east,2,165,82
+region,orders,revenue,units,avg_price
+north,2,180,3,12.870000000000001
+east,2,165,5,8.375
+west,3,180,8,5.208333333333333
 
 --- report.md ---
 # Sales report
 
-| region | orders | revenue | avg |
-| --- | --- | --- | --- |
-| north | 2 | 180 | 90 |
-| west | 3 | 180 | 60 |
-| east | 2 | 165 | 82 |
+| region | orders | revenue | units | avg_price |
+| --- | --- | --- | --- | --- |
+| north | 2 | 180 | 3 | 12.870000000000001 |
+| east | 2 | 165 | 5 | 8.375 |
+| west | 3 | 180 | 8 | 5.208333333333333 |
 
 summary-roundtrip: PASS
 bad-csv: line 3: expected 2 columns, got 1

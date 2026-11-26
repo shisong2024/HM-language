@@ -1,0 +1,39 @@
+-- 基准：2000 行 CSV → 过滤 → 分组聚合（Int + Number）→ 小数降序 → 写 summary。
+-- 数据由 bench/gen-csv.sh 生成；amount 每 97 行坏一行（聚合应跳过）。
+
+import Data.Csv as C;
+import Data.Table as T;
+import Data.Group as DG;
+import Effects as E;
+
+def salesPath = "bench/data/sales-big.csv";
+def outPath = "bench/out/summary.csv";
+
+def keepRow r = match readInt (T.cellAt 2 r) with
+      Just n -> n > 0
+    | None -> false
+    ;
+
+def avgCell g = match DG.avgNumberCol 4 g with
+      Just n -> show n
+    | None -> "-"
+    ;
+
+def summaryRow g = [g.key, show (DG.countG g), show (DG.sumIntCol 2 g), show (DG.sumNumberCol 4 g), avgCell g];
+
+def saveTable path tab = match E.runError (lambda u -> C.saveCsv path tab) with
+      Left e -> "save-error: " ++ C.renderPipelineError e
+    | Right u -> "saved " ++ path
+    ;
+
+match E.runError (lambda u -> C.loadCsv salesPath) with
+      Left e -> putStrLn ("load-error: " ++ C.renderPipelineError e)
+    | Right raw -> do {
+        filtered = T.filterRows keepRow raw;
+        groups = DG.groupByCol 0 filtered;
+        summary0 = DG.groupsToTable ["region", "orders", "revenue", "price_sum", "avg_price"] summaryRow groups;
+        summary = T.sortByNumberColumnDesc 4 summary0;
+        putStrLn ("pipeline: rows=" ++ show (T.nrows filtered) ++ " groups=" ++ show (length groups));
+        putStrLn (saveTable outPath summary);
+        putStrLn ("top: " ++ show (T.column 0 summary));
+    };

@@ -22,5 +22,6 @@ putStrLn ("maxNumber: " ++ show (map (lambda g -> DG.maxNumberCol 1 g) gs));
 
 def nums = T.tableOf ["n"] [["10"], ["2.5"], ["x"], ["-3"], ["7"]];
 putStrLn ("num-sorted: " ++ show (T.column 0 (T.sortByNumberColumn 0 nums)));
+putStrLn ("num-sorted-desc: " ++ show (T.column 0 (T.sortByNumberColumnDesc 0 nums)));
 
 putStrLn "===NUMCOLS-END===";

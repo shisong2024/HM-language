@@ -1,0 +1,5 @@
+-- 基准：列表 map/排序（1000 个元素，近似随机排列）。
+
+def xs = map (lambda x -> mod (x * 37) 997) (range' 1 1001);
+
+putStrLn ("sorted-head = " ++ show (take 3 (sort xs)) ++ " len=" ++ show (length xs));

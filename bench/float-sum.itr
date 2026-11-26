@@ -1,0 +1,5 @@
+-- 基准：Float 算术 + 尾递归（调和级数 H_4000）。
+
+def go i n acc = if i > n then acc else go (i + 1) n (acc + 1.0 / intToFloat i);
+
+putStrLn ("h(4000) = " ++ show (go 1 4000 0.0));

@@ -1,0 +1,5 @@
+-- 基准：递归调用（fib 27 = 196418）。
+
+def fib n = if n < 2 then n else fib (n - 1) + fib (n - 2);
+
+putStrLn ("fib(27) = " ++ show (fib 27));

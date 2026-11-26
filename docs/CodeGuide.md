@@ -244,7 +244,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | 函数 | 详解 |
 |------|------|
 | `bindC`（11） | `Computation` 的 `>>=`。把上一步的结果喂给下一步函数；若上一步是 `Done v` 就继续，若是 `Failed/Request` 等则原样传播（短路）。这决定了「效应请求如何冒泡」。 |
-| `mapFailure`（20） | 给 `Failed` 分支附加 `Span`（源码位置），用于错误定位。递归下钻，保留结构。 |
+| `mapFailure`（20） | 给计算**头部**补 `Span`（源码位置），用于错误定位。不往 continuation 里递归下钻：每个节点都有自己的 `At`，深钻会让 span 在每次恢复时重新包一层 continuation，链长随执行步数增长、整体退化到 O(n²)。`Primitive`/`Request` 自带 `Maybe Span`，失败时由 `runC` 的 `atSource` 挂上。 |
 | `handleC`（33） | **深处理器核心**。签名：`handleC mkResume envMap ... effName opKey ... arms computation`。逻辑： |
 
 `handleC` 的具体实现（务必理解，这是代数效应的关键）：
@@ -267,7 +267,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 ### 6.1 入口与深度控制
 | 函数 | 详解 |
 |------|------|
-| `evalwDepth`（28） | 带深度守卫的求值。取当前 `rtDepth`，超过 `maxDepth`(=10000, 217) 抛 `RecursionLimited`。求值前后 `restoreDepth` 复位，用 `catchError` 保证出错也复位（避免深度泄漏到兄弟分支）。 |
+| `evalwDepth`（28） | 带深度守卫的求值。取当前 `rtDepth`，超过 `maxDepth`(=100000) 抛 `RecursionLimited`。求值前后 `restoreDepth` 复位，用 `catchError` 保证出错也复位（避免深度泄漏到兄弟分支）。 |
 | `eval`（39） | `ask >>= \env -> gets rtDepth >>= \d -> runC (evaluate env d e)`：拿环境和深度，跑 `evaluate` 得到 `Computation`，再 `runC` 驱动它。 |
 | `runC`（42）/`runCWith`（48） | 驱动 `Computation` 到 `V'`。`runC` 用 `defaultHost`；`runCWith` 接受自定义 host（处理 FileIO 等真实 IO）。遇到 `Request` 时调 host。 |
 | `defaultHost`（45） | 只处理 Console（putStr/putStrLn 记录成 `OutputEvent`）；其它效应请求报错。 |
@@ -315,7 +315,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `eqV/eqOp`（327/338） | 值的结构相等（`eqV` 返回 `Maybe Bool`，不同类型不可比时 `Nothing`）。 |
 | `paramName/explicitParams/implicitParams`（343-352） | 从 `[Param]` 取名字/显式参名/隐式参 (名,类型)。 |
 | `declBody`（354）/`defsOf`（357） | 取 `Decl` 的函数体 / 从语句抽出所有 `Def`。 |
-| `maxDepth`（217） | 递归深度上限 10000。 |
+| `maxDepth`（198） | 单条求值链的应用层数上限 100000。注意它统计的是**累计应用层数**（尾递归也累加），不是 Haskell 栈深：2000 行 CSV 的逐字符解析需要 >50000 步；失控递归仍会在 ~3 s / 77 MiB 处被拦住。 |
 
 ---
 

@@ -191,8 +191,11 @@ stripAt = \case
     AnnT e _ -> stripAt e
     e      -> e
 
+-- 计数的是「累计函数应用层数」，尾递归走完全程也会累加，
+-- 所以它实质是单条求值链的步数上限，不是 Haskell 栈深。
+-- 实测 2000 行 CSV 的逐字符解析需要 >50000 步，故取 100000。
 maxDepth :: Depth
-maxDepth = 10000
+maxDepth = 100000
 
 freeVars :: E' -> Set Text
 freeVars = \case

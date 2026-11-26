@@ -386,8 +386,20 @@ V1 可见性建议：导出本文件顶层值、类型、构造器、能力、�
 
 语言侧：`opTable` 只留 `== !=`（删除 `OArith/LitOpr/OpLt…`）；一元负号 `-e` 抽象为 `0 - e`（字面量仍直接折叠，并穿透 `At`，避免在 Num 实例里自引用）；新增原语 `intAdd/intMinus/intTimes/intNeg/intDiv/intMod/intPow`、`floatAdd/floatMinus/floatTimes/floatNeg/floatDiv/floatPow/floatSqrt/floatExp/floatLog/floatPowF`（`intDiv/intMod` 向下取整；除零/负指数沿用原错误；Float 走 IEEE）；`BOpr` 推断/求值只剩相等。
 
-prelude：`Num`/`Fractional` ability、`+ - * / ^ fromInt abs negate signum` 前缀函数与 fixity、`numInt/numFloat/numComplex/fractionalFloat/fractionalComplex` 实例；`div/mod/even/odd/gcd` 改为 Int 普通函数；`sum` 用 `fromInt 0` 保持多态；`_showInt` 改用整数原语；Complex 的 `pow'` 从恒等改为真正的整数幂，乘除复用 `_complexMul/_complexDiv`，`negate'/fromInt'/show` 修正。`**`/`sqrt` 仍是 Float 专用（Floating 接口待做）。
+prelude：`Num`/`Fractional` ability、`+ - * / ^ fromInt abs negate signum` 前缀函数与 fixity、`numInt/numFloat/numComplex/fractionalFloat/fractionalComplex` 实例；`div/mod/even/odd/gcd` 改为 Int 普通函数；`sum` 用 `fromInt 0` 保持多态；`_showInt` 改用整数原语；Complex 的 `pow'` 从恒等改为真正的整数幂，乘除复用 `_complexMul/_complexDiv`，`negate'/fromInt'/show` 修正。`**`/`sqrt` 此时仍是 Float 专用，Floating 接口见 DN-019。
 
 实现细节：算术 helper 的隐式参数是命名的，因此具体类型的约束会以 auto 命名隐藏参数进入 def scheme，调用点自动补；为减少噪音，`Pretty` 在显示层隐藏「auto 命名的**闭合**字典」（`{num0 :: Num Int}`），显式命名槽与开放约束仍显示。曾尝试在 def 边界直接解闭合 named 约束，但会与会话/递归 SCC 的预置 scheme 产生洞不一致（递归调用把字典当首参），已回退；相关测试迁移见 Spec。
 
 验证：`cabal test` 357/0；`run-golden.sh` 全绿（`test/expected.txt`、`test/float.txt`、`test/check-types.expected.json` 按新语义重生成；`test.txt` 的 `1/0` 改为 `div 1 0`）。测试基建：`runSrc`/`progSteps`/`okProg` 改为 prelude 起点（运算符不再是内置）；`test/check-types` 新增 `(+)` 的 span 类型。
+
+## DN-019：Floating/Complex 收尾、Number 聚合与求值性能（2026-11-26）
+
+Floating：prelude 增加 `ability Floating a = Floating { sqrt', log', exp', powF' }`，`sqrt/log/exp/(**)` 泛化为 `{f :: Floating a} =>`；Float 实例直连原语；Complex 移到 `utils/Num/Complex.itr`，用极坐标实现 exp/log/sqrt，`powF' = exp (y * log x)`。回归：`test/complex.txt`（norm、sqrt、exp、log、`z ^ 2`、正负虚部显示）。
+
+Number 聚合：`Data.Group` 保留 Int 与 Number(Float) 两套聚合（sum/count/avg/min/max）；`Data.Table` 增加 `sortByNumberColumn(Desc)`（`readFloat` 解析，非法值排最后）。`test/numcols.txt` 验收；数据管线 `test/sales.csv` 增加 price 小数列，summary 混用 `sumIntCol`（金额/数量）与 `sumNumberCol/avgNumberCol`（price），按 avg_price 小数降序排序。
+
+求值性能（重大）：profiling 显示 `mapFailure` 占 62% 分配——它把 span 递归映射进 continuation，`At` 节点层层重新包 continuation，链长随执行步数增长，整体 O(n²)。改为只给计算头部补 span（`Primitive`/`Request` 自带 `Maybe Span`，失败时 `runC.atSource` 挂上）：200 行 CSV 的 `loadCsv` 从 67 s / 188 GB 降到 1.3 s / 2.9 GB；fib 27 6.7→3.8 s，H_4000 6.8→0.7 s。深度守卫 `maxDepth` 10000→100000：计数器实为「累计应用层数」（尾递归也累加），2000 行 CSV 解析需要 >50000 步；失控递归仍在 ~3 s / 77 MiB 被 `Recursion Limited` 拦住（golden 体检超时相应放宽到 15 s）。
+
+基准：新增 `bench/`（2000 行 CSV 管线、fib 27、H_4000、1000 元素排序），`bench/run.sh` 记录墙钟与 `+RTS -s` 分配，基线见 `bench/results.md`；exe 开 `-rtsopts` 以便取分配统计（仍是默认 -O0）。
+
+验证：`cabal test` 357/0；`run-golden.sh` 全绿（新增/更新 `test/complex.txt`、`test/numcols.txt`、`test/pipeline.txt`）；`bench/run.sh` 四个基准均通过自校验。
