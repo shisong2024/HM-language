@@ -133,10 +133,14 @@ if [ "${1:-}" = "--regen" ]; then
     # pipeline 同样只固化标记区间
     actual test/pipeline.txt | sed -n '/===PIPE-BEGIN===/,/===PIPE-END===/p' > test/pipeline.expected.txt
     echo "已重写 test/pipeline.expected.txt（$(wc -l < test/pipeline.expected.txt) 行，来自 test/pipeline.txt）"
-    # Number 家族（Float 聚合）
-    actual test/numcols.txt | sed -n '/===NUMCOLS-BEGIN===/,/===NUMCOLS-END===/p' > test/numcols.expected.txt
+    # Floating + Complex（sqrt/exp/log/**，Complex 算术与显示）。
+    actual test/complex.txt | tr -d '\r' | sed -n '/===COMPLEX-BEGIN===/,/===COMPLEX-END===/p' > test/complex.expected.txt
+    echo "已重写 test/complex.expected.txt（$(wc -l < test/complex.expected.txt) 行，来自 test/complex.txt）"
+    # Number 家族（Float 聚合与数值排序）。
+    actual test/numcols.txt | tr -d '\r' | sed -n '/===NUMCOLS-BEGIN===/,/===NUMCOLS-END===/p' > test/numcols.expected.txt
     echo "已重写 test/numcols.expected.txt（$(wc -l < test/numcols.expected.txt) 行，来自 test/numcols.txt）"
-    # 别名身份回归
+
+# 别名身份回归
     actual test/alias-id.txt | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' > test/alias-id.expected.txt
     echo "已重写 test/alias-id.expected.txt（$(wc -l < test/alias-id.expected.txt) 行，来自 test/alias-id.txt）"
 
@@ -248,13 +252,32 @@ fi
 # Float 与数值字面量（标量类型、默认化、do 共享、显示/解析/限制）。
 check test/float.txt test/float.expected.txt "Float 与数值字面量（test/float.txt）"
 
+# Floating + Complex（sqrt/exp/log/**，Complex 算术与显示）。
+if [ -f test/complex.txt ] && [ -f test/complex.expected.txt ]; then
+    if diff -u test/complex.expected.txt \
+        <( { timeout 30 "$EXE" test/complex.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===COMPLEX-BEGIN===/,/===COMPLEX-END===/p' ) >/dev/null; then
+        echo "✓ Floating + Complex（test/complex.txt）"
+    else
+        echo "✗ Floating + Complex —— 与 test/complex.expected.txt 不一致："
+        diff -u test/complex.expected.txt \
+            <( { timeout 30 "$EXE" test/complex.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===COMPLEX-BEGIN===/,/===COMPLEX-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
 # Number 家族（Float 聚合）与数值排序。
 if [ -f test/numcols.txt ] && [ -f test/numcols.expected.txt ]; then
-    if diff -u test/numcols.expected.txt         <( { timeout 30 "$EXE" test/numcols.txt < /dev/null 2>&1 || true; } | tr -d ''            | sed -n '/===NUMCOLS-BEGIN===/,/===NUMCOLS-END===/p' ) >/dev/null; then
+    if diff -u test/numcols.expected.txt \
+        <( { timeout 30 "$EXE" test/numcols.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===NUMCOLS-BEGIN===/,/===NUMCOLS-END===/p' ) >/dev/null; then
         echo "✓ Number 家族（test/numcols.txt）"
     else
         echo "✗ Number 家族 —— 与 test/numcols.expected.txt 不一致："
-        diff -u test/numcols.expected.txt             <( { timeout 30 "$EXE" test/numcols.txt < /dev/null 2>&1 || true; } | tr -d ''                | sed -n '/===NUMCOLS-BEGIN===/,/===NUMCOLS-END===/p' ) | sed 's/^/    /'
+        diff -u test/numcols.expected.txt \
+            <( { timeout 30 "$EXE" test/numcols.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===NUMCOLS-BEGIN===/,/===NUMCOLS-END===/p' ) | sed 's/^/    /'
         fail=1
     fi
 fi

@@ -1,0 +1,19 @@
+-- Floating + Complex 验收（marker 内是显式 putStrLn(show ...) 的结果）。
+import Num.Complex as C;
+
+putStrLn "===COMPLEX-BEGIN===";
+
+def z = C.Complex 3.0 4.0;
+
+putStrLn (show (C.norm z));
+putStrLn (show (sqrt z));
+putStrLn (show (sqrt 2.0));
+putStrLn (show (2.0 ** 0.5));
+putStrLn (show (exp (C.Complex 0.0 0.0)));
+putStrLn (show (log (C.Complex 1.0 0.0)));
+putStrLn (show (z ^ 2));
+putStrLn (show (z + C.Complex 1.0 1.0));
+putStrLn (show ((z * z) / z));
+putStrLn (show (C.Complex 1.0 (-2.0)));
+
+putStrLn "===COMPLEX-END===";
