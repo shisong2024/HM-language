@@ -417,3 +417,11 @@ Number 聚合：`Data.Group` 保留 Int 与 Number(Float) 两套聚合（sum/cou
 语义：`z + 2`、`2 * z`、`z + 1.5`、`1.5 * z`、`(5 :: Complex)`、`(1.5 :: Complex)` 全部成立；用户自定义 `Wrap`（只写 `Num`/`Fractional` 实例）同样支持 `w + 2`、`w + 0.25`、`(7 :: Wrap)`。限制：MR 不变（无注解函数默认 Int）；模式字面量仍只匹配 Int；函数类型/元组等无实例类型报 NumericLitMismatch。
 
 验证：`cabal test` 360/0（新增 MR 与小数默认化断言）；`run-golden.sh` 全绿（新增 `test/lit-overload.txt`：Complex + 自定义 Wrap + 默认化；基线/float 的 NumericLitMismatch span 更精确，已重生成）；`bench/run.sh` 四项成绩与 DN-019 基线持平（Int/Float 仍走常量快速路径）。
+
+## DN-021：隐式候选与导入选择（2026-11-26 修复）
+
+问题（用户实测）：`import Num.Complex (Complex, i) unqualified; 1 + i` 报 `No implicit value of type Num Num.Complex.Complex`。文档 §9.3 的约定是「隐式候选默认随模块自动导入，可用 `hiding (名字)` 排除」，但 `applyImportSel` 的正选择用 `restrictTo` 把 sTEnv/sEnv 收窄到选中名，连 `implicit def` 的定义本体也删掉了；`sImp` 里仍留着候选名，搜索「看得到名字、查不到绑定」。
+
+修复（app/Main.hs）：①正选择保留 `meImps` 里的（限定）隐式候选，只收窄普通值；②`hiding` 改为按限定名过滤 `sImp`（此前按裸名过滤，而 sImp 存的是规范名，实际只靠删 sTEnv 间接生效，留下悬空候选）；③`restrictExportsByList` 现在按模块头的导出列表裁剪 `meImps`——implicit def 也是本模块声明的名字，未列出就不导出（§9.3），正选择则在导出集合内把它们全部带上。
+
+验证：REPL 实测 `1 + i` → `Complex 1.0 1.0`、`i + 1.5` → `Complex 1.5 1.0`；`import Num.Complex as C hiding (numComplex)` 后 `1 + C.i` 正确报 NoImplicit，`show C.i` 仍可用；`import Data.Map (empty)` 下 `Map.insert` 仍 unbound。golden 新增 `test/modsel-imp.txt`（只选 `Complex` 类型 + 依赖自动导入的 Num/Fractional/Show 做运算）。

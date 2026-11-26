@@ -1,0 +1,16 @@
+-- 选择性导入仍自动带上模块的隐式候选（§9.3）；正选择只收窄普通值。
+-- 回归：restrictTo 曾把 implicit def 的定义从视图里删掉，`+`/`*` 于是报
+-- “No implicit value of type Num Num.Complex.Complex”。
+import Num.Complex (Complex) unqualified;
+
+putStrLn "===MODSELIMP-BEGIN===";
+
+def z = Complex 1.0 2.0;
+
+putStrLn (show (z + 3));
+putStrLn (show (2 * z));
+putStrLn (show (z + 1.5));
+putStrLn (show (1.5 * z));
+putStrLn (show (Complex 0.0 1.0 + Complex 1.0 0.0));
+
+putStrLn "===MODSELIMP-END===";

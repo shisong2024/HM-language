@@ -1,0 +1,7 @@
+===MODSELIMP-BEGIN===
+4.0+2.0i
+2.0+4.0i
+2.5+2.0i
+1.5+3.0i
+1.0+1.0i
+===MODSELIMP-END===

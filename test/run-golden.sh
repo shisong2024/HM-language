@@ -144,6 +144,9 @@ if [ "${1:-}" = "--regen" ]; then
     # 字面量重载（整数/小数落到 Complex 与自定义 Num 类型）。
     actual test/lit-overload.txt | tr -d '\r' | sed -n '/===LIT-BEGIN===/,/===LIT-END===/p' > test/lit-overload.expected.txt
     echo "已重写 test/lit-overload.expected.txt（$(wc -l < test/lit-overload.expected.txt) 行，来自 test/lit-overload.txt）"
+    # 选择性导入仍带隐式候选（§9.3 回归）。
+    actual test/modsel-imp.txt | tr -d '\r' | sed -n '/===MODSELIMP-BEGIN===/,/===MODSELIMP-END===/p' > test/modsel-imp.expected.txt
+    echo "已重写 test/modsel-imp.expected.txt（$(wc -l < test/modsel-imp.expected.txt) 行，来自 test/modsel-imp.txt）"
 
 # 别名身份回归
     actual test/alias-id.txt | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' > test/alias-id.expected.txt
@@ -283,6 +286,21 @@ if [ -f test/numcols.txt ] && [ -f test/numcols.expected.txt ]; then
         diff -u test/numcols.expected.txt \
             <( { timeout 30 "$EXE" test/numcols.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
                | sed -n '/===NUMCOLS-BEGIN===/,/===NUMCOLS-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
+# 选择性导入仍自动带上模块的隐式候选（§9.3）。
+if [ -f test/modsel-imp.txt ] && [ -f test/modsel-imp.expected.txt ]; then
+    if diff -u test/modsel-imp.expected.txt \
+        <( { timeout 30 "$EXE" test/modsel-imp.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===MODSELIMP-BEGIN===/,/===MODSELIMP-END===/p' ) >/dev/null; then
+        echo "✓ 选择性导入 × 隐式候选（test/modsel-imp.txt）"
+    else
+        echo "✗ 选择性导入 × 隐式候选 —— 与 test/modsel-imp.expected.txt 不一致："
+        diff -u test/modsel-imp.expected.txt \
+            <( { timeout 30 "$EXE" test/modsel-imp.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===MODSELIMP-BEGIN===/,/===MODSELIMP-END===/p' ) | sed 's/^/    /'
         fail=1
     fi
 fi

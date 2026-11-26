@@ -911,6 +911,8 @@ restrictExportsByList a denv keep ex =
        , meSyns   = keepOwn (meSyns ex) keepSet
        , meFix    = S.intersection (meFix ex) keepSet
        , meOps    = S.intersection (meOps ex) keepOps
+       -- 隐式候选也是本模块声明的名字：没列进导出列表就不导出（§9.3）。
+       , meImps   = S.intersection (meImps ex) keep'
        }
   where
     q n = if isOpName n then n else a <> "." <> n
@@ -925,22 +927,26 @@ restrictExportsByList a denv keep ex =
     keepOwn s ks = S.filter (\n -> not (own n) || n `S.member` ks) s
 
 -- 选择性 / hiding：把模块视图进一步限制到选中或排除的（限定）值；implicit 只受 hiding 影响。
+-- 正选择必须保留 implicit def 的定义本体：搜索空间（sImp）里仍有它们，
+-- 若把 sTEnv/sEnv 里的绑定删了，`1 + i` 之类会报「No implicit value」。
 applyImportSel :: ImportDecl -> ModuleRef -> Session -> Session
 applyImportSel d ref view = case importSel d of
     Just sel -> restrictTo (S.fromList [a <> "." <> n | n <- sel]) view
     Nothing -> case importHiding d of
-        Just hid -> restrictOut (S.fromList [a <> "." <> n | n <- hid]) hid view
+        Just hid -> restrictOut (S.fromList [a <> "." <> n | n <- hid]) view
         Nothing -> view
   where
     a = mrName ref
+    -- meImps 里已是限定名（模块批的隐式候选按规范名存储）。
+    imps = meImps (mrExports ref)
     restrictTo ks v = v
-        { sTEnv = M.filterWithKey (\k _ -> k `S.member` ks) (sTEnv v)
-        , sEnv  = M.filterWithKey (\k _ -> k `S.member` ks) (sEnv v)
+        { sTEnv = M.filterWithKey (\k _ -> k `S.member` ks || k `S.member` imps) (sTEnv v)
+        , sEnv  = M.filterWithKey (\k _ -> k `S.member` ks || k `S.member` imps) (sEnv v)
         }
-    restrictOut ksQs hid v = v
+    restrictOut ksQs v = v
         { sTEnv = M.filterWithKey (\k _ -> not (k `S.member` ksQs)) (sTEnv v)
         , sEnv  = M.filterWithKey (\k _ -> not (k `S.member` ksQs)) (sEnv v)
-        , sImp  = filter (`notElem` hid) (sImp v)
+        , sImp  = filter (`notElem` ksQs) (sImp v)
         }
 
 -- 裸名导入 vs 本文件自身定义 → duplicate。import 先于 body 应用，
