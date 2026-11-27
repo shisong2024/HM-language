@@ -46,6 +46,8 @@ cabal run interp -- example.txt
 
 重载沿用 MR 风格的单态默认化：无注解函数里与参数共享的字面量变量不泛化，`def inc x = x + 1` 仍是 `Int -> Int`（传 `2.5` 是类型错）；要把字面量落到别的类型，需要上下文已确定（参数/返回值标注、构造子字段、`::` 注解）。落到没有对应实例的类型时报 `NumericLitMismatch`（如 `if 1 then ...`、`1 2`）；定稿阶段找不到字典也归到这个错误。
 
+默认化也会看已有约束：类型被 `Fractional`/`Floating` 约束要求时，未定的字面量变量默认 `Float`（`2 / 3`、`sqrt 2` 都得到 `Float`），否则整数默认 `Int`。def 类型里**闭合且本环境没有候选**的字典约束不会被隐藏（如 `{fractional0 :: Fractional Int} => …`），能自动补齐的闭合字典仍然隐藏。
+
 算术（2026-11-25 起）由 prelude 的 ability 承担，不再内建：
 - `Num a`：`+ - * negate abs signum fromInt (^)`；`^` 的指数是 `Int`（重复乘法的代价是任意 Num 类型都可实现）。
 - `Fractional a`：`(/)` 与 `fromRational'`（字段，`Int -> Int -> a`；小数字面量重载时用分子/分母构造）；Float、Complex，Int 没有。

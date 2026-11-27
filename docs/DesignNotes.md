@@ -425,3 +425,13 @@ Number 聚合：`Data.Group` 保留 Int 与 Number(Float) 两套聚合（sum/cou
 修复（app/Main.hs）：①正选择保留 `meImps` 里的（限定）隐式候选，只收窄普通值；②`hiding` 改为按限定名过滤 `sImp`（此前按裸名过滤，而 sImp 存的是规范名，实际只靠删 sTEnv 间接生效，留下悬空候选）；③`restrictExportsByList` 现在按模块头的导出列表裁剪 `meImps`——implicit def 也是本模块声明的名字，未列出就不导出（§9.3），正选择则在导出集合内把它们全部带上。
 
 验证：REPL 实测 `1 + i` → `Complex 1.0 1.0`、`i + 1.5` → `Complex 1.5 1.0`；`import Num.Complex as C hiding (numComplex)` 后 `1 + C.i` 正确报 NoImplicit，`show C.i` 仍可用；`import Data.Map (empty)` 下 `Map.insert` 仍 unbound。golden 新增 `test/modsel-imp.txt`（只选 `Complex` 类型 + 依赖自动导入的 Num/Fractional/Show 做运算）。
+
+## DN-022：Fractional/Floating 约束下的默认化 + 闭合字典的诚实显示（2026-11-27）
+
+问题（用户用自建 `Num.Ratio` 实测）：`2 / 3` 报 `No implicit value of type Fractional Int`；`def _toFloat (x :: Ratio) = x.n / x.d;` 回显成 `Ratio -> Int`，到调用点才报缺 `Fractional Int`。
+
+① **默认化看约束**：此前只按字面量种类默认（整数 Int / 小数 Float），没看已有约束。`2 / 3` 的类型变量明明带着 `Fractional a`，仍先默认 Int，随后必然找不到实例。现在 `defaultFlexSeeds` 收集 `Fractional`/`Floating` 约束涉及的根，优先默认 `Float`（对应 Haskell 默认 `Double` 的规则）。`2 / 3` → Float `0.666…`，`sqrt 2` → `1.414…`，`def half x = x / 2` → `Float -> Float`；只有 `Num` 约束时仍默认 Int（`5 + 2` 不变）。
+
+② **闭合且无候选的字典要看得见**：`(/)` 的隐式槽是命名的，`closeBinding` 对闭合命名 want 一律延迟；分组后成为 AutoImplicit 闭合谓词，而显示层（DN-018）默认隐藏闭合 auto 字典。`Fractional Int` 在本环境没有候选时，def 类型看起来是纯函数，却在调用点必然失败。现在 `closeBindingWithOpen` 对「闭合、无自由变量」的隐藏谓词做一次解析探测：能解析（`Num Int`、`Show Float` 等）保持隐藏；解析不出来则改成命名谓词，类型里显式显示 `{fractional0 :: Fractional Int} => …`，与 `:t` 的接口显示一致。
+
+验证：`cabal test` 363/0（新增 `2 / 3`、`sqrt 2`、`half` 类型、`{Fractional Foo}` 可见三项断言）；`run-golden.sh` 全绿（基线无变化）。用户侧的正确写法是 `toFloat x.n / toFloat x.d`，或在 `Ratio` 模块里补齐 `Num`/`Fractional` 实例后写 `(2 / 3 :: Ratio)`。

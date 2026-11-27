@@ -530,6 +530,21 @@ spec = do
         st <- okProgP "def half = 1.5;"
         stmtType 0 st `shouldBe` "Float"
 
+    -- 默认化遇到 Fractional/Floating 约束时选 Float（Haskell 默认 Double 的同款规则）：
+    -- 不再先默认 Int 再报「缺 Fractional Int」。
+    it "Fractional 约束下默认 Float（/ 与 sqrt）" $ do
+        runSrcP "2 / 3" `shouldBe` Ok "Float" "0.6666666666666666"
+        runSrcP "sqrt 2" `shouldBe` Ok "Float" "1.4142135623730951"
+
+    it "参数函数在 Fractional 约束下也默认 Float" $ do
+        st <- okProgP "def half x = x / 2;"
+        stmtType 0 st `shouldBe` "(Float -> Float)"
+
+    -- 闭合且本环境无候选的字典不能装成“纯函数”藏起来：类型里要看得见。
+    it "闭合且无候选的字典约束显示在 def 类型里" $ do
+        st <- okProgP "data Foo = Foo;\ndef bad (x :: Foo) = x / x;"
+        stmtType 1 st `shouldSatisfy` T.isInfixOf "Fractional Foo"
+
     it "非字面量的 Int 与 Float 混用仍是类型错" $
         case progRunP emptyProg "def g (x :: Int) = x + 1;\ndef bad = g 1.5;" of
             Left msg -> msg `shouldSatisfy` T.isInfixOf "Type mismatch"

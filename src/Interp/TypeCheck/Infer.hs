@@ -715,18 +715,27 @@ fracRootsOf st = S.fromList
         , TVar j <- [apply (effTypeSub st) (TVar i)]
     ]
 
--- 把 seeds 里仍未决的柔性根定下来：小数 → Float，其余 → Int。
+-- 把 seeds 里仍未决的柔性根定下来：小数 → Float（整数与小数共享根时同样 Float），
+-- 被 Fractional/Floating 约束涉及的根也 → Float（Haskell 默认 Double 的同款规则：
+-- `2 / 3`、`sqrt 2` 不该先默认成 Int 再报“缺 Fractional Int”）。其余 → Int。
 -- 落在具体类型上的字面量不在这里检查实例：定稿阶段解析 Num/Fractional 字典。
-defaultFlexSeeds :: Checker m => S.Set Int -> m ()
-defaultFlexSeeds seeds = do
+defaultFlexSeeds :: Checker m => [Wanted] -> S.Set Int -> m ()
+defaultFlexSeeds ws seeds = do
     st <- get
-    let resolve i = case apply (effTypeSub st) (TVar i) of
+    let sub = effTypeSub st
+        resolve i = case apply sub (TVar i) of
             TVar j -> Just j
             _      -> Nothing
         flex = flexRootsOf st
         frac = fracRootsOf st
+        ctx = S.fromList
+            [ j | w <- ws
+                , TCon cls [t] <- [apply sub (wtdType w)]
+                , cls == "Fractional" || cls == "Floating"
+                , TVar j <- [apply sub t]
+            ]
         pending = S.fromList [j | i <- S.toList seeds, Just j <- [resolve i], S.member j flex]
-        target j = if S.member j frac then TFloat else TInt
+        target j = if S.member j frac || S.member j ctx then TFloat else TInt
     unless (S.null pending) $
         modify (\c -> c { effTypeSub = M.union
             (M.fromList [(j, target j) | j <- S.toList pending]) (effTypeSub c) })
@@ -736,17 +745,17 @@ flexCheck :: Checker m => S.Set Int -> m ()
 flexCheck = flexCheckAt Nothing
 
 flexCheckAt :: Checker m => Maybe Span -> S.Set Int -> m ()
-flexCheckAt _msp ids = defaultFlexSeeds ids
+flexCheckAt _msp ids = defaultFlexSeeds [] ids
 
 -- 边界默认化：出现在类型或被求值约束里的柔性数值变量，未决 → Int/Float。
 defaultAllFlexIn :: Checker m => T' -> [Wanted] -> m ()
 defaultAllFlexIn ty ws =
-    defaultFlexSeeds (S.unions (ftv ty : map (ftv . wtdType) ws))
+    defaultFlexSeeds ws (S.unions (ftv ty : map (ftv . wtdType) ws))
 
 -- 解隐式约束前：把约束里仍未定的字面量变量默认掉（否则 `show 5` 会歧义）。
 defaultFlexInWanted :: Checker m => [Wanted] -> m ()
 defaultFlexInWanted ws =
-    defaultFlexSeeds (S.unions (map (ftv . wtdType) ws))
+    defaultFlexSeeds ws (S.unions (map (ftv . wtdType) ws))
 
 closeBindingWithOpen ::  Checker m => Set HoleId -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
 closeBindingWithOpen open outer ty0 wantedRaw body now = do
@@ -797,8 +806,22 @@ closeBindingWithOpen open outer ty0 wantedRaw body now = do
         hiddenSolutions =
             [(wtdHole w, Var pri) | (_, pri, _, ws) <- hidden, w <- ws]
         solved = M.fromList ([(h, c) | (_, h, c) <- concreteSolutions] <> hiddenSolutions)
-        predicates = [pred' | (pred', _, _, _) <- hidden]
         captured = [(n, c) | (Just n, _, c) <- concreteSolutions]
+
+    -- 闭合字典能从本模块环境解析的，照旧当实现细节隐藏；解析不出来的
+    --（例如 Int 上的 Fractional）说明必须由调用方自备，别把 def 类型
+    -- 显示成无约束的纯函数——`:t` 会露出来，回显也必须一致。
+    predicates <- forM hidden $ \(pred', _, _, ws) -> do
+        let t = predType pred'
+        if isClosedType t && not (null ws)
+            then do
+                ok <- (resolveWanted outer (head ws) >> pure True)
+                          `catchError` \_ -> pure False
+                return $ if ok then pred' else case pred' of
+                    -- 保留生成的名字（与 :t 的显示一致），但改成命名槽 → 类型里可见。
+                    AutoImplicit n t' -> NameImplicit n t'
+                    p                 -> p
+            else return pred'
 
     body' <- case fillHoles (M.union solved (M.fromList [(h, ImpHole h) | h <- S.toList open])) body of
         Left h  -> throwError $ case [w | w <- concreteWs, wtdHole w == h] of
