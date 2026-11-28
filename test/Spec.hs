@@ -556,6 +556,24 @@ spec = do
             Left msg -> msg `shouldSatisfy` T.isInfixOf "Type mismatch"
             Right _  -> expectationFailure "期待 Type error"
 
+    -- 内层边界（let）不得替外层绑定做默认化：字段投影的行约束 `{f : v | r}`
+    -- 把 v 连到环境里的 r，v 就不是本边界的新变量。少了这条，实例体里
+    -- 一个 let 会把 Floating (Dual a) 塌成 Floating (Dual Float)。
+    it "let 不把外层变量的数值约束默认掉" $ do
+        st <- okProgP "data Dual a = Dual { primal :: a, tangent :: a };\n\
+            \def sq x = let b = x.primal ** x.primal in Dual b b;"
+        stmtType 1 st `shouldBe`
+            "Forall a0 a1. {floating0 :: Floating a0, {primal : a0 | a1}} => (a1 -> Dual a0)"
+
+    it "实例体里的 let 之后仍是泛化实例" $ do
+        st <- okProgP "data Dual a = Dual { primal :: a, tangent :: a };\n\
+            \implicit def floatingDual = Floating { sqrt' = lambda x -> x\
+            \, log' = lambda x -> x, exp' = lambda x -> x\
+            \, powF' = lambda x y -> let b = x.primal ** y.primal in Dual b b }\
+            \ :: Floating (Dual a);"
+        stmtType 1 st `shouldBe`
+            "Forall a0. {floating0 :: Floating a0} => Floating (Dual a0)"
+
   -------------------------------------------------------------------------
   describe "整数是 Integer，不是机器字" $ do
 

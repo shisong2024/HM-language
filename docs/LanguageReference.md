@@ -2,7 +2,7 @@
 
 更新：2026-11-24。主版本基线为 HEAD `9e56a12`；具体边界见[文档入口](README.md)。未来方案与决策见 [Design Notes](DesignNotes.md)。
 
-主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float、数值字面量重载与 Num/Fractional/Floating 数值塔（prelude）。当前源码：`cabal build`、`cabal test`（360 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
+主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float、数值字面量重载与 Num/Fractional/Floating 数值塔（prelude）。当前源码：`cabal build`、`cabal test`（366 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
 
 第 6、7 节描述 ability/固定 effect 基础版。第 10 节的参数化 effect/handler/do 也已进入主源码，`cabal run interp` 直接支持；[36](../TODO/36-参数化Effect与深层Handler完整代码.md) 保留其完整代码、原理与验证记录。
 
@@ -47,6 +47,8 @@ cabal run interp -- example.txt
 字面量的泛化（2026-11-28，DN-023）：**有参数**的 def 里的字面量随参数泛化——`def inc x = x + 1` 是 `Num a => a -> a`，`def half x = x / 2` 是 `(Fractional a, Num a) => a -> a`，`inc 2.5` 与 `half 3` 都成立；`implicit def` 实例体里可以按字段类型直接写字面量（如 `Dual a` 的 `Num` 实例里写 `0`）。**无参** def、let/do 绑定与顶层表达式仍是 MR：默认化按约束选类型（`Num` → Int，`Fractional`/`Floating` → Float），`def x = 1 + 0.5` 是 Float、`def n = 5` 是 Int。落到没有对应实例的类型时报 `NumericLitMismatch`（如 `if 1 then ...`、`1 2`）。
 
 默认化也会看已有约束：类型被 `Fractional`/`Floating` 约束要求时，未定的字面量变量默认 `Float`（`2 / 3`、`sqrt 2` 都得到 `Float`），否则整数默认 `Int`。def 类型里**闭合且本环境没有候选**的字典约束不会被隐藏（如 `{fractional0 :: Fractional Int} => …`），能自动补齐的闭合字典仍然隐藏。
+
+内层边界不替外层做主（2026-11-28，DN-024）：`let`/`strict let` 这类中间边界只默认化**自己新引入**的柔性变量；凡与外层绑定变量相连的约束（含字段投影的行约束 `{f : v | r}` 把 `v` 连到 `r`）都原样上抛给外层 def 泛化。所以实例体里写 `let base = x.primal ** y.primal in …` 不会把 `Floating (Dual a)` 塌成 `Floating (Dual Float)`。`:t 名字` 现在直接回显该绑定的 scheme（与 `def` 回显一致），不再因默认化显示成单态。
 
 算术（2026-11-25 起）由 prelude 的 ability 承担，不再内建：
 - `Num a`：`+ - * negate abs signum fromInt (^)`；`^` 的指数是 `Int`（重复乘法的代价是任意 Num 类型都可实现）。

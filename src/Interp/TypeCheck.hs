@@ -145,7 +145,7 @@ programCheckerCore outerT outerI program = do
                     modify (\st -> st { spanTypes = [(sp, apply (irSub rr) ty) | (sp, ty) <- spanTypes st] })
                     let tyE = apply (irSub rr) (irType rr)
                     let ws0 = map (applyWanted (irSub rr)) (irWanted rr)
-                    defaultFlexInWanted True tyE ws0
+                    defaultFlexInWanted True (ftvTEnv env) tyE ws0
                     stW <- get
                     let ws = map (applyWanted (effTypeSub stW)) ws0
                         (constWs, ws1) = partition constLitWant ws

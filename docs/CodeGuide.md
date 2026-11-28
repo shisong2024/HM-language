@@ -661,7 +661,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 **(C) 复合推断**
 | 函数 | 详解 |
 |------|------|
-| `inferLet`（232） | 推断 `let n = rhs in body`：先推断 rhs，泛化成局部 scheme 加进 env，再推断 body。递归定义会打结。 |
+| `inferLet`（232） | 推断 `let n = rhs in body`：先推断 rhs，泛化成局部 scheme 加进 env，再推断 body。递归定义会打结。want 用 `splitWanted` 按「与环境变量相连的传递闭包」分组：本边界只解属于自己的约束，其余连洞一起上抛（DN-024）。 |
 | `inferArm`（255） | fold 一个 match 臂：`patType` 推断模式 → 模式绑定加进 env → 推断臂体 → `unify` 到累积的结果类型 → `unionEff` 合并效应。返回 `(TSub, [Wanted], Maybe 结果类型, 已完成臂, 累积效应)`。 |
 | `inferDictCall`（275） | 推断显式字典调用 `f {d1} {d2} a b`：推断头，把字典参数按类型 `compatible` 匹配到头的隐式约束。 |
 | `inferHandler`（345） | **效应处理器推断**（重点，之前修过 bug）：`inferHandler env ienv body n ts ret retBody arms`。步骤：① 拿 `denv`；② 查效应 `n` 的操作声明 `denvOperations`，**查不到就 fallback**：`Console` → `consoleEffDecl`、`FileIO` → `fileIOEffDecl`（从 Builtin.hs 导入，**不再本地硬编码**，这是修复点）、其它 → `reject`；③ 推断 body（带效应 `{n ...}`）；④ 检查每个操作臂覆盖恰好一次（`cover each operation exactly once`）；⑤ `ret` 分支和 `return` 类型合并；⑥ **`removeEff n`**：从结果效应里删掉 `n`（handler 消除了它处理的效应）；⑦ 操作臂里续体 `k` 的类型是「继续 body 剩余计算」的函数。 |

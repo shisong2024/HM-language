@@ -426,7 +426,9 @@ repl_check "REPL 里 0 参 def 也能用"              'def x = 1;\nx;\n'      '
 repl_check "REPL 的 :t 打印表达式类型"            ':t 1+1\n'              'Type: Int'
 # 尾部分号可有可无（两种写法都得收），但两条语句仍必须拒。
 repl_check "REPL 的 :t 尾部带分号也收"            ':t 1+1;\n'             'Type: Int'
-repl_check "REPL 的 :t 认得会话里的 def"          'def f x = x + 1;\n:t f\n' 'Int -> Int'
+# 2026-11-28：`:t 名字` 改为直接回显绑定的方案（方案 A 的默认化会把实例化的
+# 新鲜变量钉成 Int，旧断言 `Int -> Int` 与 def 回显自相矛盾）。
+repl_check "REPL 的 :t 认得会话里的 def"          'def f x = x + 1;\n:t f\n' '{num0 :: Num a0} => (a0 -> a0)'
 repl_check "REPL 解析错误不退出、继续下一行"      '(((\n1+1;\n'           'Value: 2'
 repl_check "REPL 类型变量显示从 a0 起编号"        'lambda a -> a;\nlambda b -> b;\n' 'a0 -> a0'
 # 会话跑很久之后计数器会到 100+，显示层必须把它压回 a0/a1（旧行为会打 a1xx）。

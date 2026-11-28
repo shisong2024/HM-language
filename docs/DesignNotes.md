@@ -454,3 +454,20 @@ Number 聚合：`Data.Group` 保留 Int 与 Number(Float) 两套聚合（sum/cou
 代价：prelude helper 也会携带闭合隐藏字典（如 `length :: {num0 :: Num Int} => [a] -> Int`），调用点多传字典；bench 相比 DN-019 基线慢约 25–50%（fib 3.8→5.0s、float-sum 0.73→1.10s、list 1.08→1.43s、pipeline 3.6→4.7s），后续可用「闭合可解字典直接内联」优化。
 
 验证：`cabal test` 364/0（有参 def 泛化、MR 无参默认、DictCall 等断言已更新）；`run-golden.sh` 全绿（`test/expected.txt` 中 inc/twice_inc/count/fact/fib 的类型更新为泛型 scheme）；`TestOrd` 风格模块探针（高阶排序 + 模块隐藏字典）通过；bench 自校验通过。
+
+## DN-024：内层边界不得替外层绑定默认化（2026-11-28）
+
+症状（用户报）：`Math.Dual.floatingDual` 的 scheme 是 `Floating (Dual Float)`，而不是 `Floating a => Floating (Dual a)`。同文件的 `numDual`/`fractionalDual` 都正常泛化。
+
+定位：只有含 `let` 的那个实例塌了——`powF' = lambda x y -> let base = x.primal ** y.primal in Dual base base`。去掉 let（直接写两次）就正常泛化。
+
+根因：默认化（DN-023 的「类约束驱动」规则）把 want 类型里出现的任何未定变量都当成本边界的新字面量变量。字段投影生成的行约束是 `{primal : v | r}`，`r`（记录变量）在环境里、`v`（字段变量）不在，于是内层 let 边界认为 `v` 归自己管，按 `Floating v` 把它钉成 Float；Float 再顺着记录类型倒灌进外层 def 的参数变量，实例整体单态化。`inferLet` 原有的 `escaping` 判定只看 `ftv(want) ∩ ftvTEnv env`，逐条 want 判断，看不见这种「同处一个约束」的连接。
+
+修法：
+- 新增 `splitWanted`：以环境里的变量为种子，沿 want 类型取**传递闭包**；凡与外层变量相连的 want 都归外层（`inferred` 一路带出到 def 边界），本边界只处理剩下的。`inferLet` 与非 lambda 的 `StrictLet` 都改用它。
+- `closeBindingWithOpen` 多收一个 `inherited`（外层所有的变量）：默认化跳过它们，量化 `needed`/`genVars` 也排除它们（否则 let 的方案会把 `base :: a` 泛化成独立类型变量）。
+- `defaultFlexSeeds`/`defaultAllFlexIn`/`defaultFlexInWanted` 统一收 `owned :: Set Int`，各调用点传 `ftvTEnv` 相应环境；settle 里只传**环境**、不传本批 scheme（批内绑定的类型变量正是待默认/待泛化的对象）。
+
+连带修正：`typeOfExprWECore` 对裸 `Var` 直接回显绑定的 scheme，不再走推断。否则 `:t h` 会把实例化出的新鲜变量默认掉，`def h x = x + 1` 明明能 `h 2.5`，`:t` 却报 `Int -> Int`。这使 `:t 名字` == def 回显，也是 `run-golden.sh` 那条 `:t` 断言更新的原因。
+
+验证：`cabal test` 366/0（新增两条：let 不钉死外层约束、实例体里的 let 之后仍是泛化实例）；`run-golden.sh` 全绿；`bench/run.sh` 四项自校验通过（fib 4777ms、float-sum 1077ms、list-ops 1475ms、pipeline 4728ms，与 DN-023 基线在噪声内）；`utils/Math/Dual.itr` 现在 `floatingDual : Forall a0. {floating0, fractional0, num0} => Floating (Dual a0)`，`differential sqrt 4.0 = 0.25`。

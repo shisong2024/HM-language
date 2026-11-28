@@ -38,7 +38,7 @@ outerSpan = \case
 typeChecker :: Checker m => TEnv -> E' -> m (TSub, T')
 typeChecker env e = do
     r <- inferExpr env [] e
-    defaultAllFlexIn True (irType r) (irWanted r)
+    defaultAllFlexIn True (ftvTEnv env) (irType r) (irWanted r)
     st0 <- get
     flexCheckAt (outerSpan e) (numFlex st0 `S.union` fracFlex st0)
     st <- get
@@ -51,17 +51,23 @@ typeOfExprWE :: Checker m => TEnv -> IEnv -> E' -> m (S', Eff)
 typeOfExprWE outT outI e = withInferRollback $ typeOfExprWECore outT outI e
 
 typeOfExprWECore :: Checker m => TEnv -> IEnv -> E' -> m (S', Eff)
-typeOfExprWECore env ienv e = do
-    r <- inferExpr env ienv e
-    -- Inspecting a binding is not defining a wrapper around it: keep its
-    -- public slots, including distinct explicitly named slots of one type.
-    let wanted = case stripAt e of
-            Var _ -> [w { wtdBind = wtdName w } | w <- irWanted r]
-            _ -> irWanted r
-    (sch, _) <- closeBinding True env (irType r) wanted (irExpr r) (irNow r)
-    denv <- ask
-    mapM_ (checkAbilityType denv . predType) (sPreds sch)
-    get >>= \st -> return (sch, resolveEff st (applyEff (irSub r) (irNow r)))
+typeOfExprWECore env ienv e = case stripAt e of
+    -- `:t 名字` 问的是这个绑定本身，不是在写一个新表达式。走推断会把方案
+    -- 实例化出的新鲜变量按 MR 默认成 Int/Float，多态 def 就被显示成单态
+    -- （`h x = x + 1` 明明能 `h 2.5`，:t 却说 Int -> Int）。
+    Var n | Just sch <- M.lookup n env ->
+        get >>= \st -> return (sch, resolveEff st (sInitEff sch))
+    _ -> do
+        r <- inferExpr env ienv e
+        -- Inspecting a binding is not defining a wrapper around it: keep its
+        -- public slots, including distinct explicitly named slots of one type.
+        let wanted = case stripAt e of
+                Var _ -> [w { wtdBind = wtdName w } | w <- irWanted r]
+                _ -> irWanted r
+        (sch, _) <- closeBinding True env (irType r) wanted (irExpr r) (irNow r)
+        denv <- ask
+        mapM_ (checkAbilityType denv . predType) (sPreds sch)
+        get >>= \st -> return (sch, resolveEff st (applyEff (irSub r) (irNow r)))
 
 inferExpr :: Checker m => TEnv -> IEnv -> E' -> m InferRes
 inferExpr env ienv e = do
@@ -205,8 +211,9 @@ inferExprCore env ienv e = case e of
                 else Forall S.empty [] (irType rr)
         (sch, rhsIR, rhsWanted) <- case stripAt rhs of
             Lambda {} -> do
-                let (outerWs,localWs) = partition (\w -> not (S.null (ftv (wtdType w) `S.intersection` ftvTEnv env1))) (irWanted rr)
-                (s,b) <- closeBindingWithOpen True False (S.fromList (map wtdHole outerWs)) env1 (irType rr) localWs (irExpr rr) emptyEff
+                (outerWs, localWs) <- splitWanted env1 (irWanted rr)
+                (s,b) <- closeBindingWithOpen True False (S.fromList (map wtdHole outerWs))
+                    (ownedByOutward outerWs) env1 (irType rr) localWs (irExpr rr) emptyEff
                 return (s,b,outerWs)
             _ -> return (ordinarySch,irExpr rr,irWanted rr)
         rb <- inferExpr (M.insert n sch env1) ienv body
@@ -473,6 +480,31 @@ resolveFieldWanted r = do
                         return (su', (wtdHole w, dict) : sols, S.insert (wtdHole w) solved)
         _ -> return (su, sols, solved)
 
+-- | 本边界不拥有的变量：交给外层那些 want 的变量。let 的方案不能量化它们
+--   （否则 `let b = x.primal ** x.primal` 的 b 会被泛化成独立类型变量）。
+ownedByOutward :: [Wanted] -> Set Int
+ownedByOutward = S.unions . map (ftv . wtdType)
+
+-- | want 分组：凡与本边界环境里的变量「同处一个约束」的（按 want 类型取传递闭包），
+--   都归外层。只看 ftv ∩ ftvTEnv 不够 —— 字段投影生成的行约束 `{f : v | r}`
+--   里 r 在环境里而 v 不在，v 于是被当成本边界的新变量默认掉，
+--   连带把使用 v 的 `Floating v` 钉成 Floating Float（实例体里的 let 会塌成单态）。
+splitWanted :: Checker m => TEnv -> [Wanted] -> m ([Wanted], [Wanted])
+splitWanted env ws = do
+    st <- get
+    let sub = effTypeSub st
+        root i = case apply sub (TVar i) of
+            TVar j -> Just j
+            _      -> Nothing
+        rooted t = S.fromList [j | i <- S.toList (ftv t), Just j <- [root i]]
+        envRoots = S.fromList [j | i <- S.toList (ftvTEnv env), Just j <- [root i]]
+        varSets = map (rooted . wtdType) ws
+        grow s =
+            let s' = S.unions (s : [v | v <- varSets, not (S.null (v `S.intersection` s))])
+            in if s' == s then s else grow s'
+        linked = grow envRoots
+    return $ partition (\w -> not (S.null (rooted (wtdType w) `S.intersection` linked))) ws
+
 inferLet :: Checker m => TEnv -> IEnv -> Text -> E' -> E' -> m InferRes
 inferLet env ienv n rhs body = do
     (su, sch, rhsIR, initNow, outward) <- case stripAt rhs of
@@ -484,9 +516,9 @@ inferLet env ienv n rhs body = do
         _ -> do
             rr <- inferExpr env ienv rhs
             let env1 = applyTEnv (irSub rr) env
-                escaping w = not (S.null (ftv (wtdType w) `S.intersection` ftvTEnv env1))
-                (otd, localWs) = partition escaping (irWanted rr)
-            (ty, e) <- closeBindingWithOpen True False (S.fromList (map wtdHole otd)) env1 (irType rr) localWs (irExpr rr) (irNow rr)
+            (otd, localWs) <- splitWanted env1 (irWanted rr)
+            (ty, e) <- closeBindingWithOpen True False (S.fromList (map wtdHole otd))
+                (ownedByOutward otd) env1 (irType rr) localWs (irExpr rr) (irNow rr)
             return (irSub rr, ty, e, if null (sPreds ty) then irNow rr else emptyEff, otd)
     rb <- inferExpr (M.insert n sch (applyTEnv su env)) ienv body
     return $ rb
@@ -580,7 +612,7 @@ inferDictCall env ienv head0 ordinary dicts = do
             let su0 = compose (irSub rd) su
                 actual = apply su0 (irType rd)
                 expected = apply su0 (dsType slot)
-            defaultAllFlexIn True expected []
+            defaultAllFlexIn True (ftvTEnv env) expected []
             stD <- get
             let expected' = apply (effTypeSub stD) expected
             u <- unify (actual, expected') `catchError` \(Located _ reason) ->
@@ -683,7 +715,10 @@ inferBindingGroupWithNotes annoate impSet outer ienv ds = do
                 let renv = M.unions [applyTEnv sub schs, applyTEnv sub outer, applyTEnv sub hs]
                 (su, rev) <- foldM (inferOne renv) (sub, []) (zip ppd types)
                 let inferred = reverse rev
-                mapM_ (\(n, r) -> defaultAllFlexIn (monoOf ppd n) (irType r) (irWanted r)) inferred
+                -- owned 只取环境，不含本批 scheme：批内绑定的类型变量正是
+                -- 要被默认/泛化的对象，算进去会把默认化整个关掉。
+                mapM_ (\(n, r) -> defaultAllFlexIn (monoOf ppd n)
+                        (ftvTEnv (applyTEnv sub outer)) (irType r) (irWanted r)) inferred
                 stD <- get
                 let nextRaw = M.fromList [(n, Forall S.empty
                         (map fst (nameGroups (groupWanted (filter deferWanted (irWanted (applyInfer su r))))))
@@ -700,7 +735,8 @@ inferBindingGroupWithNotes annoate impSet outer ienv ds = do
                     (fSu, fRev) <- foldM (inferOne env0) (s0, []) (zip ppd types)
                     checked <- forM (reverse fRev) $ \(n, r0) -> do
                         let r = applyInfer fSu r0
-                        defaultAllFlexIn (monoOf ppd n) (irType r) (irWanted r)
+                        defaultAllFlexIn (monoOf ppd n)
+                            (ftvTEnv (applyTEnv fSu outer)) (irType r) (irWanted r)
                         stN <- get
                         when (monoOf ppd n) $ flexCheck (numFlex stN `S.union` fracFlex stN)
                         (sch, body) <- note n $ closeBinding (monoOf ppd n) (applyTEnv fSu outer) (irType r) (irWanted r) (irExpr r) (irNow r)
@@ -756,8 +792,8 @@ closeBinding :: Checker m => Bool -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S
 closeBinding mono outer ty wanted body now = do
     -- mono=True：MR 边界，所有未决字面量变量默认成 Int/Float；
     -- mono=False：有参 def，字面量变量随类型泛化，只默认歧义根。
-    defaultAllFlexIn mono ty wanted
-    closeBindingWithOpen mono False S.empty outer ty wanted body now
+    defaultAllFlexIn mono (ftvTEnv outer) ty wanted
+    closeBindingWithOpen mono False S.empty S.empty outer ty wanted body now
 
 -- 柔性字的「根」：字面量变量经过统一可能指向另一个变量；
 -- 根集合用于默认化与泛化排除（避免把字面量共享到的参数变量泛化掉）。
@@ -779,14 +815,25 @@ fracRootsOf st = S.fromList
 -- 把 seeds 里仍未决的柔性根定下来。mono=True（MR：无参 def / 顶层表达式 /
 -- do-let 绑定）默认全部未决根；mono=False（有参 def）只默认「不在 ty 里」的歧义根，
 -- 其余留给泛化。目标类型：小数或 Fractional/Floating 约束 → Float，其余 → Int。
-defaultFlexSeeds :: Checker m => Bool -> [Wanted] -> S.Set Int -> S.Set Int -> m ()
-defaultFlexSeeds mono ws tyVars seeds = do
+--
+-- owned 是「归外层绑定所有」的变量：环境里出现过的，加上和它们共处同一个约束的。
+-- 后者是必须的：字段投影生成行约束 `{f : v | r}`，r 在环境里而 v 不在，
+-- 只看 ftvTEnv 会把 v 当成本边界的新变量默认掉 —— 于是实例体里一个 let
+-- 就能把 `Floating (Dual a)` 钉成 `Floating (Dual Float)`。
+defaultFlexSeeds :: Checker m => Bool -> [Wanted] -> S.Set Int -> S.Set Int -> S.Set Int -> m ()
+defaultFlexSeeds mono ws tyVars owned seeds = do
     st <- get
     let sub = effTypeSub st
         resolve i = case apply sub (TVar i) of
             TVar j -> Just j
             _      -> Nothing
-        tyRoots = S.fromList [j | i <- S.toList tyVars, TVar j <- [apply sub (TVar i)]]
+        rootOf t = S.fromList [j | i <- S.toList (ftv t), Just j <- [resolve i]]
+        tyRoots = S.unions (map rootOf [TVar i | i <- S.toList tyVars])
+        wantVars = map rootOf (map wtdType ws)
+        grow s =
+            let s' = S.unions (s : [v | v <- wantVars, not (S.null (v `S.intersection` s))])
+            in if s' == s then s else grow s'
+        linked = grow (S.unions (map rootOf [TVar i | i <- S.toList owned]))
         -- 默认化由「数值类约束」驱动，而不是只认字面量柔性变量：
         -- 泛化后的字面量约束在调用点实例化成新鲜变量，也必须能默认。
         numCtx = S.fromList
@@ -805,6 +852,7 @@ defaultFlexSeeds mono ws tyVars seeds = do
             [ j | i <- S.toList seeds
                 , Just j <- [resolve i]
                 , S.member j numCtx
+                , S.notMember j linked
                 , mono || not (S.member j tyRoots)
             ]
         target j = if S.member j fracCtx then TFloat else TInt
@@ -833,17 +881,20 @@ flexCheckAt _msp ids = do
             (M.fromList [(j, target j) | j <- S.toList pending]) (effTypeSub c) })
 
 -- 边界默认化。mono=True 是 MR 作用域（全默认），False 是可泛化的有参 def（只默认歧义根）。
-defaultAllFlexIn :: Checker m => Bool -> T' -> [Wanted] -> m ()
-defaultAllFlexIn mono ty ws =
-    defaultFlexSeeds mono ws (ftv ty) (S.unions (ftv ty : map (ftv . wtdType) ws))
+-- owned 是「归外层绑定所有」的变量集，内层边界不得替外层把约束定死。
+defaultAllFlexIn :: Checker m => Bool -> Set Int -> T' -> [Wanted] -> m ()
+defaultAllFlexIn mono owned ty ws =
+    defaultFlexSeeds mono ws (ftv ty) owned
+        (S.unions (ftv ty : map (ftv . wtdType) ws))
 
 -- 解隐式约束前：把约束里仍未定的字面量变量默认掉（否则 `show 5` 会歧义）。
-defaultFlexInWanted :: Checker m => Bool -> T' -> [Wanted] -> m ()
-defaultFlexInWanted mono ty ws =
-    defaultFlexSeeds mono ws (ftv ty) (S.unions (map (ftv . wtdType) ws))
+defaultFlexInWanted :: Checker m => Bool -> Set Int -> T' -> [Wanted] -> m ()
+defaultFlexInWanted mono owned ty ws =
+    defaultFlexSeeds mono ws (ftv ty) owned
+        (S.unions (map (ftv . wtdType) ws))
 
-closeBindingWithOpen :: Checker m => Bool -> Bool -> Set HoleId -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
-closeBindingWithOpen mono resolveClosed open outer ty0 wantedRaw body now = do
+closeBindingWithOpen :: Checker m => Bool -> Bool -> Set HoleId -> Set Int -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
+closeBindingWithOpen mono resolveClosed open inherited outer ty0 wantedRaw body now = do
     initial <- get
     let provisional = freezeType initial ty0
         anchored = relationClosure initial $
@@ -855,16 +906,18 @@ closeBindingWithOpen mono resolveClosed open outer ty0 wantedRaw body now = do
             && S.null (effVars (resolveEff initial (Eff S.empty (S.singleton v))) `S.intersection` anchored)) $
             modify (\c -> c { effDefs = M.insert v emptyEff (effDefs c) })
     validateEffects
-    defaultFlexInWanted mono ty0 wantedRaw
+    let ownedVars = ftvTEnv outer `S.union` inherited
+    defaultFlexInWanted mono ownedVars ty0 wantedRaw
     st <- get
-    let wanted0 = map (applyWanted (effTypeSub st)) wantedRaw
+    let ownedC = relationClosure st ownedVars
+        wanted0 = map (applyWanted (effTypeSub st)) wantedRaw
         (constLitWs, wanted1) = partition constLitWant wanted0
         constSolved = [(wtdHole w, Var "$litConst") | w <- constLitWs]
         ty = freezeType st ty0
         callNow = resolveEff st now
         seedVars = S.unions [ftv ty, ftvEff callNow, S.unions (map (ftv . wtdType) wanted1)]
-            `S.difference` ftvTEnv outer
-        genVars = relationClosure st seedVars `S.difference` ftvTEnv outer
+            `S.difference` ownedC
+        genVars = relationClosure st seedVars `S.difference` ownedC
         flexExcl = if mono
             then numFlex st `S.union` fracFlex st `S.union` flexRootsOf st
             else S.empty
@@ -925,7 +978,7 @@ closeBindingWithOpen mono resolveClosed open outer ty0 wantedRaw body now = do
         relations = relevantRelations st genVars
         needed = S.unions [ftv ty, ftvPreds predicates, ftvEff callNow,
             S.unions [ftvEff a `S.union` ftvEff b | (a, b) <- relations]]
-            `S.difference` (ftvTEnv outer `S.union` flexExcl)
+            `S.difference` (ownedC `S.union` flexExcl)
         scheme = (Forall needed predicates ty)
             { sDictCall = if null hidden then emptyEff else callNow
             , sEffCs    = relations
