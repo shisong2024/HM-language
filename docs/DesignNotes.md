@@ -414,7 +414,7 @@ Number 聚合：`Data.Group` 保留 Int 与 Number(Float) 两套聚合（sum/cou
 
 配套改动：`Fractional` ability 增加 `fromRational' :: Int -> Int -> a`（Float/Complex 实例：`floatDiv (intToFloat n) (intToFloat d)`）；顺带修了 `ctorFields` 的去重——导入模块时字段表 `unionWith (++)` 会产生重复的 FieldInfo，记录构造按重复 order 生成双份参数，导致 `Num { … }` 在带 `import` 的文件里报 `expected Int but got Wrap`。
 
-语义：`z + 2`、`2 * z`、`z + 1.5`、`1.5 * z`、`(5 :: Complex)`、`(1.5 :: Complex)` 全部成立；用户自定义 `Wrap`（只写 `Num`/`Fractional` 实例）同样支持 `w + 2`、`w + 0.25`、`(7 :: Wrap)`。限制：MR 不变（无注解函数默认 Int）；模式字面量仍只匹配 Int；函数类型/元组等无实例类型报 NumericLitMismatch。
+语义：`z + 2`、`2 * z`、`z + 1.5`、`1.5 * z`、`(5 :: Complex)`、`(1.5 :: Complex)` 全部成立；用户自定义 `Wrap`（只写 `Num`/`Fractional` 实例）同样支持 `w + 2`、`w + 0.25`、`(7 :: Wrap)`。限制：MR 不变（无注解函数默认 Int；DN-023 改为有参 def 泛化）；模式字面量仍只匹配 Int；函数类型/元组等无实例类型报 NumericLitMismatch。
 
 验证：`cabal test` 360/0（新增 MR 与小数默认化断言）；`run-golden.sh` 全绿（新增 `test/lit-overload.txt`：Complex + 自定义 Wrap + 默认化；基线/float 的 NumericLitMismatch span 更精确，已重生成）；`bench/run.sh` 四项成绩与 DN-019 基线持平（Int/Float 仍走常量快速路径）。
 
@@ -435,3 +435,22 @@ Number 聚合：`Data.Group` 保留 Int 与 Number(Float) 两套聚合（sum/cou
 ② **闭合且无候选的字典要看得见**：`(/)` 的隐式槽是命名的，`closeBinding` 对闭合命名 want 一律延迟；分组后成为 AutoImplicit 闭合谓词，而显示层（DN-018）默认隐藏闭合 auto 字典。`Fractional Int` 在本环境没有候选时，def 类型看起来是纯函数，却在调用点必然失败。现在 `closeBindingWithOpen` 对「闭合、无自由变量」的隐藏谓词做一次解析探测：能解析（`Num Int`、`Show Float` 等）保持隐藏；解析不出来则改成命名谓词，类型里显式显示 `{fractional0 :: Fractional Int} => …`，与 `:t` 的接口显示一致。
 
 验证：`cabal test` 363/0（新增 `2 / 3`、`sqrt 2`、`half` 类型、`{Fractional Foo}` 可见三项断言）；`run-golden.sh` 全绿（基线无变化）。用户侧的正确写法是 `toFloat x.n / toFloat x.d`，或在 `Ratio` 模块里补齐 `Num`/`Fractional` 实例后写 `(2 / 3 :: Ratio)`。
+
+## DN-023：字面量重载方案 A——字面量随有参 def 泛化（2026-11-28）
+
+背景：DN-020 的「上下文适配」只让裸表达式/具体类型受益；`Math.Dual` 这类泛型实例里每个字面量都要写 `fromInt n`，`def inc x = x + 1` 也仍是 `Int -> Int`。用户选择方案 A：字面量变成普通的 `Num`/`Fractional` 约束，随有参 def 泛化；MR 只保留给「无参绑定 / 表达式」。
+
+语义：
+- `ILit`/`FLit` 推断成柔性变量 + `Num`/`Fractional` want（`wtdLit` 标记）；有参 def（`ps` 非空，含只有隐式参数的 def，如 `(+)`）不默认、随类型泛化：`def inc x = x + 1 : Num a => a -> a`，`def half x = x / 2 : (Fractional a, Num a) => a -> a`，`def fact/fib` 同理。
+- 无参 def、let/do 绑定、顶层表达式仍是 MR：默认化按**类约束**驱动（`Num` → Int，`Fractional`/`Floating` → Float；歧义变量在 poly def 里也默认），`def x = 1 + 0.5` 仍是 Float。
+- 用户 `implicit def numDual = Num { … 0 … } :: Num (Dual a)` 里的字面量现在直接是 `a`，实例 scheme 自动带 `Num a` 上下文，不必再写 `fromInt`；`implicit def` 一律泛化（不按 MR 单态默认），否则实例会被钉成 `Num (Dual Int)`。
+- Int/Float 位置的字面量 want 在 close 前丢弃、按 span 类型变常量（避免 prelude 自举时解析自身实例）；其它具体类型走正常 wanted 机制解字典，泛化时成为隐藏字典参数，定稿阶段用填好的字典构造 `fromInt'`/`fromRational'` 投影调用。
+- 显示隐藏闭合的自动字典（`{num0 :: Num Int}`），开放的 `{num0 :: Num a}` 照常显示。
+
+实现中修的两个连带问题：
+① `Eval` 的 let-rec 判定：定稿可能在 RHS 外包一层 `Lambda "$implicit…"`，它不是源码函数绑定。`recRhs` 跳过这些隐藏 lambda 再看是否用户 lambda；否则 `let x = x + 1` 会被当成自引用。
+② settle 收敛与 closeBinding 漂移：最终函数体是按上一轮 `next` scheme 展开的，而最后一次 `closeBinding` 可能再改变隐藏字典集合，造成「函数体参数」与 scheme 不一致（递归调用/`length` 等 helper 出现字典当列表用）。现在 final 阶段若检测到 scheme 漂移，就用最终 scheme 再展开一轮（最多两轮）。
+
+代价：prelude helper 也会携带闭合隐藏字典（如 `length :: {num0 :: Num Int} => [a] -> Int`），调用点多传字典；bench 相比 DN-019 基线慢约 25–50%（fib 3.8→5.0s、float-sum 0.73→1.10s、list 1.08→1.43s、pipeline 3.6→4.7s），后续可用「闭合可解字典直接内联」优化。
+
+验证：`cabal test` 364/0（有参 def 泛化、MR 无参默认、DictCall 等断言已更新）；`run-golden.sh` 全绿（`test/expected.txt` 中 inc/twice_inc/count/fact/fib 的类型更新为泛型 scheme）；`TestOrd` 风格模块探针（高阶排序 + 模块隐藏字典）通过；bench 自校验通过。

@@ -44,7 +44,7 @@ cabal run interp -- example.txt
 
 数值字面量与重载（`2026-11-24` 起，`2026-11-26` 扩展）：字面量在**同一个批次/表达式**内是「柔性」的——整数字面量可以落到任何带 `Num` 实例的类型，小数字面量落到任何带 `Fractional` 实例的类型。未受约束时在定义/批次边界默认：整数 → `Int`，小数 → `Float`。因此 `5 + 1.2` 是 `Float`，`5 + 2` 是 `Int`，`do { a = 5 + 2; b = a + 1.2; b }` 里的 `a` 会跟着变成 `Float`；`z + 2`、`2 * z`、`z + 1.5`（`z :: Complex`）都成立，`(5 :: Complex)` 与 `(1.5 :: Complex)` 也是 `Complex`。没有子类型：**已经求值为 `Int` 的表达式不能与 `Float` 混用**；模式字面量仍只匹配 `Int`。
 
-重载沿用 MR 风格的单态默认化：无注解函数里与参数共享的字面量变量不泛化，`def inc x = x + 1` 仍是 `Int -> Int`（传 `2.5` 是类型错）；要把字面量落到别的类型，需要上下文已确定（参数/返回值标注、构造子字段、`::` 注解）。落到没有对应实例的类型时报 `NumericLitMismatch`（如 `if 1 then ...`、`1 2`）；定稿阶段找不到字典也归到这个错误。
+字面量的泛化（2026-11-28，DN-023）：**有参数**的 def 里的字面量随参数泛化——`def inc x = x + 1` 是 `Num a => a -> a`，`def half x = x / 2` 是 `(Fractional a, Num a) => a -> a`，`inc 2.5` 与 `half 3` 都成立；`implicit def` 实例体里可以按字段类型直接写字面量（如 `Dual a` 的 `Num` 实例里写 `0`）。**无参** def、let/do 绑定与顶层表达式仍是 MR：默认化按约束选类型（`Num` → Int，`Fractional`/`Floating` → Float），`def x = 1 + 0.5` 是 Float、`def n = 5` 是 Int。落到没有对应实例的类型时报 `NumericLitMismatch`（如 `if 1 then ...`、`1 2`）。
 
 默认化也会看已有约束：类型被 `Fractional`/`Floating` 约束要求时，未定的字面量变量默认 `Float`（`2 / 3`、`sqrt 2` 都得到 `Float`），否则整数默认 `Int`。def 类型里**闭合且本环境没有候选**的字典约束不会被隐藏（如 `{fractional0 :: Fractional Int} => …`），能自动补齐的闭合字典仍然隐藏。
 

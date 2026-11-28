@@ -38,7 +38,7 @@ outerSpan = \case
 typeChecker :: Checker m => TEnv -> E' -> m (TSub, T')
 typeChecker env e = do
     r <- inferExpr env [] e
-    defaultAllFlexIn (irType r) (irWanted r)
+    defaultAllFlexIn True (irType r) (irWanted r)
     st0 <- get
     flexCheckAt (outerSpan e) (numFlex st0 `S.union` fracFlex st0)
     st <- get
@@ -58,7 +58,7 @@ typeOfExprWECore env ienv e = do
     let wanted = case stripAt e of
             Var _ -> [w { wtdBind = wtdName w } | w <- irWanted r]
             _ -> irWanted r
-    (sch, _) <- closeBinding env (irType r) wanted (irExpr r) (irNow r)
+    (sch, _) <- closeBinding True env (irType r) wanted (irExpr r) (irNow r)
     denv <- ask
     mapM_ (checkAbilityType denv . predType) (sPreds sch)
     get >>= \st -> return (sch, resolveEff st (applyEff (irSub r) (irNow r)))
@@ -79,27 +79,47 @@ inferExpr env ienv e = do
 inferExprCore :: Checker m => TEnv -> IEnv -> E' -> m InferRes
 inferExprCore env ienv e = case e of
     ILit n -> do
-        -- 字面量重载（上下文适配）：先给柔性变量，定稿阶段再按最终类型决定
-        -- Int 常量 / Float 常量 / fromInt' 字典调用。
+        -- 字面量 = 带 Num 约束的普通多态值：want 可以随函数泛化，
+        -- Int/Float 位置在 close 前直接丢弃（走常量快速路径）。
         tv <- freshHole
         modify (\st -> st { numFlex = S.insert tv (numFlex st) })
-        return $ pureInfer (NLit ienv n) (TVar tv)
+        h <- freshHole
+        let w = Wanted { wtdHole = h, wtdType = TCon "Num" [TVar tv]
+                       , wtdScope = ienv, wtdSpan = Nothing
+                       , wtdBind = Nothing, wtdName = Nothing
+                       , wtdSearch = Nothing, wtdLit = True }
+        return $ InferRes M.empty [w] (TVar tv) (NLit (ImpHole h) n) emptyEff
 
     FLit d num den -> do
         tv <- freshHole
         modify (\st -> st { fracFlex = S.insert tv (fracFlex st) })
-        return $ pureInfer (RLit ienv d num den) (TVar tv)
+        h <- freshHole
+        let w = Wanted { wtdHole = h, wtdType = TCon "Fractional" [TVar tv]
+                       , wtdScope = ienv, wtdSpan = Nothing
+                       , wtdBind = Nothing, wtdName = Nothing
+                       , wtdSearch = Nothing, wtdLit = True }
+        return $ InferRes M.empty [w] (TVar tv) (RLit (ImpHole h) d num den) emptyEff
 
     -- 定稿前的中间节点理论上不会被重新推断；按字面量重新给柔性变量兜底。
     NLit _ n -> do
         tv <- freshHole
         modify (\st -> st { numFlex = S.insert tv (numFlex st) })
-        return $ pureInfer (NLit ienv n) (TVar tv)
+        h <- freshHole
+        let w = Wanted { wtdHole = h, wtdType = TCon "Num" [TVar tv]
+                       , wtdScope = ienv, wtdSpan = Nothing
+                       , wtdBind = Nothing, wtdName = Nothing
+                       , wtdSearch = Nothing, wtdLit = True }
+        return $ InferRes M.empty [w] (TVar tv) (NLit (ImpHole h) n) emptyEff
 
     RLit _ d num den -> do
         tv <- freshHole
         modify (\st -> st { fracFlex = S.insert tv (fracFlex st) })
-        return $ pureInfer (RLit ienv d num den) (TVar tv)
+        h <- freshHole
+        let w = Wanted { wtdHole = h, wtdType = TCon "Fractional" [TVar tv]
+                       , wtdScope = ienv, wtdSpan = Nothing
+                       , wtdBind = Nothing, wtdName = Nothing
+                       , wtdSearch = Nothing, wtdLit = True }
+        return $ InferRes M.empty [w] (TVar tv) (RLit (ImpHole h) d num den) emptyEff
 
     BLit _ -> return $ pureInfer e TBool
 
@@ -122,6 +142,7 @@ inferExprCore env ienv e = case e of
                     , wtdName = predName p
                     , wtdBind = Nothing
                     , wtdSearch = predSearchName p
+                    , wtdLit = False
                     } | (h, p) <- zip holes preds]
                 e'  = foldl App e (map ImpHole holes)
             return $ InferRes M.empty ws ty e' callEff
@@ -185,7 +206,7 @@ inferExprCore env ienv e = case e of
         (sch, rhsIR, rhsWanted) <- case stripAt rhs of
             Lambda {} -> do
                 let (outerWs,localWs) = partition (\w -> not (S.null (ftv (wtdType w) `S.intersection` ftvTEnv env1))) (irWanted rr)
-                (s,b) <- closeBindingWithOpen (S.fromList (map wtdHole outerWs)) env1 (irType rr) localWs (irExpr rr) emptyEff
+                (s,b) <- closeBindingWithOpen True False (S.fromList (map wtdHole outerWs)) env1 (irType rr) localWs (irExpr rr) emptyEff
                 return (s,b,outerWs)
             _ -> return (ordinarySch,irExpr rr,irWanted rr)
         rb <- inferExpr (M.insert n sch env1) ienv body
@@ -335,6 +356,7 @@ inferFieldAccess env ienv sp fld scrut = do
                     , wtdName  = Nothing
                     , wtdBind  = Nothing
                     , wtdSearch = Nothing
+                    , wtdLit   = False
                     }
             return $ r { irWanted = irWanted r <> [w]
                        , irType   = alpha
@@ -386,7 +408,7 @@ inferFieldUpdate env ienv sp flds arg = case arg of
                         ws = [ Wanted
                                  { wtdHole = h, wtdType = TCon (setterAbility f) [rho', vty]
                                  , wtdScope = ienv, wtdSpan = sp, wtdName = Nothing
-                                 , wtdBind = Nothing, wtdSearch = Nothing }
+                                 , wtdBind = Nothing, wtdSearch = Nothing, wtdLit = False }
                              | (h, f, vty) <- zip3 hs names vtys ]
                         inner = foldr (\(h, ve) acc -> App (App (ImpHole h) ve) acc)
                                       (irExpr r) (zip hs ves)
@@ -455,7 +477,7 @@ inferLet :: Checker m => TEnv -> IEnv -> Text -> E' -> E' -> m InferRes
 inferLet env ienv n rhs body = do
     (su, sch, rhsIR, initNow, outward) <- case stripAt rhs of
         Lambda {} | S.member n (freeVars rhs) -> do
-            (sub, bds) <- inferBindingGroupWithNotes False env ienv [Def n [] rhs]
+            (sub, bds) <- inferBindingGroupWithNotes False S.empty env ienv [Def n [] rhs]
             case bds of
                 [(_, ty, e)] -> return (sub, ty, e, emptyEff, [])
                 _ -> throwError $ Located Nothing DictConstrainDidNotConverge
@@ -464,7 +486,7 @@ inferLet env ienv n rhs body = do
             let env1 = applyTEnv (irSub rr) env
                 escaping w = not (S.null (ftv (wtdType w) `S.intersection` ftvTEnv env1))
                 (otd, localWs) = partition escaping (irWanted rr)
-            (ty, e) <- closeBindingWithOpen (S.fromList (map wtdHole otd)) env1 (irType rr) localWs (irExpr rr) (irNow rr)
+            (ty, e) <- closeBindingWithOpen True False (S.fromList (map wtdHole otd)) env1 (irType rr) localWs (irExpr rr) (irNow rr)
             return (irSub rr, ty, e, if null (sPreds ty) then irNow rr else emptyEff, otd)
     rb <- inferExpr (M.insert n sch (applyTEnv su env)) ienv body
     return $ rb
@@ -558,7 +580,7 @@ inferDictCall env ienv head0 ordinary dicts = do
             let su0 = compose (irSub rd) su
                 actual = apply su0 (irType rd)
                 expected = apply su0 (dsType slot)
-            defaultAllFlexIn expected []
+            defaultAllFlexIn True expected []
             stD <- get
             let expected' = apply (effTypeSub stD) expected
             u <- unify (actual, expected') `catchError` \(Located _ reason) ->
@@ -636,11 +658,11 @@ checkNonExhaustive denv t arms
     | exhaustive denv t (map fst arms) = return ()
     | otherwise = throwError $ Located Nothing $ NonExhaustivePat t
 
-inferBindingGroup :: Checker m => TEnv -> [IFrame] -> [Decl] -> m (TSub, [(Text, S', E')])
+inferBindingGroup :: Checker m => Set Text -> TEnv -> [IFrame] -> [Decl] -> m (TSub, [(Text, S', E')])
 inferBindingGroup = inferBindingGroupWithNotes True
 
-inferBindingGroupWithNotes :: Checker m => Bool -> TEnv -> [IFrame] -> [Decl] -> m (TSub, [(Text, S', E')])
-inferBindingGroupWithNotes annoate outer ienv ds = do
+inferBindingGroupWithNotes :: Checker m => Bool -> Set Text -> TEnv -> [IFrame] -> [Decl] -> m (TSub, [(Text, S', E')])
+inferBindingGroupWithNotes annoate impSet outer ienv ds = do
     prepared <- mapM prepareDecl ds
     types <- mapM (const fresh) ds
     let names = map declName ds
@@ -661,24 +683,43 @@ inferBindingGroupWithNotes annoate outer ienv ds = do
                 let renv = M.unions [applyTEnv sub schs, applyTEnv sub outer, applyTEnv sub hs]
                 (su, rev) <- foldM (inferOne renv) (sub, []) (zip ppd types)
                 let inferred = reverse rev
-                mapM_ (\(_, r) -> defaultAllFlexIn (irType r) (irWanted r)) inferred
+                mapM_ (\(n, r) -> defaultAllFlexIn (monoOf ppd n) (irType r) (irWanted r)) inferred
                 stD <- get
                 let nextRaw = M.fromList [(n, Forall S.empty
                         (map fst (nameGroups (groupWanted (filter deferWanted (irWanted (applyInfer su r))))))
                         (apply su ty)) | ((n, r), ty) <- zip inferred types]
                     next = applyTEnv (effTypeSub stD) nextRaw
                 if next /= applyTEnv su schs then settle (fuel - 1) su next ppd types hs
-                else do
-                    let strictEnv = M.union (applyTEnv su next) (applyTEnv su outer)
-                    (finalSu, finalRev) <- foldM (inferOne strictEnv) (su, []) (zip ppd types)
-                    checked <- forM (reverse finalRev) $ \(n, r0) -> do
-                        let r = applyInfer finalSu r0
-                        defaultAllFlexIn (irType r) (irWanted r)
+                else finish su next (2 :: Int)
+            where
+                -- 最后一轮：用当前 scheme 环境展开全部函数体并 closeBinding。
+                -- closeBinding 可能再移动方案（隐藏字典增删）；若发生漂移，
+                -- 就用最终方案再展开一遍，保证「函数体参数」与「scheme」一致。
+                finish s0 envSchs rounds = do
+                    let env0 = M.union (applyTEnv s0 envSchs) (applyTEnv s0 outer)
+                    (fSu, fRev) <- foldM (inferOne env0) (s0, []) (zip ppd types)
+                    checked <- forM (reverse fRev) $ \(n, r0) -> do
+                        let r = applyInfer fSu r0
+                        defaultAllFlexIn (monoOf ppd n) (irType r) (irWanted r)
                         stN <- get
-                        flexCheck (numFlex stN `S.union` fracFlex stN)
-                        (sch, body) <- note n $ closeBinding (applyTEnv finalSu outer) (irType r) (irWanted r) (irExpr r) (irNow r)
+                        when (monoOf ppd n) $ flexCheck (numFlex stN `S.union` fracFlex stN)
+                        (sch, body) <- note n $ closeBinding (monoOf ppd n) (applyTEnv fSu outer) (irType r) (irWanted r) (irExpr r) (irNow r)
                         return (n, sch, body)
-                    return (finalSu, checked)
+                    let schemeKey x = (map predType (sPreds x), sType x)
+                        closedSchs = M.fromList [(n, sch) | (n, sch, _) <- checked]
+                        drifted = any (\(n, sch, _) -> maybe True ((/= schemeKey sch) . schemeKey) (M.lookup n envSchs)) checked
+                    if rounds > 0 && drifted
+                        then finish fSu closedSchs (rounds - 1)
+                        else return (fSu, checked)
+
+        -- 有参 def 泛化字面量变量（Haskell 式）；无参 def 仍是 MR 作用域。
+        -- implicit def 是实例：总是泛化（Num a => Num (Dual a)）；
+        -- 普通 def 只有无参时才按 MR 单态默认。
+        monoOf pd n
+            | S.member n impSet = False
+            | otherwise = case [null ps0 | Def n0 ps0 _ <- pd, n0 == n] of
+                  (b: _) -> b
+                  []     -> True
 
         inferOne renv (sub, done) (Def n ps b, ty) = do
             let ps' = map (\case ImplicitParam x t -> ImplicitParam x (apply sub t); p -> p) ps
@@ -692,11 +733,31 @@ widenAnswer = \case
     TFunc a e b -> freshEff >>= \ex -> TFunc a (unionEff e ex) <$> widenAnswer b
     t -> return t
 
-closeBinding :: Checker m => TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
-closeBinding outer ty wanted body now = do
-    -- def / 顶层表达式的边界：仍未定的数值字面量变量默认成 Int（do/let 内部不走这里）。
-    defaultAllFlexIn ty wanted
-    closeBindingWithOpen S.empty outer ty wanted body now
+-- 数值字面量落在 Int/Float 上时不需要字典：丢弃 want，把洞填成占位，
+-- 定稿阶段按 span 类型改写成常量（也避免 prelude 自举时解析自身实例）。
+constLitWant :: Wanted -> Bool
+constLitWant w = wtdLit w && case wtdType w of
+    TCon "Num" [TInt] -> True
+    TCon "Num" [TFloat] -> True
+    TCon "Fractional" [TFloat] -> True
+    _ -> False
+
+-- 字面量的具体类型没有实例时，仍报 NumericLitMismatch（保持文案）。
+litWantFail :: Wanted -> Located TypeError -> Located TypeError
+litWantFail w e@(Located sp err) = case (wtdLit w, err) of
+    (True, NoImplicit _)       -> Located sp (NumericLitMismatch (litArg (wtdType w)))
+    (True, AmbiguousImpType _) -> Located sp (NumericLitMismatch (litArg (wtdType w)))
+    _ -> e
+  where
+    litArg (TCon _ [t]) = t
+    litArg t = t
+
+closeBinding :: Checker m => Bool -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
+closeBinding mono outer ty wanted body now = do
+    -- mono=True：MR 边界，所有未决字面量变量默认成 Int/Float；
+    -- mono=False：有参 def，字面量变量随类型泛化，只默认歧义根。
+    defaultAllFlexIn mono ty wanted
+    closeBindingWithOpen mono False S.empty outer ty wanted body now
 
 -- 柔性字的「根」：字面量变量经过统一可能指向另一个变量；
 -- 根集合用于默认化与泛化排除（避免把字面量共享到的参数变量泛化掉）。
@@ -715,27 +776,38 @@ fracRootsOf st = S.fromList
         , TVar j <- [apply (effTypeSub st) (TVar i)]
     ]
 
--- 把 seeds 里仍未决的柔性根定下来：小数 → Float（整数与小数共享根时同样 Float），
--- 被 Fractional/Floating 约束涉及的根也 → Float（Haskell 默认 Double 的同款规则：
--- `2 / 3`、`sqrt 2` 不该先默认成 Int 再报“缺 Fractional Int”）。其余 → Int。
--- 落在具体类型上的字面量不在这里检查实例：定稿阶段解析 Num/Fractional 字典。
-defaultFlexSeeds :: Checker m => [Wanted] -> S.Set Int -> m ()
-defaultFlexSeeds ws seeds = do
+-- 把 seeds 里仍未决的柔性根定下来。mono=True（MR：无参 def / 顶层表达式 /
+-- do-let 绑定）默认全部未决根；mono=False（有参 def）只默认「不在 ty 里」的歧义根，
+-- 其余留给泛化。目标类型：小数或 Fractional/Floating 约束 → Float，其余 → Int。
+defaultFlexSeeds :: Checker m => Bool -> [Wanted] -> S.Set Int -> S.Set Int -> m ()
+defaultFlexSeeds mono ws tyVars seeds = do
     st <- get
     let sub = effTypeSub st
         resolve i = case apply sub (TVar i) of
             TVar j -> Just j
             _      -> Nothing
-        flex = flexRootsOf st
-        frac = fracRootsOf st
-        ctx = S.fromList
+        tyRoots = S.fromList [j | i <- S.toList tyVars, TVar j <- [apply sub (TVar i)]]
+        -- 默认化由「数值类约束」驱动，而不是只认字面量柔性变量：
+        -- 泛化后的字面量约束在调用点实例化成新鲜变量，也必须能默认。
+        numCtx = S.fromList
+            [ j | w <- ws
+                , TCon cls [t] <- [apply sub (wtdType w)]
+                , cls == "Num" || cls == "Fractional" || cls == "Floating"
+                , TVar j <- [apply sub t]
+            ]
+        fracCtx = S.fromList
             [ j | w <- ws
                 , TCon cls [t] <- [apply sub (wtdType w)]
                 , cls == "Fractional" || cls == "Floating"
                 , TVar j <- [apply sub t]
             ]
-        pending = S.fromList [j | i <- S.toList seeds, Just j <- [resolve i], S.member j flex]
-        target j = if S.member j frac || S.member j ctx then TFloat else TInt
+        pending = S.fromList
+            [ j | i <- S.toList seeds
+                , Just j <- [resolve i]
+                , S.member j numCtx
+                , mono || not (S.member j tyRoots)
+            ]
+        target j = if S.member j fracCtx then TFloat else TInt
     unless (S.null pending) $
         modify (\c -> c { effTypeSub = M.union
             (M.fromList [(j, target j) | j <- S.toList pending]) (effTypeSub c) })
@@ -745,20 +817,33 @@ flexCheck :: Checker m => S.Set Int -> m ()
 flexCheck = flexCheckAt Nothing
 
 flexCheckAt :: Checker m => Maybe Span -> S.Set Int -> m ()
-flexCheckAt _msp ids = defaultFlexSeeds [] ids
+flexCheckAt _msp ids = do
+    st <- get
+    let flex = flexRootsOf st
+        frac = fracRootsOf st
+        pending = S.fromList
+            [ j | i <- S.toList ids
+                , TVar j <- [apply (effTypeSub st) (TVar i)]
+                , S.member j ids
+                , S.member j flex
+            ]
+        target j = if S.member j frac then TFloat else TInt
+    unless (S.null pending) $
+        modify (\c -> c { effTypeSub = M.union
+            (M.fromList [(j, target j) | j <- S.toList pending]) (effTypeSub c) })
 
--- 边界默认化：出现在类型或被求值约束里的柔性数值变量，未决 → Int/Float。
-defaultAllFlexIn :: Checker m => T' -> [Wanted] -> m ()
-defaultAllFlexIn ty ws =
-    defaultFlexSeeds ws (S.unions (ftv ty : map (ftv . wtdType) ws))
+-- 边界默认化。mono=True 是 MR 作用域（全默认），False 是可泛化的有参 def（只默认歧义根）。
+defaultAllFlexIn :: Checker m => Bool -> T' -> [Wanted] -> m ()
+defaultAllFlexIn mono ty ws =
+    defaultFlexSeeds mono ws (ftv ty) (S.unions (ftv ty : map (ftv . wtdType) ws))
 
 -- 解隐式约束前：把约束里仍未定的字面量变量默认掉（否则 `show 5` 会歧义）。
-defaultFlexInWanted :: Checker m => [Wanted] -> m ()
-defaultFlexInWanted ws =
-    defaultFlexSeeds ws (S.unions (map (ftv . wtdType) ws))
+defaultFlexInWanted :: Checker m => Bool -> T' -> [Wanted] -> m ()
+defaultFlexInWanted mono ty ws =
+    defaultFlexSeeds mono ws (ftv ty) (S.unions (map (ftv . wtdType) ws))
 
-closeBindingWithOpen ::  Checker m => Set HoleId -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
-closeBindingWithOpen open outer ty0 wantedRaw body now = do
+closeBindingWithOpen :: Checker m => Bool -> Bool -> Set HoleId -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
+closeBindingWithOpen mono resolveClosed open outer ty0 wantedRaw body now = do
     initial <- get
     let provisional = freezeType initial ty0
         anchored = relationClosure initial $
@@ -770,20 +855,25 @@ closeBindingWithOpen open outer ty0 wantedRaw body now = do
             && S.null (effVars (resolveEff initial (Eff S.empty (S.singleton v))) `S.intersection` anchored)) $
             modify (\c -> c { effDefs = M.insert v emptyEff (effDefs c) })
     validateEffects
-    defaultFlexInWanted wantedRaw
+    defaultFlexInWanted mono ty0 wantedRaw
     st <- get
     let wanted0 = map (applyWanted (effTypeSub st)) wantedRaw
+        (constLitWs, wanted1) = partition constLitWant wanted0
+        constSolved = [(wtdHole w, Var "$litConst") | w <- constLitWs]
         ty = freezeType st ty0
         callNow = resolveEff st now
-        seedVars = S.unions [ftv ty, ftvEff callNow, S.unions (map (ftv . wtdType) wanted0)]
+        seedVars = S.unions [ftv ty, ftvEff callNow, S.unions (map (ftv . wtdType) wanted1)]
             `S.difference` ftvTEnv outer
         genVars = relationClosure st seedVars `S.difference` ftvTEnv outer
+        flexExcl = if mono
+            then numFlex st `S.union` fracFlex st `S.union` flexRootsOf st
+            else S.empty
 
-        concrete = not . deferWanted
+        concrete = if resolveClosed then isClosedType . wtdType else not . deferWanted
         propagates w = ftv (wtdType w) `S.isSubsetOf` genVars
 
-        concreteWs = filter concrete wanted0
-        outwardWs = filter (not . concrete) wanted0
+        concreteWs = filter concrete wanted1
+        outwardWs = filter (not . concrete) wanted1
         badWs = filter (not . propagates) outwardWs
 
     case badWs of
@@ -792,7 +882,7 @@ closeBindingWithOpen open outer ty0 wantedRaw body now = do
         [] -> return ()
 
     concreteSolutions <- forM concreteWs $ \w -> do
-        candidate <- resolveWanted outer w
+        candidate <- resolveWanted outer w `catchError` (throwError . litWantFail w)
         return (wtdBind w, wtdHole w, candidate)
 
     let grouped = nameGroups (groupWanted outwardWs)
@@ -805,7 +895,7 @@ closeBindingWithOpen open outer ty0 wantedRaw body now = do
             in (pred', primary, filter (/= primary) bound, ws)
         hiddenSolutions =
             [(wtdHole w, Var pri) | (_, pri, _, ws) <- hidden, w <- ws]
-        solved = M.fromList ([(h, c) | (_, h, c) <- concreteSolutions] <> hiddenSolutions)
+        solved = M.fromList ([(h, c) | (_, h, c) <- concreteSolutions] <> hiddenSolutions <> constSolved)
         captured = [(n, c) | (Just n, _, c) <- concreteSolutions]
 
     -- 闭合字典能从本模块环境解析的，照旧当实现细节隐藏；解析不出来的
@@ -835,7 +925,7 @@ closeBindingWithOpen open outer ty0 wantedRaw body now = do
         relations = relevantRelations st genVars
         needed = S.unions [ftv ty, ftvPreds predicates, ftvEff callNow,
             S.unions [ftvEff a `S.union` ftvEff b | (a, b) <- relations]]
-            `S.difference` (ftvTEnv outer `S.union` numFlex st `S.union` fracFlex st `S.union` flexRootsOf st)
+            `S.difference` (ftvTEnv outer `S.union` flexExcl)
         scheme = (Forall needed predicates ty)
             { sDictCall = if null hidden then emptyEff else callNow
             , sEffCs    = relations
@@ -882,6 +972,7 @@ inferDeclBodyPrepared env ienv params body = go env params
                         , wtdBind = Just n
                         , wtdName = Just n
                         , wtdSearch = Just n
+                        , wtdLit = False
                         } : irWanted r
                     }
 

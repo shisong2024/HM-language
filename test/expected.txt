@@ -119,8 +119,8 @@ Type mismatch: a numeric literal cannot have type Bool.
    |   ^
 Cannot determine the type required by implicit parameter Num (a0 -> a0).
   note: implicit search does not choose ordinary type variables.
-52: def inc : (Int -> Int)
-53: def twice_inc : (Int -> Int)
+52: def inc : Forall a0. {num0 :: Num a0} => (a0 -> a0)
+53: def twice_inc : Forall a0. {num0 :: Num a0} => (a0 -> a0)
 54: Type : Int
 Value: 3
 55: def k : Int
@@ -131,13 +131,13 @@ Value: 6
 59: def max3 : Forall a0. {ord0 :: Ord a0} => (a0 -> (a0 -> (a0 -> a0)))
 60: Type : Int
 Value: 4
-61: def count : (Int -> Int)
+61: def count : Forall a0 a1. {num0 :: Num a0, num1 :: Num a1} => (a0 -> a1)
 62: Type : Int
 Value: 0
-63: def fact : (Int -> Int)
+63: def fact : Forall a0. {num0 :: Num a0} => (a0 -> a0)
 64: Type : Int
 Value: 2432902008176640000
-65: def fib : (Int -> Int)
+65: def fib : Forall a0. {ord0 :: Ord a0, num0 :: Num a0} => (a0 -> a0)
 66: Type : Int
 Value: 610
 67: Type : Int

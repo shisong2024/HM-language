@@ -40,8 +40,8 @@ replaceSolvedHoles solved e = let go = replaceSolvedHoles solved in case e of
     ImpHole h -> M.findWithDefault e h solved
     ILit _ -> e
     FLit _ _ _ -> e
-    NLit _ _ -> e
-    RLit _ _ _ _ -> e
+    NLit d n -> NLit (go d) n
+    RLit d dv n den -> RLit (go d) dv n den
     BLit _ -> e
     SLit _ -> e
     Var _ -> e
@@ -66,8 +66,8 @@ fillHoles solved = go
             ImpHole h -> maybe (Left h) Right (M.lookup h solved)
             ILit n -> Right (ILit n)
             FLit d n den -> Right (FLit d n den)
-            NLit sc i -> Right (NLit sc i)
-            RLit sc d n den -> Right (RLit sc d n den)
+            NLit d n -> NLit <$> go d <*> pure n
+            RLit d dv n den -> RLit <$> go d <*> pure dv <*> pure n <*> pure den
             BLit b -> Right (BLit b)
             SLit s -> Right (SLit s)
             Var n -> Right (Var n)
@@ -127,6 +127,8 @@ exprChildren = \case
     DictCall a args ds -> a: args <> map daExpr ds
     AnnT a _ -> [a]
     At _ a -> [a]
+    NLit d _ -> [d]
+    RLit d _ _ _ -> [d]
     _ -> []
 
 mapAnnotations :: (T' -> T') -> Bool -> E' -> E'
@@ -146,6 +148,8 @@ mapAnnotations f enterLet = go
             Match a arms -> Match (go a) [(pat, go b) | (pat, b) <- arms]
             DictCall a args ds -> DictCall (go a) (map go args)
                 [d { daExpr = go (daExpr d) } | d <- ds]
+            NLit d n -> NLit (go d) n
+            RLit d dv n den -> RLit (go d) dv n den
             At sp a -> At sp (go a)
             a -> a
 

@@ -517,14 +517,19 @@ spec = do
         runSrcP "if 1 then 2 else 3" `shouldSatisfy` hasTypeErrText "Type mismatch"
 
     -- 字面量重载只在上下文已确定时生效；保留 MR：无注解的函数仍默认 Int。
-    it "字面量重载保留 MR：inc 仍推断为 Int -> Int" $ do
+    -- 方案 A：字面量带 Num 约束并随有参 def 泛化（Haskell 式）；无参 def 仍走 MR。
+    it "有参 def 的字面量随参数泛化" $ do
         st <- okProgP "def inc x = x + 1;"
-        stmtType 0 st `shouldBe` "(Int -> Int)"
+        stmtType 0 st `shouldBe` "Forall a0. {num0 :: Num a0} => (a0 -> a0)"
 
-    it "MR 的函数不接受 Float 字面量" $
-        case progRunP emptyProg "def inc x = x + 1;\ndef bad = inc 2.5;" of
-            Left msg -> msg `shouldSatisfy` T.isInfixOf "Type mismatch"
-            Right _  -> expectationFailure "期待 Type error"
+    it "泛型 inc 可以作用在 Float 上" $ do
+        st <- okProgP "def inc x = x + 1;\ninc 2.5;"
+        stmtType 1 st `shouldBe` "Float"
+        stmtVal  1 st `shouldBe` "3.5"
+
+    it "无参 def 仍 MR 默认：def n5 = 5 是 Int" $ do
+        st <- okProgP "def n5 = 5;"
+        stmtType 0 st `shouldBe` "Int"
 
     it "小数字面量的类型是 Float（默认化）" $ do
         st <- okProgP "def half = 1.5;"
@@ -536,9 +541,10 @@ spec = do
         runSrcP "2 / 3" `shouldBe` Ok "Float" "0.6666666666666666"
         runSrcP "sqrt 2" `shouldBe` Ok "Float" "1.4142135623730951"
 
-    it "参数函数在 Fractional 约束下也默认 Float" $ do
+    it "有参 def 的 Fractional 字面量也随参数泛化" $ do
         st <- okProgP "def half x = x / 2;"
-        stmtType 0 st `shouldBe` "(Float -> Float)"
+        stmtType 0 st `shouldBe`
+            "Forall a0. {fractional0 :: Fractional a0, num0 :: Num a0} => (a0 -> a0)"
 
     -- 闭合且本环境无候选的字典不能装成“纯函数”藏起来：类型里要看得见。
     it "闭合且无候选的字典约束显示在 def 类型里" $ do
@@ -1144,7 +1150,7 @@ spec = do
             [ "data Color = Red | Green;"
             , "def f c = match c with Red -> 1 | Green -> 2;"
             , "f Green;" ]
-        stmtType 0 (at 1 ss) `shouldBe` "(Color -> Int)"
+        stmtType 0 (at 1 ss) `shouldBe` "Forall a0. {num0 :: Num a0} => (Color -> a0)"
         stmtVal  0 (at 2 ss) `shouldBe` "2"
 
     it "ADT 让多态 head 第一次写得出来（这是整件事的收益）" $ do
@@ -1614,12 +1620,12 @@ spec = do
                 errors `shouldSatisfy` (not . null)
                 T.unlines errors `shouldSatisfy` T.isInfixOf "duplicate named dictionary argument"
     it "wrong-type" $ do
-        case progRunP emptyProg "data Foo = Foo;\nimplicit def ordF1 = Ord {cmp' = lambda x y -> EQ} :: Ord Foo;\ndef ordF2 = Ord {cmp' = lambda x y -> GT} :: Ord Foo;\ndef use {oi :: Ord a} {of :: Ord Foo} x y = (oi.cmp' x y, of.cmp' Foo Foo);\nuse @{oi=ordF2} 1 2;" of
+        case progRunP emptyProg "data Foo = Foo;\nimplicit def ordF1 = Ord {cmp' = lambda x y -> EQ} :: Ord Foo;\ndef ordF2 = Ord {cmp' = lambda x y -> GT} :: Ord Foo;\ndef use {oi :: Ord a} {of :: Ord Foo} x y = (oi.cmp' x y, of.cmp' Foo Foo);\nuse @{oi=ordF2} (1 :: Int) 2;" of
             Left msg -> do
                 msg `shouldSatisfy` T.isInfixOf "Dictionary argument `oi` has type Ord Foo, but expected Ord Int."
                 msg `shouldSatisfy` T.isInfixOf "^"
             Right st -> do
-                let errors = [prettyTypeErrorWith "" "data Foo = Foo;\nimplicit def ordF1 = Ord {cmp' = lambda x y -> EQ} :: Ord Foo;\ndef ordF2 = Ord {cmp' = lambda x y -> GT} :: Ord Foo;\ndef use {oi :: Ord a} {of :: Ord Foo} x y = (oi.cmp' x y, of.cmp' Foo Foo);\nuse @{oi=ordF2} 1 2;" e | TyExpr (Left e) <- M.elems (prTys st)]
+                let errors = [prettyTypeErrorWith "" "data Foo = Foo;\nimplicit def ordF1 = Ord {cmp' = lambda x y -> EQ} :: Ord Foo;\ndef ordF2 = Ord {cmp' = lambda x y -> GT} :: Ord Foo;\ndef use {oi :: Ord a} {of :: Ord Foo} x y = (oi.cmp' x y, of.cmp' Foo Foo);\nuse @{oi=ordF2} (1 :: Int) 2;" e | TyExpr (Left e) <- M.elems (prTys st)]
                 errors `shouldSatisfy` (not . null)
                 T.unlines errors `shouldSatisfy` T.isInfixOf "Dictionary argument `oi` has type Ord Foo, but expected Ord Int."
                 T.unlines errors `shouldSatisfy` T.isInfixOf "^"
@@ -2091,7 +2097,7 @@ spec = do
 
     it "条件强制为 Bool：guard { n -> .. } 使 n :: Bool" $ do
         st <- okProgP "def f n = guard { n -> 1; else -> 2 };"
-        stmtType 0 st `shouldBe` "(Bool -> Int)"
+        stmtType 0 st `shouldBe` "Forall a0. {num0 :: Num a0} => (Bool -> a0)"
 
     it "缺 else 兜底被拒绝" $
         progParseErr "guard must end with an" "def f n = guard { n < 0 -> 1 };"
@@ -2148,7 +2154,7 @@ spec = do
 
     it "Stage2 递归多方程（cons）" $ do
         st <- okProgP "def len [] = 0;\ndef len (x : xs) = 1 + len xs;\nlen [1, 2, 3];"
-        stmtType 0 st `shouldBe` "Forall a0. ([a0] -> Int)"
+        stmtType 0 st `shouldBe` "Forall a0 a1. {num0 :: Num a0} => ([a1] -> a0)"
         stmtVal 1 st `shouldBe` "3"
 
     it "Stage2 首个匹配优先：后面的死方程不取" $ do

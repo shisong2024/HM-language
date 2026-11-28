@@ -91,7 +91,7 @@ evaluate env d e =
         BOpr bopr e1 e2 -> bindC (go e1) $ \va -> bindC (go e2) $ \vb -> arithmetic bopr va vb
         At sp ex -> mapFailure sp (go ex)
         Let t e1 e2 -> case stripAt e1 of
-            Lambda x eb ->
+            Lambda x eb | recRhs e1 ->
                 let recEnv = M.insert t (VClosure x eb recEnv) env in evaluate recEnv d e2
             _ -> bindC (go e1) (\v -> evaluate (M.insert t v env) d e2)
         StrictLet t e1 e2 -> bindC (go e1) (\v -> evaluate (M.insert t v env) d e2)
@@ -194,6 +194,15 @@ stripAt = \case
     AnnT e _ -> stripAt e
     e      -> e
 
+-- let 的 RHS 是否「本质上是一个函数绑定」。定稿可能为了隐藏字典在最外层
+-- 包 Lambda "$implicit…"；跳过它们再看是不是用户 lambda —— 只有用户
+-- lambda 才享有 let rec（否则 `let x = x + 1` 会被误判成自引用）。
+recRhs :: E' -> Bool
+recRhs e = case stripAt e of
+    Lambda x b | "$implicit" `T.isPrefixOf` x -> recRhs b
+    Lambda {} -> True
+    _ -> False
+
 -- 计数的是「累计函数应用层数」，尾递归走完全程也会累加，
 -- 所以它实质是单条求值链的步数上限，不是 Haskell 栈深。
 -- 实测 2000 行 CSV 的逐字符解析需要 >50000 步，故取 100000。
@@ -205,8 +214,8 @@ freeVars = \case
     Var v -> S.singleton v
     ILit _ -> S.empty
     FLit _ _ _ -> S.empty
-    NLit _ _ -> S.empty
-    RLit _ _ _ _ -> S.empty
+    NLit d _ -> freeVars d
+    RLit d _ _ _ -> freeVars d
     BLit _ -> S.empty
     SLit _ -> S.empty
     ListLit vs -> S.unions (map freeVars vs)

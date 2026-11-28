@@ -28,11 +28,11 @@ data E'
     = ILit Integer
     -- | 小数字面量的源节点：值、分子、分母（分母 = 10^小数位数）。
     | FLit Double Integer Integer
-    -- | 字面量重载：推断后、定稿前的中间节点，携带字面量所在作用域。
-    --   定稿阶段按 span 的最终类型消去：Int/Float 变常量，其它类型解析
-    --   Num/Fractional 字典并用 fromInt'/fromRational' 构造。
-    | NLit IEnv Integer
-    | RLit IEnv Double Integer Integer
+    -- | 字面量重载：推断后、定稿前的中间节点，携带字典表达式（初始是 ImpHole）。
+    --   定稿阶段按 span 的最终类型消去：Int/Float 变常量，其它类型投影
+    --   Num/Fractional 字典里的 fromInt'/fromRational' 现场构造。
+    | NLit E' Integer
+    | RLit E' Double Integer Integer
     | BLit Bool
     | SLit Text
     | Var Text
@@ -416,6 +416,7 @@ data Wanted = Wanted
     , wtdBind   :: Maybe Text
     , wtdName   :: Maybe Text
     , wtdSearch :: Maybe Text
+    , wtdLit    :: Bool  -- ^ 数值字面量产生的字典需求（Int/Float 时直接走常量）
     } deriving (Show, Eq)
 
 type IFrame  = [Text]

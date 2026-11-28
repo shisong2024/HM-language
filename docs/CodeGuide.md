@@ -645,7 +645,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 - **`ListLit es`**：递归推断各元素，`foldM` 逐一 `unify` 成同一类型 `a`，结果 `[a]`。
 - **`TupleLit es`**：递归各分量，组 `TTuple`。
 - **`BOpr o a b`**：只剩 `==/!=`（结构相等）。算术已移到 prelude：`+ - * / ^` 是 `Num`/`Fractional` 的普通函数，`^` 指数为 Int。
-- **数值字面量**：`ILit`/`FLit` 推断成 `Counter.numFlex`/`fracFlex` 里的柔性变量（+ `NLit`/`RLit` 中间节点）；泛化时排除其根（`flexRootsOf`），边界处由 `defaultAllFlexIn`/`flexCheck` 默认（Fractional/Floating 约束 → Float，否则整数 Int）；最终类型上的 `Num`/`Fractional` 实例由定稿阶段 `elaborateLiterals` 解析，失败报 `NumericLitMismatch`。
+- **数值字面量**：`ILit`/`FLit` 推断成柔性变量 + `Num`/`Fractional` want（`wtdLit`）；有参 def 随类型泛化，无参/表达式按类约束默认（Fractional/Floating → Float，否则 Int）；Int/Float 的 want 在 close 前丢弃走常量，其余由 wanted 机制解字典，定稿阶段用字典投影 `fromInt'`/`fromRational'`。最终类型上的 `Num`/`Fractional` 实例由定稿阶段 `elaborateLiterals` 解析，失败报 `NumericLitMismatch`。
 - **`Let/StrictLet`** → `inferLet`（232）。
 - **`Handle`** → `inferHandler`（345）。
 - **`DictCall`** → `inferDictCall`（275）。

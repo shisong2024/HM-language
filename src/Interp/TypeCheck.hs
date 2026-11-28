@@ -18,6 +18,7 @@ import qualified Data.Map as M
 import qualified Data.Set as S
 
 import Control.Monad (foldM, forM, forM_, unless, when)
+import Data.List (partition)
 import Control.Monad.Error.Class (MonadError (throwError, catchError))
 import Control.Monad.State (get, modify)
 import Control.Monad.Reader (MonadReader (ask), local)
@@ -92,7 +93,6 @@ programChecker outT outI p = withInferRollback $ do
 programCheckerCore :: Checker m => TEnv -> IFrame -> Program -> m CProgram
 programCheckerCore outerT outerI program = do
     -- 每批清空 hover 记录，避免跨批/跨会话残留。
-    flexBefore <- numFlex <$> get
     modify (\s -> s { spanTypes = [] })
     let datas = dataDeclsOf program
         ctorEnv = M.unions (map ctorSchemes datas)
@@ -143,37 +143,29 @@ programCheckerCore outerT outerI program = do
                     -- span 类型（对无关变量是 no-op，因为类型变量 id 全局唯一）。
                     -- 否则 hover 会留下未解析的类型变量（如 f 1 里 f 的实例化类型）。
                     modify (\st -> st { spanTypes = [(sp, apply (irSub rr) ty) | (sp, ty) <- spanTypes st] })
+                    let tyE = apply (irSub rr) (irType rr)
                     let ws0 = map (applyWanted (irSub rr)) (irWanted rr)
-                    defaultFlexInWanted ws0
+                    defaultFlexInWanted True tyE ws0
                     stW <- get
                     let ws = map (applyWanted (effTypeSub stW)) ws0
-                    solved <- forM ws $ \w -> resolveWanted env w <&> (wtdHole w,)
-                    e' <- case fillHoles (M.fromList solved) (irExpr rr) of
+                        (constWs, ws1) = partition constLitWant ws
+                        constSolved = [(wtdHole w, Var "$litConst") | w <- constWs]
+                    solved <- forM ws1 $ \w ->
+                        resolveWanted env w `catchError` (throwError . litWantFail w)
+                            <&> (wtdHole w,)
+                    e' <- case fillHoles (M.fromList (solved <> constSolved)) (irExpr rr) of
                         Left h -> throwError $ Located Nothing $ EscapedImpHole h
                         Right x -> return x
                     validateEffects
                     stE <- get
                     flexCheckAt (outerSpan e) (numFlex stE `S.difference` flexBeforeE)
-                    _ <- closeBinding env (apply (irSub rr) (irType rr)) [] e' (applyEff (irSub rr) (irNow rr))
+                    _ <- closeBinding True env tyE [] e' (applyEff (irSub rr) (irNow rr))
 
                     get >>= \st -> return
                         ( freezeType st (apply (irSub rr) (irType rr)), e'
                         , resolveEff st (applyEff (irSub rr) (irNow rr)))
                 return (i, r)
 
-    -- 数值字面量的批次边界：本批新增的柔性变量里，未决的默认 Int，
-    -- 已经落到非数值类型的直接报错（例如 5 == "x"）。
-    stFlex <- get
-    let localFlex = numFlex stFlex `S.difference` flexBefore
-        flexRes i = apply (effTypeSub stFlex) (TVar i)
-        pendingNum = S.fromList
-            [ j | i <- S.toList localFlex
-                , TVar j <- [flexRes i]
-                , S.member j localFlex
-            ]
-    unless (S.null pendingNum) $
-        modify (\c -> c { effTypeSub = M.union
-            (M.fromList [(j, TInt) | j <- S.toList pendingNum]) (effTypeSub c) })
 
     -- 取本批收集的 span 类型（定义体 + 顶层表达式），用最终替换归一化
     -- （含数值字面量的边界默认化：ordSub 之外还有全局 effTypeSub）。
@@ -255,7 +247,7 @@ programCheckerCore outerT outerI program = do
 
 elaborateLiterals :: Checker m => TEnv -> M.Map (Int, Int, Int, Int) T' -> Program
                   -> m (Program, M.Map Int (Located TypeError))
-elaborateLiterals tenv tab program = do
+elaborateLiterals _tenv tab program = do
     results <- forM (zip [0..] program) $ \(i, st) -> do
         r <- (Right <$> stmt st) `catchError` (return . Left)
         return $ case r of
@@ -268,50 +260,32 @@ elaborateLiterals tenv tab program = do
             (el, ec) = (unPos (sourceLine e), unPos (sourceColumn e))
         in M.lookup (sl, sc, el, ec) tab
 
-    litWanted scope ty =
-        Wanted { wtdHole = -1, wtdType = ty, wtdScope = scope, wtdSpan = Nothing
-               , wtdBind = Nothing, wtdName = Nothing, wtdSearch = Nothing }
+    -- 字典表达式由 wanted 机制填好（具体实例或泛化后的隐藏参数）；
+    -- Int/Float 位置直接变常量，不碰字典。
+    fieldFun cls fld sp dict = case stripAt dict of
+        ImpHole h -> throwError (Located (Just sp) (EscapedImpHole h))
+        _ -> do
+            denv <- ask
+            (ctor, idx, arity, solo) <- dataFieldInfo (Just sp) denv cls fld
+            return (projectionExpr fld ctor idx arity solo dict)
 
-    -- 字面量要求的是「某个类型上有 Num/Fractional」；找不到实例时
-    -- 仍报 NumericLitMismatch（保持原有错误文案）。
-    resolveClass cls sp scope ty =
-        resolveWanted tenv (litWanted scope (TCon cls [ty]))
-            `catchError` \(Located _ e) -> case e of
-                NoImplicit _ -> throwError (Located (Just sp) (NumericLitMismatch ty))
-                _            -> throwError (Located (Just sp) e)
-
-    fieldFun cls fld sp scope ty = do
-        dict <- resolveClass cls sp scope ty
-        denv <- ask
-        (ctor, idx, arity, solo) <- dataFieldInfo (Just sp) denv cls fld
-        return (projectionExpr fld ctor idx arity solo dict)
-
-    -- 类型里还有自由变量（如 `let (a,b) = 1 in ...`）说明无法确定具体数值
-    -- 类型：照旧报 NumericLitMismatch，而不是去解一个带洞的字典。
-    intLit scope sp n = case tyAt sp of
+    intLit sp dict n = case tyAt sp of
         Just TInt   -> return (ILit n)
         Just TFloat -> return (FLit (fromIntegral n) n 1)
-        Just ty
-            | not (S.null (ftv ty)) ->
-                throwError (Located (Just sp) (NumericLitMismatch ty))
-            | otherwise ->
-                App <$> fieldFun "Num" "fromInt'" sp scope ty <*> pure (ILit n)
+        Just _      -> App <$> fieldFun "Num" "fromInt'" sp dict <*> pure (ILit n)
         Nothing     -> return (ILit n)
 
-    fracLit scope sp d n den = case tyAt sp of
+    fracLit sp dict d n den = case tyAt sp of
         Just TFloat -> return (FLit d n den)
         Just TInt   -> throwError (Located (Just sp) (NumericLitMismatch TInt))
-        Just ty
-            | not (S.null (ftv ty)) ->
-                throwError (Located (Just sp) (NumericLitMismatch ty))
-            | otherwise -> do
-                f <- fieldFun "Fractional" "fromRational'" sp scope ty
-                return (App (App f (ILit n)) (ILit den))
+        Just _      -> do
+            f <- fieldFun "Fractional" "fromRational'" sp dict
+            return (App (App f (ILit n)) (ILit den))
         Nothing     -> return (FLit d n den)
 
     atExpr sp e = case e of
-        NLit scope n -> intLit scope sp n
-        RLit scope d n den -> fracLit scope sp d n den
+        NLit dict n -> intLit sp dict n
+        RLit dict d n den -> fracLit sp dict d n den
         At sp' inner -> At sp' <$> atExpr sp' inner
         _ -> expr e
 
@@ -413,7 +387,8 @@ sccCheckerElab outer ienv declarations = do
 
     checkOne declMap done ds = do
         let envDone = M.union (M.fromList [(cName b, cScheme b) | b <- done]) outer
-        (sub, bindings) <- inferBindingGroup envDone ienv ds
+        let impSet = S.fromList [n | (n, True) <- M.toList declMap]
+        (sub, bindings) <- inferBindingGroup impSet envDone ienv ds
         return (sub, [CBinding n sch b (M.findWithDefault False n declMap) | (n, sch, b) <- bindings])
 
 candidateHeadsOverlap :: S' -> S' -> Bool
