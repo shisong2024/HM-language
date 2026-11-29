@@ -1,0 +1,5 @@
+===EFFMULTI-BEGIN===
+half 0: caught-e1
+half 1 outer: stacked-eithers
+nested 0: inner-left
+===EFFMULTI-END===

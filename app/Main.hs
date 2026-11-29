@@ -573,7 +573,9 @@ restrictSession ex s = s
         , denvDatas      = rk (denvDatas (sDEnv s)) (meTypes ex)
         , denvAbilities  = S.intersection (denvAbilities (sDEnv s)) (meAbils ex)
         , denvEffs       = S.intersection (denvEffs (sDEnv s)) (meEffs ex)
-        , denvOperations = rk (denvOperations (sDEnv s)) (meOps ex)
+        -- denvOperations 的键是 effect 名（不是操作名），按 meEffs 过滤；
+        -- 早先用 meOps 会把整张表清空，导入方就再也写不出 `handle`。
+        , denvOperations = rk (denvOperations (sDEnv s)) (meEffs ex)
         , denvFields     = rk (denvFields (sDEnv s)) (meTypes ex)
         }
     , sSyns     = rk (sSyns s) (meSyns ex)
@@ -711,7 +713,7 @@ deleteExports ex s = s
         , denvDatas      = M.withoutKeys (denvDatas (sDEnv s)) (meTypes ex)
         , denvAbilities  = denvAbilities (sDEnv s) `S.difference` meAbils ex
         , denvEffs       = denvEffs (sDEnv s) `S.difference` meEffs ex
-        , denvOperations = M.withoutKeys (denvOperations (sDEnv s)) (meOps ex)
+        , denvOperations = M.withoutKeys (denvOperations (sDEnv s)) (meEffs ex)
         , denvFields     = M.withoutKeys (denvFields (sDEnv s)) (meTypes ex)
         }
     , sSyns     = M.withoutKeys (sSyns s) (meSyns ex)

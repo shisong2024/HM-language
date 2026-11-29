@@ -2014,6 +2014,42 @@ spec = do
     it "以绑定结尾的 do 块被拒绝（必须以表达式收尾）" $
         progParseErr "do must end with an expression" "do { x = 1; };"
 
+  -- 2026-11-29：保守 A —— 效应行按 (effect 名, 载荷) 记实例。同名 effect 的不同载荷
+  -- 不再被强行统一（旧实现是 normalizeEff 里两两 unify 再 take 1，轻则报
+  -- Type mismatch、重则 Occurs check），而是并存为多条实例；handler 只摘掉自己
+  -- 那一条，剩下的留在残差行里。见 docs/DesignNotes.md DN-025。
+  describe "同名 effect 的多实例（保守 A）" $ do
+
+    let decls :: T.Text
+        decls = "effect Error e { raise :: e -> a };\n\
+                \data E1 = E1 Int;\n\
+                \data E2 = E2 String;\n\
+                \def two x = match x with 0 -> raise (E1 1) | _ -> raise (E2 \"s\");\n\
+                \def catchE act = handle Error e in act Unit with {\n\
+                \    return x -> Right x; raise err res -> Left err };\n"
+
+    it "两个不同载荷的 raise 在同一名下并存" $ do
+        st <- okProgP decls
+        stmtType 3 st `shouldBe`
+            "Forall a0. (Int -> {Error E1, Error E2} a0)"
+
+    it "handler 只消化自己的实例，其余留在残差行" $ do
+        st <- okProgP (T.append decls
+            "def half x = catchE (lambda u -> two x);\n")
+        stmtType 5 st `shouldBe` "Forall a0. (Int -> {Error E2} Either E1 a0)"
+
+    it "两层 handler 把两条实例都处理掉" $ do
+        st <- okProgP (T.append decls
+            "def both x = catchE (lambda u -> catchE (lambda v -> two x));\n")
+        stmtType 5 st `shouldBe` "Forall a0. (Int -> Either E2 (Either E1 a0))"
+
+    it "能统一的载荷仍旧并成一条实例（旧行为不变）" $ do
+        st <- okProgP ("effect Error e { raise :: e -> a };\n\
+                       \data E1 = E1 Int;\n\
+                       \def same x = match x with 0 -> raise (E1 1) | _ -> raise (E1 2);\n")
+        stmtType 2 st `shouldBe`
+            "Forall a0. (Int -> {Error E1} a0)"
+
   -- 2026-10-31：字段多态 Stage 2 —— 抽象 scrutinee 上的 r.x / r{x=v} 通过合成的
   -- getter/setter ability 约束（`$get_x` / `$set_x`，Pretty 里显示成记录行记法
   -- `{x : a | r}` / `{x := a | r}`）泛化，调用点记录类型具体化后由 resolveFieldWanted

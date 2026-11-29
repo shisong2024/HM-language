@@ -471,3 +471,32 @@ Number 聚合：`Data.Group` 保留 Int 与 Number(Float) 两套聚合（sum/cou
 连带修正：`typeOfExprWECore` 对裸 `Var` 直接回显绑定的 scheme，不再走推断。否则 `:t h` 会把实例化出的新鲜变量默认掉，`def h x = x + 1` 明明能 `h 2.5`，`:t` 却报 `Int -> Int`。这使 `:t 名字` == def 回显，也是 `run-golden.sh` 那条 `:t` 断言更新的原因。
 
 验证：`cabal test` 366/0（新增两条：let 不钉死外层约束、实例体里的 let 之后仍是泛化实例）；`run-golden.sh` 全绿；`bench/run.sh` 四项自校验通过（fib 4777ms、float-sum 1077ms、list-ops 1475ms、pipeline 4728ms，与 DN-023 基线在噪声内）；`utils/Math/Dual.itr` 现在 `floatingDual : Forall a0. {floating0, fractional0, num0} => Floating (Dual a0)`，`differential sqrt 4.0 = 0.25`。
+
+## DN-025：同名 effect 的多实例（保守 A）（2026-11-29）
+
+背景：`effect Error e { raise :: e -> a }` 的行按**名字**记账。`normalizeEff` 把同名条目的参数列表两两 `unify` 再 `take 1`，所以一个函数里 raise 两种互不兼容的载荷（`E1` 与 `E2`，或 `Errs a` 与 `Errs (Type a)`）直接炸成 `Type mismatch` / `Occurs check`；用户的 workaround 是把所有错误塞进一个 sum，而这个 sum 的幻影参数又会在别处二次冲突（DN-024 之后的设计讨论）。
+
+改法（"保守"= 能统一的仍旧合并，统一不了的才并存；不改变单实例程序的任何行为）：
+- 表示不动：`effParams :: Map Text [[T']]` 本来就容得下多条实例，问题全在语义层。
+- `normalizeEff` 改为**分组**：每个名字的参数列表用 `mergeArgs`/`tryMergeT`（纯尝试、无副作用、不需要回滚 Counter）分组，能统一的吸收，统一不了的新起一条。`frozen`（本行的 `effVars`）里的行变量不许被钉成具体载荷 —— 否则 `handle Error e in …` 这类通用 handler 会把残差行吞掉。
+- `pairOff`/`cancelShared`：`unifyEff` 的抵消、`checkEff` 的包含（`rowSubsumed`）、`resolveEff` 的关系重写（`subtractRow`）、handler 的残差（`removeEffs`）全部改成按**实例**配对。旧代码按名字整删，会把尚未处理的同名实例静默丢掉。
+- `removeEffs n ps e`：只摘与 `ps` 能统一的实例；名字下还有实例时**不**写 `effExclusions` 掩码（掩码是按名字的，此时掩掉等于谎报"这里不再有 Error"）。
+- 显示：`prettyEff` 一个名字打多条。
+- 跨模块 handler：`denvOperations` 的键是 effect 名，而 `restrictSession`/`deleteExports` 拿 `meOps`（**操作名**）去过滤它 → 导入后整张表被清空，消费方永远写不出 `handle`。改成按 `meEffs` 过滤；`inferHandler` 再把裸名按尾名解析到限定的 effect 与操作名（`handle Error e in` + arm 里 `raise err res ->`）。
+- 原计划的两项**不需要做**：op 消歧（`raise` 的载荷类型来自实参，行实例天然类型导向）和字典槽键（effect 不走 Wanted/隐藏字典槽，那是 ability 的机制）。
+
+效果：
+```
+two     :: Int -> {Error E1, Error E2} a          -- 两条并存
+catchE1 :: (Unit -> {Error e, tail} x) -> {tail} Either e x
+half    :: Int -> {Error E2} Either E1 a          -- 只摘掉 E1，E2 留在残差
+both    :: Int -> Either E2 (Either E1 a)         -- 两层 handler 各自摘一条
+```
+
+仍然按名字记账的地方（后续要做完整 A 时得补）：`effExclusions` 的粒度是名字（处理了 E1 之后无法同时断言 tail 不含任何 Error）；`effRels`/`relationClosure` 按名字；同名 ≥3 实例时 `pairOff` 的贪心配对顺序决定谁先被摘（当前按 `Ord T'` 的顺序，稳定但不保证唯一最优）。
+
+性能踩坑：`normalizeEff` 一开始把全局 `effTypeSub` 当作分组累积的起点，于是 `M.difference su base` 会在**每个表达式节点**（`inferExpr` 每步都调 normalizeEff）上遍历整张替换表 —— bench 慢 5–8 倍而 alloc 不变（纯编译期）。改成先把 base 压进行、分组只带本轮新增的绑定后回到基线。
+
+验证：`cabal test` 370/0（新增 4 条：并存、handler 残差、两层 handler、可统一仍旧合并）；`test/eff-multi.txt` + 金标（跨模块 handler 与裸名解析）；`run-golden.sh` 基线全绿（其余金标逐字未变）；`bench/run.sh` 四项自校验通过（fib 5235 / float-sum 1146 / list-ops 1527 / pipeline 5043 ms，alloc 与 DN-023 基线一致）。
+
+顺带发现（**未修**，HEAD 上同样复现）：`do { a = runError (lambda u -> raise (E1 1)); putStrLn (show a); }` 这类"结果类型歧义"的写法报 `Recursive dictionary constraints did not converge within 64 rounds`，而不是干净的歧义/默认化错误。属于既有的诊断缺陷。

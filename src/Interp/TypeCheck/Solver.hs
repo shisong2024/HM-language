@@ -9,6 +9,7 @@ import Control.Monad.State (MonadState, get, put, modify)
 
 import Data.Map ((!?))
 import Data.Set (Set)
+import Data.Text (Text)
 
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -135,13 +136,7 @@ unifyEff a0 b0 = do
     st <- get
     let aa = resolveEff st $ applyEff p a0
         bb = resolveEff st $ applyEff p b0
-        common = effLabs aa `S.intersection` effLabs bb
-        trim row = row
-            { effLabs = effLabs row `S.difference` common
-            , effParams = M.withoutKeys (effParams row) common
-            }
-        a = trim aa
-        b = trim bb
+        (a, b) = cancelShared aa bb
         variable e = if S.null (effLabs e) && S.size (effVars e) == 1 && M.null (effExclusions e)
             then Just (S.findMin (effVars e)) else Nothing
         bind v e = modify (\c -> c 
@@ -163,15 +158,146 @@ unifyEffParams a b = do
     unless (M.null u) $ modify (\st -> st { effTypeSub = M.union u (effTypeSub st) })
     return u
 
+-- | 同名 effect 的参数列表按「能否统一」分组成若干**并存实例**：
+--   能统一的并成一条（沿用旧语义），统一不了的各自保留。
+--   旧实现是强行两两 unify 再 `take 1`，于是 `{Error (Errs a), Error (Errs (Type a))}`
+--   这类行会直接炸成 occurs 错误 —— 保守 A 就是把它换成这里的分组。
 normalizeEff :: (MonadState Counter m, MonadError (Located TypeError) m) => Eff -> m (TSub, Eff)
 normalizeEff e = do
     st <- get
-    let row = resolveEff st e
-        same su = \case
-            [] -> return su
-            x: xs -> foldM (\s y -> unify (TTuple (map (apply s) x), TTuple (map (apply s) y)) >>= \u -> return (compose u s)) su xs
-    su <- foldM same M.empty (M.elems (effParams row))
-    return (su, (applyEff su row) { effParams = M.map (take 1 . map (map (apply su))) (effParams row)})
+    let base = effTypeSub st
+        -- 先把全局替换压进这一行，后面的分组只带本轮新增的绑定。
+        -- （早先让分组从 base 起步，`M.difference su base` 会在每次
+        -- normalizeEff —— 也就是每个表达式节点 —— 上遍历整张替换表，编译慢一个量级。）
+        row = applyEff base (resolveEff st e)
+        frozen = effVars row
+        absorb (insts, s) args = case firstMatch insts s args of
+            -- 已有实例吸收了新载荷：只更新替换，实例表原样保留（比较时才 apply）。
+            Just s' -> (insts, s')
+            Nothing -> (insts ++ [args], s)
+        firstMatch [] _ _ = Nothing
+        firstMatch (i:is) s args = case mergeArgs frozen s i args of
+            Just s' -> Just s'
+            Nothing -> firstMatch is s args
+        step (s, out) (n, argss) =
+            let (insts, s') = foldl absorb ([], s) argss
+            in (s', M.insert n insts out)
+        (su, params) = foldl step (M.empty, M.empty) (M.toList (effParams row))
+        update x = if M.null (effParams x) then x else applyEff su x
+    unless (M.null su) $ modify (\c -> c
+        { effDefs = foldr (M.adjust update) (effDefs c) (S.toList (effParamRows c))
+        , effRels = [(update a, update b) | (a, b) <- effRels c]
+        , effTypeSub = M.union su (effTypeSub c)
+        })
+    return (su, (applyEff su row) { effParams = M.map (map (map (apply su))) params })
+
+-- | 两个同名实例的参数列表能否合流：能则给出扩展后的替换（含传入的）。
+--   frozen 是行变量集合：行变量代表「还没定的尾部」，不能被钉成某个具体载荷，
+--   否则 `handle Error a in …` 这类通用 handler 会把残差行吃掉。
+mergeArgs :: Set Int -> TSub -> [T'] -> [T'] -> Maybe TSub
+mergeArgs frozen su xs ys
+    | length xs /= length ys = Nothing
+    | otherwise = foldM one su (zip xs ys)
+    where
+        one s (x, y) = tryMergeT frozen (apply s x) (apply s y) >>= \u -> return (compose u s)
+
+-- | 纯尝试版统一：不碰全局状态，失败返回 Nothing，让调用方改走「并存」。
+tryMergeT :: Set Int -> T' -> T' -> Maybe TSub
+tryMergeT frozen x y = case (x, y) of
+    (a, b) | a == b -> Just M.empty
+    (TVar i, t) -> bindTo i t
+    (t, TVar i) -> bindTo i t
+    (TList a, TList b) -> tryMergeT frozen a b
+    (TTuple as, TTuple bs) | length as == length bs -> foldM step M.empty (zip as bs)
+    (TCon n as, TCon m bs) | n == m, length as == length bs -> foldM step M.empty (zip as bs)
+    (TFunc a1 e1 r1, TFunc a2 e2 r2) -> do
+        s0 <- tryMergeT frozen a1 a2
+        s1 <- tryMergeEff frozen (applyEff s0 e1) (applyEff s0 e2)
+        let s1' = compose s1 s0
+        s2 <- tryMergeT frozen (apply s1' r1) (apply s1' r2)
+        return (compose s2 s1')
+    _ -> Nothing
+  where
+    bindTo i t
+        | i `occursIn` t = Nothing
+        | S.member i frozen && not (isVar t) = Nothing
+        | otherwise = Just (M.singleton i t)
+    step s (a, b) = tryMergeT frozen (apply s a) (apply s b) >>= \u -> return (compose u s)
+    isVar (TVar _) = True
+    isVar _ = False
+
+-- | 效应行的合流：同名的按实例逐对尝试，不同名或数量不齐就不并。
+tryMergeEff :: Set Int -> Eff -> Eff -> Maybe TSub
+tryMergeEff frozen a b
+    | effLabs a /= effLabs b || effVars a /= effVars b = Nothing
+    | otherwise = foldM one M.empty (S.toList (effLabs a))
+    where
+        one s n = case (M.findWithDefault [[]] n (effParams a), M.findWithDefault [[]] n (effParams b)) of
+            (xs, ys) | length xs == length ys -> foldM pair s (zip xs ys)
+                     | otherwise -> Nothing
+        pair s (x, y) = mergeArgs frozen s x y >>= \u -> return (compose u s)
+
+-- | 同名实例逐对消掉：能在对侧找到可统一实例的就互相抵消，返回两侧各自剩下的。
+--   0 参 effect 没有实例参数，两边一遇到即整条消掉（沿用旧行为）。
+pairOff :: Set Int -> [[T']] -> [[T']] -> ([[T']], [[T']])
+pairOff _ [] ys = ([], ys)
+pairOff frozen (x:xs) ys = case break (canPair x) ys of
+    (_, []) -> let (a, b) = pairOff frozen xs ys in (x : a, b)
+    (pre, _:post) -> pairOff frozen xs (pre ++ post)
+  where
+    canPair p q = p == q || case mergeArgs frozen M.empty p q of
+        Just _  -> True
+        Nothing -> False
+
+-- | 两个行的同名实例互相抵消，得到两侧各自的残余。
+cancelShared :: Eff -> Eff -> (Eff, Eff)
+cancelShared aa bb = (rebuild fst aa, rebuild snd bb)
+    where
+        frozen = effVars aa `S.union` effVars bb
+        shared = effLabs aa `S.intersection` effLabs bb
+        insts e n = M.findWithDefault [] n (effParams e)
+        lefts = M.fromList
+            [(n, pairOff frozen (insts aa n) (insts bb n)) | n <- S.toList shared]
+        rebuild side row = row
+            { effLabs = S.filter keep (effLabs row)
+            , effParams = M.union (M.filter (not . null) keepMap)
+                (M.difference (effParams row) keepMap)
+            }
+          where
+            keepMap = M.map side lefts
+            keep n
+                | S.notMember n shared = True
+                | otherwise = case M.lookup n keepMap of
+                    Just xs -> not (null xs)
+                    Nothing -> True
+
+-- | 只摘掉与给定实例能统一的那些；同名其它实例留在行里。
+--   名字下还有实例时**不**写排除掩码：掩码按名字生效，此时掩掉会把
+--   尚未处理的同名实例吞掉（效应被静默丢失）。
+removeEffs :: Text -> [[T']] -> Eff -> Eff
+removeEffs n ps e
+    | S.member n (effLabs cut) = cut
+    | otherwise = removeEff n e
+    where
+        probe = EffRow (S.singleton n) S.empty (M.singleton n ps) M.empty
+        (cut, _) = cancelShared e probe
+
+-- | 行的减法：把 l 的每条实例从 e 里摘掉。
+subtractRow :: Eff -> Eff -> Eff
+subtractRow e l = fst (cancelShared e l)
+
+-- | e 的每条实例是否都能在 b 里配上一条（同名多实例的行包含判定）。
+rowSubsumed :: Eff -> Eff -> Bool
+rowSubsumed a b = all ok (S.toList (effLabs a))
+    where
+        insts e n = M.findWithDefault [] n (effParams e)
+        frozen = effVars a `S.union` effVars b
+        ok n
+            | S.notMember n (effLabs b) = False
+            | otherwise = case (insts a n, insts b n) of
+                -- 快路径：两侧各一条且逐字相等（绝大多数程序停在这里）。
+                ([x], [y]) -> x == y || fst (pairOff frozen [x] [y]) == []
+                (xs, ys) -> fst (pairOff frozen xs ys) == []
 
 bindVar :: MonadError (Located TypeError) m => TypeVar -> T' -> m TSub
 bindVar i (TVar j)
@@ -189,11 +315,8 @@ resolveEff st initial = canonical (go S.empty initial)
             let (l, s) = if rank a > rank b then (a, b) else (b, a)
             in  if l /= emptyEff && M.null (effExclusions l) && M.null (effExclusions s) && M.null (effExclusions e) 
                     && effLabs l `S.isSubsetOf` effLabs e && effVars l `S.isSubsetOf` effVars e
-                then unionEff s (e 
-                    { effLabs = effLabs e `S.difference` effLabs l
-                    , effVars = effVars e `S.difference` effVars l
-                    , effParams = M.withoutKeys (effParams e) (effLabs l)
-                    })
+                then unionEff s (subtractRow e l)
+                    { effVars = effVars e `S.difference` effVars l }
                 else e
         rank e = (S.size (effLabs e) + S.size (effVars e), e)
         go seen e = unionEff (e { effVars = S.empty, effExclusions = M.empty })
@@ -281,11 +404,11 @@ checkEff a0 b0 = do
     let a = resolveEff st a0
         b = resolveEff st b0
     if S.null (effVars b) then do
-        if effLabs a `S.isSubsetOf` effLabs b then return ()
+        if rowSubsumed a b then return ()
         else throwError $ Located Nothing $ EffMismatch a b
         forM_ (S.toList (effVars a)) $ \v -> modify (\c -> c { effDefs = M.insert v b (effDefs c) })
     else if a == b then do
-        let rest = a { effLabs = effLabs a `S.difference` effLabs b, effParams = M.withoutKeys (effParams a) (effLabs b) }
+        let rest = subtractRow a b
             vars = S.toAscList (effVars b)
         case vars of
             v: vs -> do

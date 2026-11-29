@@ -147,6 +147,8 @@ if [ "${1:-}" = "--regen" ]; then
     # 选择性导入仍带隐式候选（§9.3 回归）。
     actual test/modsel-imp.txt | tr -d '\r' | sed -n '/===MODSELIMP-BEGIN===/,/===MODSELIMP-END===/p' > test/modsel-imp.expected.txt
     echo "已重写 test/modsel-imp.expected.txt（$(wc -l < test/modsel-imp.expected.txt) 行，来自 test/modsel-imp.txt）"
+    actual test/eff-multi.txt | tr -d '\r' | sed -n '/===EFFMULTI-BEGIN===/,/===EFFMULTI-END===/p' > test/eff-multi.expected.txt
+    echo "已重写 test/eff-multi.expected.txt（$(wc -l < test/eff-multi.expected.txt) 行，来自 test/eff-multi.txt）"
 
 # 别名身份回归
     actual test/alias-id.txt | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' > test/alias-id.expected.txt
@@ -316,6 +318,21 @@ if [ -f test/lit-overload.txt ] && [ -f test/lit-overload.expected.txt ]; then
         diff -u test/lit-overload.expected.txt \
             <( { timeout 30 "$EXE" test/lit-overload.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
                | sed -n '/===LIT-BEGIN===/,/===LIT-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
+# 同名 effect 多实例（保守 A）：一个函数并行两种载荷，handler 只摘自己那条。
+if [ -f test/eff-multi.txt ] && [ -f test/eff-multi.expected.txt ]; then
+    if diff -u test/eff-multi.expected.txt \
+        <( { timeout 30 "$EXE" test/eff-multi.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===EFFMULTI-BEGIN===/,/===EFFMULTI-END===/p' ) >/dev/null; then
+        echo "✓ 同名 effect 多实例（test/eff-multi.txt）"
+    else
+        echo "✗ 同名 effect 多实例 —— 与 test/eff-multi.expected.txt 不一致："
+        diff -u test/eff-multi.expected.txt \
+            <( { timeout 30 "$EXE" test/eff-multi.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===EFFMULTI-BEGIN===/,/===EFFMULTI-END===/p' ) | sed 's/^/    /'
         fail=1
     fi
 fi

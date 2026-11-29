@@ -2,7 +2,7 @@
 
 更新：2026-11-24。主版本基线为 HEAD `9e56a12`；具体边界见[文档入口](README.md)。未来方案与决策见 [Design Notes](DesignNotes.md)。
 
-主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float、数值字面量重载与 Num/Fractional/Floating 数值塔（prelude）。当前源码：`cabal build`、`cabal test`（366 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
+主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float、数值字面量重载与 Num/Fractional/Floating 数值塔（prelude）、同名 effect 的多实例（DN-025）。当前源码：`cabal build`、`cabal test`（370 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
 
 第 6、7 节描述 ability/固定 effect 基础版。第 10 节的参数化 effect/handler/do 也已进入主源码，`cabal run interp` 直接支持；[36](../TODO/36-参数化Effect与深层Handler完整代码.md) 保留其完整代码、原理与验证记录。
 
@@ -395,6 +395,18 @@ import Data.Map hiding (empty);           -- 隐藏若干导出
 ## 10. 参数化 Effect、handler 与 do
 
 本节特性已进入主源码（commit `2df939b effects and handlers`），`cabal run interp` 直接支持。2026-10-30 在 HEAD `9e56a12` 的 exe 上实测：下面的 `handle Error ...` 得 `Left "bad"`，`handle State ...` 得 `(11, 11)`，`do { x = 1 + 1; x * 2 }` 得 `4`，`readFileRaw`/`writeFileRaw` 类型与本文一致。原理、完整代码与验证记录见 [36](../TODO/36-参数化Effect与深层Handler完整代码.md)。
+
+**同名 effect 的多实例（2026-11-29，DN-025）**：效应行按 (effect 名, 参数) 记实例，不再按名字强行合并。一个函数可以同时 raise 两种载荷，行里就是两条：
+
+```text
+effect Error e { raise :: e -> a };
+data E1 = E1 Int;
+data E2 = E2 String;
+def two x = match x with 0 -> raise (E1 1) | _ -> raise (E2 "s");
+-- two : Int -> {Error E1, Error E2} a
+```
+
+通用 handler 只摘掉它能匹配的那一条实例，其余留在残差行里：`half x = handle Error e in (two x) Unit with { return v -> Right v; raise err resume -> Left err };` 得到 `half : Int -> {Error E2} Either E1 a`；两层 handler 则 `Either E2 (Either E1 a)`。能统一的载荷仍旧并成一条（`raise (E1 1)` 与 `raise (E1 2)` 仍是一行 `{Error E1}`），所以现有程序的类型显示不变。`handle Error (Errs e) in …` 可显式指认实例；裸名 `handle Error …` 在跨模块处也能解析到限定的 `Module.Error` 及其操作名（以前导入后 `denvOperations` 被按操作名过滤掉，消费方根本写不出 `handle`）。
 
 ```text
 effect State s { get :: Unit -> s, set :: s -> Unit };

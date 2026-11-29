@@ -622,16 +622,31 @@ inferDictCall env ienv head0 ordinary dicts = do
                 M.insert (dsHole slot) (Var tmp) solved, bs <> [(tmp, irExpr rd)], unionEff  now (irNow rd))
 
 inferHandler :: Checker m => TEnv -> IEnv -> E' -> Text -> [T'] -> Text -> E' -> [(Text,Text,Text,E')] -> m InferRes
-inferHandler env ienv body n ts ret retBody arms = do
+inferHandler env ienv body n0 ts ret retBody rawArms = do
     denv <- ask
-    d <- maybe (case n of
+    -- 跨模块写 handler 时源码里是裸名（`handle Error e in`、arm 里 `raise err res ->`），
+    -- 而导入进来的 effect 声明/操作名是限定名（`Effects.Error`、`Effects.raise`）：
+    -- 先按尾名解析，两边都对不上时才报「找不到 effect」。
+    let bareTail = last . splitOn "."
+        lookupEff m = case M.lookup n0 m of
+            Just d -> Just d
+            Nothing -> case [d | (k, d) <- M.toList m, bareTail k == bareTail n0] of
+                [d] -> Just d
+                _   -> Nothing
+    d <- maybe (case n0 of
         "Console" -> return consoleEffDecl
         "FileIO" -> return fileIOEffDecl
-        _ -> reject ("no operations for effect " <> n)
-        ) return (M.lookup n (denvOperations denv))
+        _ -> reject ("no operations for effect " <> n0)
+        ) return (lookupEff (denvOperations denv))
+    let n = edName d
+        opNames = map fst (edOperations d)
+        resolveOp o = case [q | q <- opNames, q == o || bareTail q == bareTail o] of
+            [q] -> q
+            _   -> o
+        arms = [(resolveOp o, x, k, e) | (o, x, k, e) <- rawArms]
     unless (length ts == length (edParams d)) $ reject "handle effect arity mismatch"
     mapM_ (checkTypeCons denv) ts
-    unless (S.fromList [o | (o, _, _, _) <- arms] == S.fromList (map fst (edOperations d)) && length arms == length (edOperations d)) $
+    unless (S.fromList [o | (o, _, _, _) <- arms] == S.fromList opNames && length arms == length opNames) $
         reject "handler must cover each operation exactly once"
     let vs = S.toList (S.filter (< 0) (S.unions (map ftv ts)))
     fs <- mapM (const fresh) vs
@@ -648,7 +663,7 @@ inferHandler env ienv body n ts ret retBody arms = do
     let bodyNow = resolveEff stBody normalized
     up <- unifyEffParams bodyNow declared
     let su0 = compose up (compose u0 (irSub rb))
-        residual = removeEff n (applyEff su0 bodyNow)
+        residual = removeEffs n [actualTs] (applyEff su0 bodyNow)
     rr <- inferExpr (M.insert ret (Forall S.empty [] (apply su0 (irType rb))) (applyTEnv su0 env)) ienv retBody
     out <- widenAnswer (irType rr)
     resumeEff <- freshEff

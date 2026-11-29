@@ -511,7 +511,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `swallowedArmsNote`（47） | 一段固定提示文本（match 臂被吞掉时的说明）。 |
 | `bodySpan`（54）/`declName`（59） | 取函数体 span / 定义名。 |
 | `unionEff`（62） | **合并两个效应行**：并 `effLabs`、并 `effVars`、合并 `effParams`、**交** `effExclusions`（排除集取交，因为要同时满足两边）。 |
-| `removeEff`（72） | **从效应行删掉一个标签**：从 `effLabs` 删掉，并把它加进每个行变量的 `effExclusions`（该行变量今后不能等于这个标签）。这是 handler「消除效应」的实现——body 有 `{E}`，handler 处理后结果去掉 `E`。 |
+| `removeEff`（72）/`removeEffs`（Solver，DN-025） | **从效应行删掉一个标签**：从 `effLabs` 删掉，并把它加进每个行变量的 `effExclusions`（该行变量今后不能等于这个标签）。这是 handler「消除效应」的实现——body 有 `{E}`，handler 处理后结果去掉 `E`。`removeEffs n ps e` 是实例版：只摘与 `ps` 能统一的那些实例，名字下还剩实例时**不**写 `effExclusions` 掩码（掩码按名字生效，此时掩掉等于谎报「这里不再有 Error」，未处理效应会被静默丢弃）。 |
 | `reject`（81） | 抛一个纯文本错误（`Located Nothing`）。 |
 
 ### 10.3 TypeCheck/Declarations.hs —— 声明环境（122 行）
@@ -598,9 +598,9 @@ V'（运行时值） + OutputEvent（Console 输出）
 **(C) 效应行求解（R4 的灵魂）**
 | 函数 | 详解 |
 |------|------|
-| `unifyEff`（130） | 合一两个效应行：对齐标签、变量、参数，产生 `effRels` 等式约束。 |
+| `unifyEff`（130） | 合一两个效应行：对齐标签、变量、参数，产生 `effRels` 等式约束。DN-025 后同名标签的抵消走 `cancelShared`/`pairOff`（按实例配对），不再按名字整删。 |
 | `unifyEffParams`（158） | 合一参数化效应的类型参数（如 `State a` vs `State Int` → `a := Int`），返回类型替换。 |
-| `normalizeEff`（164） | 规范化效应行（用 `resolveEff` 化到最简形式），返回 `(TSub, Eff)`。`inferExpr` 每次都会对结果效应 `normalizeEff`。 |
+| `normalizeEff`（164） | 规范化效应行（用 `resolveEff` 化到最简形式），返回 `(TSub, Eff)`。`inferExpr` 每次都会对结果效应 `normalizeEff`。**DN-025**：不再把同名 effect 的参数列表强行 unify 后 `take 1`，而是用纯尝试的 `mergeArgs`/`tryMergeT` 按「能否统一」**分组** —— 能统一的吸收成一条，统一不了的并存为多条实例（`{Error E1, Error E2}`）。本行的行变量（`effVars`）列为 `frozen`，不允许被钉成具体载荷，否则通用 handler 会吞掉残差行。注意分组从空替换起步、先把全局 `effTypeSub` 压进行里：否则每个表达式节点都要遍历整张替换表（实测编译慢 5–8 倍）。 |
 | `resolveEff`（179） | **效应行解析**：`Counter -> Eff -> Eff`。用 `effDefs` 把行变量替换成定义，用 `effRels` 反复重写，`canonical` 化成规范形（标签排序、去重、合并）。这是「效应行等式求解」的实现。 |
 | `checkEff`（273） | 检查一个效应行是否被另一个「涵盖」（子效应关系）。 |
 | `freezeType`（263） | 把类型「冻结」：应用 `effTypeSub` + `resolveEff`，得到最终展示/存储用的类型。 |
@@ -664,7 +664,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `inferLet`（232） | 推断 `let n = rhs in body`：先推断 rhs，泛化成局部 scheme 加进 env，再推断 body。递归定义会打结。want 用 `splitWanted` 按「与环境变量相连的传递闭包」分组：本边界只解属于自己的约束，其余连洞一起上抛（DN-024）。 |
 | `inferArm`（255） | fold 一个 match 臂：`patType` 推断模式 → 模式绑定加进 env → 推断臂体 → `unify` 到累积的结果类型 → `unionEff` 合并效应。返回 `(TSub, [Wanted], Maybe 结果类型, 已完成臂, 累积效应)`。 |
 | `inferDictCall`（275） | 推断显式字典调用 `f {d1} {d2} a b`：推断头，把字典参数按类型 `compatible` 匹配到头的隐式约束。 |
-| `inferHandler`（345） | **效应处理器推断**（重点，之前修过 bug）：`inferHandler env ienv body n ts ret retBody arms`。步骤：① 拿 `denv`；② 查效应 `n` 的操作声明 `denvOperations`，**查不到就 fallback**：`Console` → `consoleEffDecl`、`FileIO` → `fileIOEffDecl`（从 Builtin.hs 导入，**不再本地硬编码**，这是修复点）、其它 → `reject`；③ 推断 body（带效应 `{n ...}`）；④ 检查每个操作臂覆盖恰好一次（`cover each operation exactly once`）；⑤ `ret` 分支和 `return` 类型合并；⑥ **`removeEff n`**：从结果效应里删掉 `n`（handler 消除了它处理的效应）；⑦ 操作臂里续体 `k` 的类型是「继续 body 剩余计算」的函数。 |
+| `inferHandler`（345） | **效应处理器推断**（重点，之前修过 bug）：`inferHandler env ienv body n ts ret retBody arms`。步骤：① 拿 `denv`；② 查效应 `n` 的操作声明 `denvOperations`，**查不到就 fallback**：`Console` → `consoleEffDecl`、`FileIO` → `fileIOEffDecl`（从 Builtin.hs 导入，**不再本地硬编码**，这是修复点）、其它 → `reject`；③ 推断 body（带效应 `{n ...}`）；④ 检查每个操作臂覆盖恰好一次（`cover each operation exactly once`）；⑤ `ret` 分支和 `return` 类型合并；⑥ **`removeEffs n [actualTs]`**：只从结果效应里删掉与本次实例匹配的那些（同名其它实例留在残差行）；effect 名与操作名先按尾名解析，跨模块写 `handle Error e in` + `raise err res ->` 才可用（DN-025）。⑦ 操作臂里续体 `k` 的类型是「继续 body 剩余计算」的函数。 |
 
 **(D) 绑定组检查与泛化（收尾）**
 | 函数 | 详解 |

@@ -409,12 +409,13 @@ hex4 n = T.justifyRight 4 '0' (T.pack (digits n))
         go k = "0123456789ABCDEF" !! (k `mod` 16) : go (k `div` 16)
 
 prettyEff :: Eff -> Text
-prettyEff e = "{" <> T.intercalate ", " ([label n | n <- S.toAscList (effLabs e)] <>
+prettyEff e = "{" <> T.intercalate ", " (concatMap label (S.toAscList (effLabs e)) <>
     ["e" <> pack (show i) <> excluded i | i <- S.toAscList (effVars e)]) <> "}"
-    where 
-        label n = n <> case M.lookup n (effParams e) of
-            Just (ts:_) -> " " <> T.unwords (map printT' ts)
-            _ -> ""
+    where
+        -- 同名 effect 可以有多个实例（保守 A）：逐条打出来，别只打第一条。
+        label n = case M.lookup n (effParams e) of
+            Just (xs@(_: _)) -> [n <> " " <> T.unwords (map printT' ts) | ts <- xs]
+            _ -> [n]
         excluded i = case M.lookup i (effExclusions e) of
             Just ns | not (S.null ns) -> " \\ " <> T.intercalate "," (S.toAscList ns)
             _ -> ""

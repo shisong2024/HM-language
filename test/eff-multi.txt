@@ -1,0 +1,34 @@
+-- 同名 effect 的多实例（保守 A）验收：一个函数可以同时 raise 两种载荷，
+-- handler 只消化自己那一条实例，其余留在残差行里；跨模块也能写 handler。
+-- 输出只比对 ===EFFMULTI-BEGIN===/===EFFMULTI-END=== 之间的段落（run-golden.sh）。
+
+import Effects (raise, runError) unqualified;
+
+putStrLn "===EFFMULTI-BEGIN===";
+
+data E1 = E1 Int;
+data E2 = E2 String;
+
+def two x = match x with
+      0 -> raise (E1 1)
+    | _ -> raise (E2 "s");
+
+-- 裸名 handle / 裸操作名：验证跨模块的 handler 定位。
+def catchE1 act = handle Error e in act Unit with {
+      return x -> Right x;
+      raise err res -> Left err;
+    };
+
+def half x = catchE1 (lambda u -> two x);
+def t1 = match half 0 with Right v -> "handled-e1-right" | Left _ -> "caught-e1";
+def t2 = match runError (lambda u -> catchE1 (lambda v -> two 1)) with
+      Right _ -> "stacked-eithers"
+    | Left _ -> "raised-past-both";
+def t3 = match runError (lambda u -> runError (lambda v -> two 0)) with
+      Right inner -> ( match inner with Left _ -> "inner-left" | Right _ -> "inner-right" )
+    | Left _ -> "outer-left";
+
+putStrLn ("half 0: " ++ t1);
+putStrLn ("half 1 outer: " ++ t2);
+putStrLn ("nested 0: " ++ t3);
+putStrLn "===EFFMULTI-END===";
