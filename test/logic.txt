@@ -2,7 +2,7 @@
 -- 输出只比对 ===LOGIC-BEGIN===/===LOGIC-END=== 之间的段落（run-golden.sh）。
 
 import Logic.Calculus (BaseType, Const, Var, Abstr, betaReduce, subst, shift) unqualified;
-import Logic.Semantic (Model, interpret) unqualified;
+import Logic.Semantic (Model, Formula, FAtom, FImp, FAll, FEx, interpret, toFormula, showFormula, holdsIn, entailsIn, entailsValid, modelsOver) unqualified;
 
 putStrLn "===LOGIC-BEGIN===";
 
@@ -53,5 +53,35 @@ putStrLn ("betaReduce: " ++ show (betaReduce (Var 0) (Const ty "a") == Const ty 
 putStrLn ("no capture: " ++ show (betaReduce (Abstr ty (Var 1)) (Var 1) == Abstr ty (Var 2)));
 putStrLn ("subst under binder: " ++ show (subst 0 (Var 1) (Abstr ty (Var 0)) == Abstr ty (Var 0)));
 putStrLn ("shift: " ++ show (shift 2 0 (Var 3) == Var 5));
+
+-- 一阶公式：同一套 λ-项，换一套常量代数（freeAlg）就得到语法树。
+def showF sent = match toFormula sent with
+      Right f -> showFormula f
+    | Left msg -> "err: " ++ msg;
+putStrLn ("fol alice sleeps -> " ++ showF "alice sleeps");
+putStrLn ("fol every farmer sleeps -> " ++ showF "every farmer sleeps");
+putStrLn ("fol alice loves every farmer -> " ++ showF "alice loves every farmer");
+putStrLn ("fol every man owns a donkey -> " ++ showF "every man owns a donkey");
+putStrLn ("fol no donkey beats every farmer -> " ++ showF "no donkey beats every farmer");
+putStrLn ("fol a happy woman sees every man -> " ++ showF "a happy woman sees every man");
+
+-- 推理（单模型）：公式的 Tarski 满足关系。
+def fa = match toFormula "every farmer sleeps" with Right f -> f | Left _ -> FAtom "err" [];
+def fb = match toFormula "some farmer sleeps" with Right f -> f | Left _ -> FAtom "err" [];
+def m3 = Model ["alice", "bob"] [("farmer", ["alice"]), ("sleeps", ["alice"]), ("donkey", ["bob"])] [];
+putStrLn ("m3 |= every farmer sleeps -> " ++ show (holdsIn m3 [] fa));
+putStrLn ("m3 |= some farmer sleeps -> " ++ show (holdsIn m3 [] fb));
+putStrLn ("m3, {A} |= B -> " ++ show (entailsIn m3 [fa] fb));
+
+-- 推理（跨模型）：穷举 2 元论域上 f/g/h 的全部外延（4^3 = 64 个模型）。
+-- Barbara：∀x(f→g), ∀x(g→h) ⊨ ∃x(f&g) → ∃x(f&h)
+def p1 = FAll "x" (FAtom "f" ["x"]) (FAtom "g" ["x"]);
+def p2 = FAll "x" (FAtom "g" ["x"]) (FAtom "h" ["x"]);
+def barbara = FImp (FEx "x" (FAtom "f" ["x"]) (FAtom "g" ["x"]))
+                   (FEx "x" (FAtom "f" ["x"]) (FAtom "h" ["x"]));
+def nonseq = FEx "x" (FAtom "g" ["x"]) (FAtom "g" ["x"]);
+putStrLn ("models enumerated -> " ++ show (length (modelsOver ["a", "b"] [p1, p2, barbara])));
+putStrLn ("barbara valid -> " ++ show (entailsValid ["a", "b"] [p1, p2] barbara));
+putStrLn ("forall-f-g entails exists-g -> " ++ show (entailsValid ["a", "b"] [p1] nonseq));
 
 putStrLn "===LOGIC-END===";

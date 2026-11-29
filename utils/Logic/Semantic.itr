@@ -148,14 +148,22 @@ def rawInterp sent = do {
     };
 
 -- ============================================================
--- 模型与求值：句子 → λ-项 →（给定模型下的）真值
+-- 模型与公式：同一套 λ-项，两套常量代数
 --
--- 值域只三项：实体、真值、闭包。e→t 就是「吃 VEntity 给 VTruth」的 VFun，
--- 量词是两层 VFun，所以不必给 Calculus.eval 开 δ 规则：常量解释全在 _constV，
--- 按 Const 自带的类型分派（typeE/typeb 这些是 def 而不是构造子，只能 == 比）。
+--   modelAlg：常量取外延  → 句子算出真假
+--   freeAlg ：常量取语法树 → 句子翻成一阶公式
+-- denote 只认代数表，所以两条路共用同一个 walk（Abstr 闭包、量词嵌套都不重复写）。
+-- 常量分派用 == 而不是模式：typeE/typeb/typeD 这些是 def，不是构造子。
 -- ============================================================
 
-data V = VEntity String | VTruth Bool | VFun (V -> V);
+data Formula = FAtom String [String]
+             | FNot Formula
+             | FAnd Formula Formula
+             | FImp Formula Formula
+             | FAll String Formula Formula
+             | FEx String Formula Formula;
+
+data V = VEntity String | VVar String | VTruth Bool | VForm Formula | VFun (V -> V);
 
 -- unary: 名词 / 形容词 / 不及物动词 → 实体集合
 -- binary: 及物动词 → 实体对集合（第一个是主语）
@@ -165,10 +173,21 @@ data Model = Model {
     , binary :: [(String, [(String, String)])]
     };
 
+data Alg = Alg {
+      aPred :: String -> V
+    , aRel  :: String -> V
+    , aConj :: V
+    , aDet  :: Int -> String -> V
+    };
+
 def typeTV = Arrow typeE (Arrow typeE typeT);
 
-def _ent v = match v with VEntity e -> e | _ -> "";
+def _ent v = match v with VEntity e -> e | VVar x -> x | _ -> "";
 def _truth v = match v with VTruth b -> b | _ -> false;
+def _form v = match v with
+      VForm f -> f
+    | VTruth b -> FAtom (if b then "true" else "false") []
+    | _ -> FAtom "?" [];
 def _predOf v = match v with
       VFun f -> (lambda e -> _truth (f (VEntity e)))
     | _ -> (lambda e -> false);
@@ -183,26 +202,32 @@ def _quant (m :: Model) nm p q = match nm with
     | "no" -> all (map (lambda e -> or (not (p e)) (not (q e))) (m.universe))
     | _ -> any (map (lambda e -> and (p e) (q e)) (m.universe));
 
-def _constV (m :: Model) ty nm =
+def _constA depth (alg :: Alg) ty nm =
       if ty == typeE then VEntity nm
     else if ty == typeT then VTruth (nm == "true")
-    else if ty == typeb then VFun (lambda v -> VTruth (_has m nm (_ent v)))
-    else if ty == typeTV then
-        VFun (lambda a -> VFun (lambda b -> VTruth (_rel m nm (_ent a) (_ent b))))
-    else if ty == typeConj then
-        VFun (lambda p -> VFun (lambda q -> VTruth (and (_truth p) (_truth q))))
-    else if ty == typeD then
-        VFun (lambda p -> VFun (lambda q -> VTruth (_quant m nm (_predOf p) (_predOf q))))
+    else if ty == typeb then alg.aPred nm
+    else if ty == typeTV then alg.aRel nm
+    else if ty == typeConj then alg.aConj
+    else if ty == typeD then alg.aDet depth nm
     else VTruth false;
 
-def denote env (m :: Model) term = match term with
+def denote depth env (alg :: Alg) term = match term with
       Var i -> ( match index i env with Just v -> v | None -> VTruth false )
-    | App f x -> ( match denote env m f with VFun g -> g (denote env m x) | _ -> VTruth false )
-    | Abstr _ body -> VFun (lambda v -> denote (v: env) m body)
-    | Const ty nm -> _constV m ty nm;
+    | App f x -> ( match denote depth env alg f with VFun g -> g (denote depth env alg x) | _ -> VTruth false )
+    | Abstr _ body -> VFun (lambda v -> denote (depth + 1) (v: env) alg body)
+    | Const ty nm -> _constA depth alg ty nm;
 
--- 边界：两种错误各自被自己那条 Error 实例接走（DN-025 的按实例摘除），
--- 对外只剩 Either String Bool，没有效应外泄，也不夹 Console。
+-- 外延代数：模型 → 真值。
+def modelAlg (m :: Model) = Alg {
+      aPred = lambda nm -> VFun (lambda v -> VTruth (_has m nm (_ent v)))
+    , aRel = lambda nm -> VFun (lambda a -> VFun (lambda b -> VTruth (_rel m nm (_ent a) (_ent b))))
+    , aConj = VFun (lambda p -> VFun (lambda q -> VTruth (and (_truth p) (_truth q))))
+    , aDet = lambda depth nm ->
+        VFun (lambda p -> VFun (lambda q -> VTruth (_quant m nm (_predOf p) (_predOf q))))
+    };
+
+-- 共享前段：parse → sToTerm → 类型检查必须是 typeT。两种错误各自被自己那条
+-- Error 实例接走（DN-025 的按实例摘除），所以边界既不泄效应也不夹 Console。
 def runParse act = handle Error ParseError in act Unit with {
       return x -> Right x;
       raise err res -> Left err;
@@ -213,11 +238,142 @@ def runTypeError act = handle Error (TypeError SemBasicT) in act Unit with {
       raise err res -> Left err;
     };
 
-def interpret (m :: Model) sent = match runParse (lambda u -> parse sent) with
+def sentenceTerm sent = match runParse (lambda u -> parse sent) with
       Left perr -> Left (prettyParseError perr)
-    | Right s -> match runTypeError (lambda u -> infer [] (sToTerm s)) with
+    | Right s -> ( match runTypeError (lambda u -> infer [] (sToTerm s)) with
           Left terr -> Left (prettyTypeError terr)
         | Right tp -> if tp == typeT
-              then Right (_truth (denote [] m (sToTerm s)))
-              else Left "translation is not of type t";
+              then Right (sToTerm s)
+              else Left "translation is not of type t" );
+
+def interpret (m :: Model) sent = match sentenceTerm sent with
+      Left msg -> Left msg
+    | Right tm -> Right (_truth (denote 0 [] (modelAlg m) tm));
+
+-- ============================================================
+-- 一阶公式：把同一套 λ-项在「自由代数」上跑一遍就得到语法树
+-- ============================================================
+
+-- 量词的约束变元按抽象深度取名，嵌套时自然不撞车。
+def _freshVar depth = "x" ++ show depth;
+
+-- 量词把谓词值作用到符号实体上：V 是值不是函数，得先剥出 VFun。
+def _apply1 v x = match v with VFun f -> f x | _ -> VTruth false;
+
+def freeAlg = Alg {
+      aPred = lambda nm -> VFun (lambda v -> VForm (FAtom nm [_ent v]))
+    , aRel = lambda nm -> VFun (lambda a -> VFun (lambda b -> VForm (FAtom nm [_ent a, _ent b])))
+    , aConj = VFun (lambda p -> VFun (lambda q -> VForm (FAnd (_form p) (_form q))))
+    , aDet = lambda depth nm -> VFun (lambda p -> VFun (lambda q -> VForm (
+          let x = _freshVar depth in
+          let r = _form (_apply1 p (VVar x)) in
+          let s = _form (_apply1 q (VVar x)) in
+          match nm with
+                "every" -> FAll x r s
+              | "no" -> FAll x r (FNot s)
+              | _ -> FEx x r s)))
+    };
+
+def toFormula sent = match sentenceTerm sent with
+      Left msg -> Left msg
+    | Right tm -> Right (_form (denote 0 [] freeAlg tm));
+
+def _joinWith sep xs = match xs with
+      [] -> ""
+    | x: [] -> x
+    | x: ys -> x ++ sep ++ _joinWith sep ys;
+
+def showFormula f = match f with
+      FAtom nm [] -> nm
+    | FAtom nm xs -> nm ++ "(" ++ _joinWith "," xs ++ ")"
+    | FNot p -> "~" ++ _paren p
+    | FAnd p q -> "(" ++ showFormula p ++ " & " ++ showFormula q ++ ")"
+    | FImp p q -> "(" ++ showFormula p ++ " -> " ++ showFormula q ++ ")"
+    | FAll x p q -> "(forall " ++ x ++ ". (" ++ showFormula p ++ " -> " ++ showFormula q ++ "))"
+    | FEx x p q -> "(exists " ++ x ++ ". (" ++ showFormula p ++ " & " ++ showFormula q ++ "))";
+
+def _paren f = match f with
+      FAtom _ _ -> showFormula f
+    | FAll _ _ _ -> showFormula f
+    | FEx _ _ _ -> showFormula f
+    | _ -> "(" ++ showFormula f ++ ")";
+
+-- ============================================================
+-- 推理：Tarski 满足关系 + 小论域上的穷举后承检查
+-- ============================================================
+
+def _find as x = match as with
+      [] -> None
+    | (n, e): rest -> if n == x then Just e else _find rest x;
+
+-- 公式里的个体符号：论域内的常量直解，否则查赋值（量词变元）。
+def _denoteInd (m :: Model) as a =
+    if elem a (m.universe) then a
+    else match _find as a with Just e -> e | None -> a;
+
+def holdsIn (m :: Model) as f = match f with
+      FAtom "true" [] -> true
+    | FAtom "false" [] -> false
+    | FAtom nm xs -> ( match xs with
+          [a] -> _has m nm (_denoteInd m as a)
+        | [a, b] -> _rel m nm (_denoteInd m as a) (_denoteInd m as b)
+        | _ -> false )
+    | FNot p -> not (holdsIn m as p)
+    | FAnd p q -> and (holdsIn m as p) (holdsIn m as q)
+    | FImp p q -> or (not (holdsIn m as p)) (holdsIn m as q)
+    | FAll x p q -> all (map (lambda e -> or (not (holdsIn m ((x, e): as) p))
+                                        (holdsIn m ((x, e): as) q)) (m.universe))
+    | FEx x p q -> any (map (lambda e -> and (holdsIn m ((x, e): as) p)
+                                        (holdsIn m ((x, e): as) q)) (m.universe));
+
+def premisesHold (m :: Model) ps = all (map (lambda p -> holdsIn m [] p) ps);
+
+-- 单模型后承：前提全真则结论真（空前提即有效性检查）。
+def entailsIn (m :: Model) ps c = or (not (premisesHold m ps)) (holdsIn m [] c);
+
+-- 穷举论域上所有解释。规模是 2^n × 2^(n²)（每个谓词再乘一次），
+-- 所以只适合 n ≤ 2、谓词一两个的检验；再大要换归结/表列。
+def _subsets l = foldr (lambda x acc -> append acc (map (lambda ys -> x: ys) acc)) [[]] l;
+def _pairsOf a b = concatMap (lambda x -> map (lambda y -> (x, y)) b) a;
+def _combos ls = foldr (lambda xs acc -> concatMap (lambda x -> map (lambda ys -> x: ys) acc) xs) [[]] ls;
+
+def _dedup l = match l with
+      [] -> []
+    | x: xs -> if elem x xs then _dedup xs else x: _dedup xs;
+
+def _arity1s f = match f with
+      FAtom nm xs -> if length xs == 1 then [nm] else []
+    | FNot p -> _arity1s p
+    | FAnd p q -> append (_arity1s p) (_arity1s q)
+    | FImp p q -> append (_arity1s p) (_arity1s q)
+    | FAll _ p q -> append (_arity1s p) (_arity1s q)
+    | FEx _ p q -> append (_arity1s p) (_arity1s q);
+
+def _arity2s f = match f with
+      FAtom nm xs -> if length xs == 2 then [nm] else []
+    | FNot p -> _arity2s p
+    | FAnd p q -> append (_arity2s p) (_arity2s q)
+    | FImp p q -> append (_arity2s p) (_arity2s q)
+    | FAll _ p q -> append (_arity2s p) (_arity2s q)
+    | FEx _ p q -> append (_arity2s p) (_arity2s q);
+
+def modelsOver dom fs =
+    let allF = _dedup (concatMap _arity1s fs) in
+    let allG = _dedup (concatMap _arity2s fs) in
+    let us = _subsets dom in
+    let bs = _subsets (_pairsOf dom dom) in
+    let uPick = _combos (map (lambda _ -> us) allF) in
+    let bPick = _combos (map (lambda _ -> bs) allG) in
+    concatMap (lambda up ->
+        map (lambda bp -> Model dom (_zipWithNames allF up) (_zipWithNames allG bp)) bPick) uPick;
+
+def _zipWithNames ns vs = match (ns, vs) with
+      ([], _) -> []
+    | (_, []) -> []
+    | (n: ns', v: vs') -> (n, v): _zipWithNames ns' vs';
+
+-- 跨所有解释的后承（前提里出现的谓词全部参与枚举）。
+def entailsValid dom ps c =
+    all (map (lambda m -> or (not (premisesHold m ps)) (holdsIn m [] c))
+            (modelsOver dom (append ps [c])));
 

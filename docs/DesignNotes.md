@@ -514,3 +514,7 @@ both    :: Int -> Either E2 (Either E1 a)         -- 两层 handler 各自摘一
 
 1. **跨模块记录构造不可用**：`Model { universe = ... }` 在消费方一律失败 —— 选择性 `unqualified` 导入后裸名报「`Model` is not a record constructor」，别名/限定名 `Z.Model { ... }`、`Logic.Semantic.Model { ... }` 连解析都过不了（记录名的注册按本模块构造子，`renameTypeRefStmt`/`sFields` 那条链没覆盖记录构造语法）。当前绕过方式：位置构造 `Model [...] [...] [...]`（跨模块可用）。
 2. **闭合隐藏字典推迟到调用点**（DN-022/DN-023 显示规则的余波）：`Calculus.pretty` 需要 `Show (Type a)`，该字典在定义处可解析因而被隐藏，但只 `import Logic.Semantic` 的下游拿不到 `Logic.Calculus.showTypeA` → `No implicit value of type Show (Type SemBasicT)`。本次的规避是把 `prettyTypeError` 写成不打印类型/项；根治方案仍是在定义处内联闭合可解字典（DN-018 想做但回退掉的那件事，顺带能削掉 bench 里传字典的开销）。
+
+同日追加（一阶公式 + 推理）：`denote` 改成吃一张常量代数表 `Alg { aPred, aRel, aConj, aDet }` —— `modelAlg` 给外延（句子 → 真值）、`freeAlg` 给语法树（句子 → `Formula`），两条路共用同一个 walk，`Abstr` 闭包与量词嵌套都不必重写。量词的约束变元名取抽象深度（`x0/x1/…`，同一公式内不撞车；跨句子不 canon —— 主语 DP 的那层抽象会吃掉一个深度，所以 `alice loves every farmer`  binder 是 `x1`）。推理层：`holdsIn`（Tarski 满足，assignment 绑变元）+ `modelsOver`（把公式里出现的一元/二元谓词名穷举成 2^n 与 2^(n²) 个解释）+ `entailsIn` / `entailsValid`。`test/logic.txt` 验收：Barbara 三段论在 2 元论域上枚举 64 个模型判为**有效**，`∀x(f→g) ⊭ ∃x g` 判为**反例**，`m3 ⊨ {every farmer sleeps} ∴ some farmer sleeps` 为真。
+
+第三个缺口：**import 列表不能跨行** —— `import M (a, b,\n c) unqualified` 报 `unexpected end of input`，而模块头的导出列表支持多行；长列表只能挤一行。

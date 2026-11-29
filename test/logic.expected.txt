@@ -15,4 +15,16 @@ betaReduce: true
 no capture: true
 subst under binder: true
 shift: true
+fol alice sleeps -> sleeps(alice)
+fol every farmer sleeps -> (forall x0. (farmer(x0) -> sleeps(x0)))
+fol alice loves every farmer -> (forall x1. (farmer(x1) -> loves(alice,x1)))
+fol every man owns a donkey -> (forall x0. (man(x0) -> (exists x1. (donkey(x1) & owns(x0,x1)))))
+fol no donkey beats every farmer -> (forall x0. (donkey(x0) -> ~(forall x1. (farmer(x1) -> beats(x0,x1)))))
+fol a happy woman sees every man -> (exists x0. ((happy(x0) & woman(x0)) & (forall x1. (man(x1) -> sees(x0,x1)))))
+m3 |= every farmer sleeps -> true
+m3 |= some farmer sleeps -> true
+m3, {A} |= B -> true
+models enumerated -> 64
+barbara valid -> true
+forall-f-g entails exists-g -> false
 ===LOGIC-END===
