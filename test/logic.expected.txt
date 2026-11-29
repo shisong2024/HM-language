@@ -1,0 +1,18 @@
+===LOGIC-BEGIN===
+alice sleeps -> true
+bob sleeps -> false
+every farmer sleeps -> true
+every farmer walks -> false
+some donkey sleeps -> false
+a farmer loves bob -> true
+every man owns a donkey -> true
+no donkey beats every farmer -> true
+a happy woman sees every man -> false
+alice sleeps now -> err: has rest words in tail of sentence: [now]
+happy woman sleeps -> err: expected DP, need a proper name or determined noun phrase
+every farmer sleeps (m2) -> false
+betaReduce: true
+no capture: true
+subst under binder: true
+shift: true
+===LOGIC-END===

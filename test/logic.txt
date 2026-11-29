@@ -1,0 +1,57 @@
+-- Logic.Calculus / Logic.Semantic 验收：模型求值、跨模块 handler、de Bruijn 代入。
+-- 输出只比对 ===LOGIC-BEGIN===/===LOGIC-END=== 之间的段落（run-golden.sh）。
+
+import Logic.Calculus (BaseType, Const, Var, Abstr, betaReduce, subst, shift) unqualified;
+import Logic.Semantic (Model, interpret) unqualified;
+
+putStrLn "===LOGIC-BEGIN===";
+
+-- 论域 {alice, bob}；farmer={alice}，donkey={bob}，man={alice}，woman={bob}，
+-- happy={alice}，sleeps={alice}，walks={bob}；
+-- loves={(alice,bob),(bob,alice)}，owns={(alice,bob)}，beats=空。
+def m = Model
+    ["alice", "bob"]
+    [ ("farmer", ["alice"])
+    , ("donkey", ["bob"])
+    , ("man", ["alice"])
+    , ("woman", ["bob"])
+    , ("happy", ["alice"])
+    , ("sleeps", ["alice"])
+    , ("walks", ["bob"])
+    ]
+    [ ("loves", [("alice", "bob"), ("bob", "alice")])
+    , ("owns", [("alice", "bob")])
+    , ("beats", [])
+    ];
+
+def check sent = match interpret m sent with
+      Right b -> if b then "true" else "false"
+    | Left msg -> "err: " ++ msg;
+
+putStrLn ("alice sleeps -> " ++ check "alice sleeps");
+putStrLn ("bob sleeps -> " ++ check "bob sleeps");
+putStrLn ("every farmer sleeps -> " ++ check "every farmer sleeps");
+putStrLn ("every farmer walks -> " ++ check "every farmer walks");
+putStrLn ("some donkey sleeps -> " ++ check "some donkey sleeps");
+putStrLn ("a farmer loves bob -> " ++ check "a farmer loves bob");
+putStrLn ("every man owns a donkey -> " ++ check "every man owns a donkey");
+putStrLn ("no donkey beats every farmer -> " ++ check "no donkey beats every farmer");
+putStrLn ("a happy woman sees every man -> " ++ check "a happy woman sees every man");
+putStrLn ("alice sleeps now -> " ++ check "alice sleeps now");
+putStrLn ("happy woman sleeps -> " ++ check "happy woman sleeps");
+
+-- 同一句话换个模型：把 sleeps 挪到 bob 身上，every farmer sleeps 就假了。
+def m2 = Model ["alice", "bob"] [("farmer", ["alice"]), ("sleeps", ["bob"])] [];
+def check2 sent = match interpret m2 sent with
+      Right b -> if b then "true" else "false"
+    | Left msg -> "err: " ++ msg;
+putStrLn ("every farmer sleeps (m2) -> " ++ check2 "every farmer sleeps");
+
+-- 项层：de Bruijn 代入不捕获自由变量。
+def ty = BaseType 0;
+putStrLn ("betaReduce: " ++ show (betaReduce (Var 0) (Const ty "a") == Const ty "a"));
+putStrLn ("no capture: " ++ show (betaReduce (Abstr ty (Var 1)) (Var 1) == Abstr ty (Var 2)));
+putStrLn ("subst under binder: " ++ show (subst 0 (Var 1) (Abstr ty (Var 0)) == Abstr ty (Var 0)));
+putStrLn ("shift: " ++ show (shift 2 0 (Var 3) == Var 5));
+
+putStrLn "===LOGIC-END===";

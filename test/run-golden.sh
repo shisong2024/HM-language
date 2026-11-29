@@ -149,6 +149,8 @@ if [ "${1:-}" = "--regen" ]; then
     echo "已重写 test/modsel-imp.expected.txt（$(wc -l < test/modsel-imp.expected.txt) 行，来自 test/modsel-imp.txt）"
     actual test/eff-multi.txt | tr -d '\r' | sed -n '/===EFFMULTI-BEGIN===/,/===EFFMULTI-END===/p' > test/eff-multi.expected.txt
     echo "已重写 test/eff-multi.expected.txt（$(wc -l < test/eff-multi.expected.txt) 行，来自 test/eff-multi.txt）"
+    actual test/logic.txt | tr -d '\r' | sed -n '/===LOGIC-BEGIN===/,/===LOGIC-END===/p' > test/logic.expected.txt
+    echo "已重写 test/logic.expected.txt（$(wc -l < test/logic.expected.txt) 行，来自 test/logic.txt）"
 
 # 别名身份回归
     actual test/alias-id.txt | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' > test/alias-id.expected.txt
@@ -333,6 +335,21 @@ if [ -f test/eff-multi.txt ] && [ -f test/eff-multi.expected.txt ]; then
         diff -u test/eff-multi.expected.txt \
             <( { timeout 30 "$EXE" test/eff-multi.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
                | sed -n '/===EFFMULTI-BEGIN===/,/===EFFMULTI-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
+# Logic：模型求值（Montague 风格）+ de Bruijn 代入回归。
+if [ -f test/logic.txt ] && [ -f test/logic.expected.txt ]; then
+    if diff -u test/logic.expected.txt \
+        <( { timeout 30 "$EXE" test/logic.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===LOGIC-BEGIN===/,/===LOGIC-END===/p' ) >/dev/null; then
+        echo "✓ Logic 模型求值（test/logic.txt）"
+    else
+        echo "✗ Logic 模型求值 —— 与 test/logic.expected.txt 不一致："
+        diff -u test/logic.expected.txt \
+            <( { timeout 30 "$EXE" test/logic.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===LOGIC-BEGIN===/,/===LOGIC-END===/p' ) | sed 's/^/    /'
         fail=1
     fi
 fi

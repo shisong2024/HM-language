@@ -1,0 +1,223 @@
+module Logic.Semantic
+ 
+import Logic.Calculus (Term, Type, Arrow, BaseType, Const, Var, App, Abstr, TypeError, infer, pretty, prettyTypeError) unqualified;
+import Effects (get, set, evalState, raise, runError) unqualified;
+
+-- Syntax
+
+data Sentence = Pred DP VP;  -- S = DP VP
+data DP = ProperName String | Quantified D NP;  -- DP = (D) NP
+data VP = IntransVerb String | TransVerb String DP;  -- VP = V (DP)
+data NP = BasicNoun String | AdjNoun String NP;  -- NP = Adj NP
+data D = A | Some | Every | No;
+-- :: ProperName --> Quantifiers :: to keep type of DP <<e,t>, t>
+
+-- Lexicon
+
+def properNames = ["alice", "bob"];
+def basicNouns = ["farmer", "donkey", "man", "woman"];
+def adjectives = ["happy", "tall"];
+def transVerbs = ["loves", "owns", "beats", "sees"];
+def intransVerbs = ["sleeps", "walks", "runs"];
+
+def determineds = ["a", "some", "every", "no"];
+def dets = [A, Some, Every, No];
+
+def matchD s = head $ filter (lambda t -> fst t == s) (zip determineds dets);
+
+-- Parser 
+
+data ParseError = Expected String String | Unknown String String | HasRestWord [String] | SentTypeNotT;
+
+def predeal sent = strWords (strMap toLowerChar sent);
+def parse sent = evalState (predeal sent) parseS;
+
+def prettyParseError perr = match perr with
+      Expected tp msg -> "expected " ++ tp ++ ", " ++ msg
+    | Unknown tp str -> str ++ " is not a known " ++ tp
+    | HasRestWord l -> "has rest words in tail of sentence: " ++ show l
+    | SentTypeNotT -> "this may be not a sentence"
+    ;
+
+def parseS Unit = do {
+    dp = parseDP Unit;
+    vp = parseVP Unit;
+    parseComplete Unit;
+    Pred dp vp
+};
+
+def parseDP Unit = do {
+    r = get Unit :: [String];
+    match r with
+          [] -> raise (Expected "DP" "need a proper name or determined noun phrase")
+        | dn: rest -> do {
+            set rest;
+            if elem dn determineds then do {
+                d = match matchD dn with
+                      None -> raise (Expected "D" "need a determined")
+                    | Just (_, x) -> x
+                    ;
+                Quantified d (parseNP Unit)
+            }
+            else if elem dn properNames then ProperName dn
+            else raise (Expected "DP" "need a proper name or determined noun phrase")
+        }
+};
+
+def parseNP Unit = do {
+    r = get Unit :: [String];
+    match r with
+          [] -> raise (Expected "NP" "need a noun phrase")
+        | an: rest -> do {
+            set rest;
+            if elem an basicNouns then BasicNoun an
+            else if elem an adjectives then AdjNoun an (parseNP Unit)
+            else raise (Expected "NP" "need a noun phrase")
+        }
+};
+
+def parseVP Unit = do {
+    r = get Unit :: [String];
+    match r with
+          [] -> raise (Expected "VP" "need a verb phrase")
+        | verb: rest -> do {
+            set rest;
+            if elem verb transVerbs then TransVerb verb (parseDP Unit)
+            else if elem verb intransVerbs then IntransVerb verb 
+            else raise (Expected "VP" "need a verb phrase")
+        }
+};
+
+def parseComplete Unit = do {
+    r = get Unit :: [String];
+    match r with [] -> Unit | _ -> raise (HasRestWord r);
+};
+
+-- Semantics
+
+data SemBasicT = Entity | Truth;
+type SemType = Type SemBasicT;
+type SemTerm = Term SemBasicT;
+
+implicit def showSemBasicT = Show { show' = lambda t -> match t with Entity -> "e" | Truth -> "t" };
+
+def typeE = BaseType Entity;
+def typeT = BaseType Truth;
+
+def typeConj = Arrow typeT (Arrow typeT typeT);
+def typeb = Arrow typeE typeT;
+def typeDP = Arrow typeb typeT;
+def typeD = Arrow typeb typeDP;
+
+-- sentence -> term
+
+def sToTerm sent = match sent with Pred dp vp -> App (dpToTerm dp) (vpToTerm vp);
+
+def vpToTerm vp = match vp with
+      IntransVerb str -> Const typeb str 
+    | TransVerb str dp -> 
+        Abstr typeE (
+            App (dpToTerm dp) (Abstr typeE (
+                App (App (Const (Arrow typeE (Arrow typeE typeT)) str) (Var 1)) (Var 0)
+            ))
+        )
+    ;
+
+def dpToTerm dp = match dp with
+      ProperName str -> Abstr typeb (App (Var 0) (Const typeE str))
+    | Quantified d np -> App (dToTerm d) (npToTerm np)
+    ;
+
+def dToTerm d = match d with
+      A -> Const typeD "some"
+    | Some -> Const typeD "some"
+    | Every -> Const typeD "every"
+    | No -> Const typeD "no"
+    ;
+
+def npToTerm np = match np with
+      BasicNoun str -> Const typeb str
+    | AdjNoun adj np' -> Abstr typeE (
+        App (App (Const typeConj "and") (App (Const typeb adj) (Var 0))) (App (npToTerm np') (Var 0))
+    );
+
+def rawInterp sent = do {
+        tm = sToTerm (parse sent);
+        tp = infer [] tm; 
+        if tp == typeT then tm else raise SentTypeNotT 
+    };
+
+-- ============================================================
+-- 模型与求值：句子 → λ-项 →（给定模型下的）真值
+--
+-- 值域只三项：实体、真值、闭包。e→t 就是「吃 VEntity 给 VTruth」的 VFun，
+-- 量词是两层 VFun，所以不必给 Calculus.eval 开 δ 规则：常量解释全在 _constV，
+-- 按 Const 自带的类型分派（typeE/typeb 这些是 def 而不是构造子，只能 == 比）。
+-- ============================================================
+
+data V = VEntity String | VTruth Bool | VFun (V -> V);
+
+-- unary: 名词 / 形容词 / 不及物动词 → 实体集合
+-- binary: 及物动词 → 实体对集合（第一个是主语）
+data Model = Model {
+      universe :: [String]
+    , unary :: [(String, [String])]
+    , binary :: [(String, [(String, String)])]
+    };
+
+def typeTV = Arrow typeE (Arrow typeE typeT);
+
+def _ent v = match v with VEntity e -> e | _ -> "";
+def _truth v = match v with VTruth b -> b | _ -> false;
+def _predOf v = match v with
+      VFun f -> (lambda e -> _truth (f (VEntity e)))
+    | _ -> (lambda e -> false);
+
+def _has (m :: Model) nm e = any (map (lambda p -> and (fst p == nm) (elem e (snd p))) (m.unary));
+def _rel (m :: Model) nm a b = any (map (lambda p -> and (fst p == nm)
+        (any (map (lambda q -> and (fst q == a) (snd q == b)) (snd p)))) (m.binary));
+
+-- every / no / some(a)：在有限域上枚举。谓词以 (String -> Bool) 传入。
+def _quant (m :: Model) nm p q = match nm with
+      "every" -> all (map (lambda e -> or (not (p e)) (q e)) (m.universe))
+    | "no" -> all (map (lambda e -> or (not (p e)) (not (q e))) (m.universe))
+    | _ -> any (map (lambda e -> and (p e) (q e)) (m.universe));
+
+def _constV (m :: Model) ty nm =
+      if ty == typeE then VEntity nm
+    else if ty == typeT then VTruth (nm == "true")
+    else if ty == typeb then VFun (lambda v -> VTruth (_has m nm (_ent v)))
+    else if ty == typeTV then
+        VFun (lambda a -> VFun (lambda b -> VTruth (_rel m nm (_ent a) (_ent b))))
+    else if ty == typeConj then
+        VFun (lambda p -> VFun (lambda q -> VTruth (and (_truth p) (_truth q))))
+    else if ty == typeD then
+        VFun (lambda p -> VFun (lambda q -> VTruth (_quant m nm (_predOf p) (_predOf q))))
+    else VTruth false;
+
+def denote env (m :: Model) term = match term with
+      Var i -> ( match index i env with Just v -> v | None -> VTruth false )
+    | App f x -> ( match denote env m f with VFun g -> g (denote env m x) | _ -> VTruth false )
+    | Abstr _ body -> VFun (lambda v -> denote (v: env) m body)
+    | Const ty nm -> _constV m ty nm;
+
+-- 边界：两种错误各自被自己那条 Error 实例接走（DN-025 的按实例摘除），
+-- 对外只剩 Either String Bool，没有效应外泄，也不夹 Console。
+def runParse act = handle Error ParseError in act Unit with {
+      return x -> Right x;
+      raise err res -> Left err;
+    };
+
+def runTypeError act = handle Error (TypeError SemBasicT) in act Unit with {
+      return x -> Right x;
+      raise err res -> Left err;
+    };
+
+def interpret (m :: Model) sent = match runParse (lambda u -> parse sent) with
+      Left perr -> Left (prettyParseError perr)
+    | Right s -> match runTypeError (lambda u -> infer [] (sToTerm s)) with
+          Left terr -> Left (prettyTypeError terr)
+        | Right tp -> if tp == typeT
+              then Right (_truth (denote [] m (sToTerm s)))
+              else Left "translation is not of type t";
+

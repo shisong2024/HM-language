@@ -1,0 +1,73 @@
+module Logic.Calculus
+
+import Effects (raise, runError) unqualified;
+
+data Type a = BaseType a | Arrow (Type a) (Type a);
+def _showTypeA t = match t with 
+      BaseType t -> show t 
+    | Arrow x y -> "(" ++ _showTypeA x ++ " -> " ++ _showTypeA y ++ ")"
+    ;
+implicit def showTypeA = Show { show' = _showTypeA };
+
+data Term tp
+    = Var Int
+    | App (Term tp) (Term tp)
+    | Abstr (Type tp) (Term tp)
+    | Const (Type tp) String
+    ;
+
+def shift d c term = match term with
+      Var i -> Var (if i >= c then i + d else i)
+    | Const _ _ -> term
+    | App f x -> App (shift d c f) (shift d c x)
+    | Abstr t tm -> Abstr t (shift d (c + 1) tm)
+    ;
+
+def subst i s term = match term with
+      Var j -> if i == j then s else term
+    | Const _ _ -> term
+    | App f x -> App (subst i s f) (subst i s x)
+    | Abstr t tm -> Abstr t (subst (i + 1) (shift 1 0 s) tm)
+    ;
+
+def betaReduce f x = shift (-1) 0 (subst 0 (shift 1 0 x) f);
+
+-- eval
+
+data EvalError t = FreeVar Int | IsNotFunc (Term t);
+data TypeError t = UnboundVar Int | IsNotFuncT (Term t) | TypeMismatch (Type t) (Type t);
+
+def eval term = match term with 
+      Var i -> raise (FreeVar i)
+    | Const _ _ -> term
+    | App f x -> ( match eval f with
+          Abstr _ body -> eval (betaReduce body (eval x))
+        | _ -> raise (IsNotFunc f)
+        )
+    | Abstr _ _ -> term
+    ;
+
+def infer ctx term = match term with
+      Var i -> ( match index i ctx with Just t -> t | None -> raise (UnboundVar i) )
+    | Const t _ -> t
+    | App f x -> ( match infer ctx f with
+          Arrow t1 t2 -> let xt = infer ctx x in if xt == t1 then t2 else raise (TypeMismatch t1 xt)
+        | _ -> raise (IsNotFuncT f)
+        )
+    | Abstr t tm -> Arrow t (infer (t: ctx) tm)
+    ;
+
+def pretty term d = match term with
+      Var i -> if i < d then "x" ++ show (d - 1 - i) else "free#" ++ show (i - d)
+    | Const _ s -> s
+    | App f x -> "(" ++ pretty f d ++ " " ++ pretty x d ++ ")"
+    | Abstr tp tm -> let x = "x" ++ show d in "\\" ++ x ++ ":" ++ show tp ++ ". " ++ pretty tm (d + 1)
+    ;
+
+-- 故意不把类型/项印进消息里：那需要 Show (Type a)，而这个字典会被推迟到调用点，
+-- 只 import Logic.Semantic 的下游就会报「No implicit Show (Type …)」。
+def prettyTypeError err = match err with
+      UnboundVar i -> "de Bruijn index " ++ show i ++ " is not bound in the context"
+    | IsNotFuncT _ -> "applied something that is not a function"
+    | TypeMismatch _ _ -> "argument type does not match the function domain"
+    ;

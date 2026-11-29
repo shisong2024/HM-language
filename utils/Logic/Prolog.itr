@@ -1,0 +1,9 @@
+module Logic.Prolog
+
+data Term 
+    = Var Int String  -- id and name of variable
+    | Atom String  -- Alice, Bob ...
+    | Number Int
+    | Compound String [Term]   -- parent(alice, bob)
+    ;
+

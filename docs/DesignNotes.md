@@ -500,3 +500,17 @@ both    :: Int -> Either E2 (Either E1 a)         -- 两层 handler 各自摘一
 验证：`cabal test` 370/0（新增 4 条：并存、handler 残差、两层 handler、可统一仍旧合并）；`test/eff-multi.txt` + 金标（跨模块 handler 与裸名解析）；`run-golden.sh` 基线全绿（其余金标逐字未变）；`bench/run.sh` 四项自校验通过（fib 5235 / float-sum 1146 / list-ops 1527 / pipeline 5043 ms，alloc 与 DN-023 基线一致）。
 
 顺带发现（**未修**，HEAD 上同样复现）：`do { a = runError (lambda u -> raise (E1 1)); putStrLn (show a); }` 这类"结果类型歧义"的写法报 `Recursive dictionary constraints did not converge within 64 rounds`，而不是干净的歧义/默认化错误。属于既有的诊断缺陷。
+
+## DN-026：Logic 层的模型求值与两个跨模块缺口（2026-11-29）
+
+`utils/Logic/Calculus.itr`（λ-项：shift/subst/betaReduce/eval/infer/pretty）+ `utils/Logic/Semantic.itr`（一阶量词句法 → 项 → 模型真值）落地。语义层的形状：
+
+- 值域只有三项：`data V = VEntity String | VTruth Bool | VFun (V -> V)`。`e→t` 就是「吃 `VEntity` 给 `VTruth`」的 `VFun`，量词是两层 `VFun`，`Abstr` 直接闭包化（`VFun (lambda v -> denote (v:env) m body)`）。因此**不需要给 `eval` 开 δ 规则**：常量解释全在 `_constV`，靠 `Const` 自带的类型用 `==` 分派（`typeE`/`typeb`/`typeD`/`typeConj` 是 def 而不是构造子，不能当模式用）。
+- 模型是纯数据：`Model universe unary binary`（一元外延 + 二元外延），所以同一句话换模型即可换真值，也方便以后枚举模型做逻辑后承。
+- 边界 `interpret :: Model -> String -> Either String Bool`：`parse` 与 `infer` 的两条 `Error` 实例各由 `handle Error ParseError in` / `handle Error (TypeError SemBasicT) in` 收口 —— 这是 DN-025 的第一个真实用例（pre-A 时两种载荷会撞成 `Error` 参数冲突），且不再外泄 `Console`。
+- 验收 `test/logic.txt`：11 句 + 换模型 + 4 条 de Bruijn 等式（β、不捕获、代入移位、shift）全绿。
+
+过程中撞到的两个语言缺口（**都未修**）：
+
+1. **跨模块记录构造不可用**：`Model { universe = ... }` 在消费方一律失败 —— 选择性 `unqualified` 导入后裸名报「`Model` is not a record constructor」，别名/限定名 `Z.Model { ... }`、`Logic.Semantic.Model { ... }` 连解析都过不了（记录名的注册按本模块构造子，`renameTypeRefStmt`/`sFields` 那条链没覆盖记录构造语法）。当前绕过方式：位置构造 `Model [...] [...] [...]`（跨模块可用）。
+2. **闭合隐藏字典推迟到调用点**（DN-022/DN-023 显示规则的余波）：`Calculus.pretty` 需要 `Show (Type a)`，该字典在定义处可解析因而被隐藏，但只 `import Logic.Semantic` 的下游拿不到 `Logic.Calculus.showTypeA` → `No implicit value of type Show (Type SemBasicT)`。本次的规避是把 `prettyTypeError` 写成不打印类型/项；根治方案仍是在定义处内联闭合可解字典（DN-018 想做但回退掉的那件事，顺带能削掉 bench 里传字典的开销）。
