@@ -7,6 +7,7 @@
     { "include": "#comment" },
     { "include": "#string" },
     { "include": "#module-decl" },
+    { "include": "#import-line" },
     { "include": "#def-decl" },
     { "include": "#type-decl" },
     { "include": "#keyword-control" },
@@ -57,12 +58,39 @@
         "2": { "name": "entity.name.type.interp" }
       }
     },
+    "import-line": {
+      "begin": "^\\s*(import)\\b",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.import.interp" }
+      },
+      "end": "$",
+      "name": "meta.import.interp",
+      "patterns": [
+        {
+          "match": "\\b(as)\\s+([A-Z][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "keyword.control.import.alias.interp" },
+            "2": { "name": "entity.name.namespace.alias.interp" }
+          }
+        },
+        { "match": "\\b(hiding|unqualified)\\b", "name": "keyword.control.import.modifier.interp" },
+        { "include": "#comment" },
+        { "include": "#string" },
+        {
+          "match": "\\b[A-Z][A-Za-z0-9_']*(?:\\.[A-Z][A-Za-z0-9_']*)*\\b",
+          "name": "entity.name.namespace.interp"
+        },
+        { "include": "#type-name" },
+        { "include": "#variable" },
+        { "include": "#punctuation" }
+      ]
+    },
     "keyword-control": {
       "match": "\\b(let|in|if|then|else|match|with|guard|do|handle|return|lambda)\\b",
       "name": "keyword.control.interp"
     },
     "keyword-decl": {
-      "match": "\\b(implicit|infixl|infixr|infix|import|as|hiding|unqualified)\\b",
+      "match": "\\b(implicit|infixl|infixr|infix)\\b",
       "name": "keyword.declaration.interp"
     },
     "constant-boolean": {
