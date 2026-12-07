@@ -1,0 +1,6 @@
+module Category
+
+ability Arrow a = Arrow { arrow' :: a -> a -> a };
+def arrow { arr :: Arrow a } = arr.arrow';
+
+-- TODO

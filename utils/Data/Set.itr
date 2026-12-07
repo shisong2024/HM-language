@@ -1,0 +1,15 @@
+module Data.Set
+
+import Data.Map as M;
+
+data Set a = Set { mems :: M.Map a Unit };
+
+def empty = Set M.empty;
+def singleton a = Set (M.singleton a Unit);
+
+def insert x (s :: Set a) = Set $ M.insert x Unit s.mems;
+def member x (s :: Set a) = M.member x s.mems;
+
+def union (s1 :: Set a) (s2 :: Set a) = Set (M.union s1.mems s2.mems);
+def intersection (s1 :: Set a) (s2 :: Set a) = Set (M.intersection s1.mems s2.mems);
+def difference (s1 :: Set a) (s2 :: Set a) = Set (M.difference s1.mems s2.mems);

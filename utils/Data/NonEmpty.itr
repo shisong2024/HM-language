@@ -1,0 +1,10 @@
+module Data.NonEmpty (
+    NonEmpty, head
+)
+
+data NonEmpty a = Head a [a];
+
+def (-|) n = match n with Head a _ -> a;
+infixr 6 -|;
+
+-- TODO

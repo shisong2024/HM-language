@@ -1,0 +1,38 @@
+module Num.Ratio
+
+data Ratio = Ratio { n :: Int, d :: Int };
+
+def rat n d = do { c = gcd n d; s = signum d; Ratio (div (n * s) c) (div (d * s) c) };
+-- 除此处外不允许裸调用 Ratio
+
+def _ratPlus (x :: Ratio) (y :: Ratio) = rat (x.n * y.d + x.d * y.n) (x.d * y.d);
+def _ratMinus (x :: Ratio) (y :: Ratio) = rat (x.n * y.d - x.d * y.n) (x.d * y.d);
+def _ratTimes (x :: Ratio) (y :: Ratio) = rat (x.n * y.n) (x.d * y.d);
+def _ratDivide (x :: Ratio) (y :: Ratio) = rat (x.n * y.d) (x.d * y.n);
+def _ratPow (x :: Ratio) y = if y < 0 then let z = abs y in rat (x.d ^ z) (x.n ^ z) else rat (x.n ^ y) (x.d ^ y);
+def _ratNegate (x :: Ratio) = rat (0 - x.n) x.d;
+def _ratSignum (x :: Ratio) = rat (signum x.n) 1;
+def _ratAbs (x :: Ratio) = rat (abs x.n) (abs x.d);
+
+def _fromInt n = rat n 1;
+def _toFloat (x :: Ratio) = (fromInt x.n) / (fromInt x.d);
+
+implicit def numRatio = Num {
+    plus' = _ratPlus,
+    minus' = _ratMinus,
+    times' = _ratTimes,
+    pow' = _ratPow,
+    negate' = _ratNegate,
+    signum' = _ratSignum,
+    abs' = _ratAbs,
+    fromInt' = _fromInt
+};
+
+implicit def fractionalRatio = Fractional {
+    divide' = _ratDivide,
+    fromRational' = rat
+};
+
+implicit def ordRatio = Ord {
+    cmp' = lambda x y -> cmp (x.n * y.d) (x.d * y.n)
+} :: Ord Ratio;

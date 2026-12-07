@@ -273,8 +273,8 @@ def isLeft e = match e with Left _ -> true | Right _ -> false;
 def isRight e = match e with Left _ -> false | Right _ -> true;
 def either f g e = match e with Left x -> f x | Right y -> g y;
 
-def mapLeft f e = match e with Left x -> Left (f x) | _ -> e;
-def mapRight f e = match e with Right x -> Right (f x) | _ -> e;
+def mapLeft f e = match e with Left x -> Left (f x) | Right x -> Right x;
+def mapRight f e = match e with Right x -> Right (f x) | Left x -> Left x;
 
 def _ordEither {ol :: Ord a} {or :: Ord b} ea eb = match (ea, eb) with
       (Left _, Right _) -> LT

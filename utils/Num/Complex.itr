@@ -4,6 +4,8 @@ module Num.Complex
 
 data Complex = Complex { real :: Float, imagine :: Float };
 
+def i = Complex 0 1;
+
 def _complexMul (x :: Complex) (y :: Complex) =
     Complex (x.real * y.real - x.imagine * y.imagine) (x.real * y.imagine + x.imagine * y.real);
 
@@ -19,6 +21,8 @@ def _complexPow (x :: Complex) (n :: Int) =
     else _complexMul x (_complexPow x (intMinus n 1));
 
 def norm (x :: Complex) = sqrt (x.real ^ 2 + x.imagine ^ 2);
+def arg (x :: Complex) = atan2 x.imagine x.real;
+def conjugate (x :: Complex) = x { imagine = -x.imagine };
 
 implicit def numComplex = Num {
     fromInt' = lambda n -> Complex (fromInt n) 0.0,
@@ -63,3 +67,5 @@ def _showComplex (x :: Complex) =
         else show x.real ++ "+" ++ show x.imagine ++ "i";
 
 implicit def showComplex = Show { show' = _showComplex } :: Show Complex;
+
+def _showComplexE (x :: Complex) = show (norm x) ++ "exp{" ++ show (arg x) ++ "i}";

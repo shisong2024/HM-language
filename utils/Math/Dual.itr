@@ -1,0 +1,40 @@
+module Math.Dual
+
+import Data.NonEmpty (NonEmpty) unqualified;
+
+data Dual a = Dual { primal :: a, tangent :: a };
+-- dual num `t` = `a + b x` where x^2 = 0, x != 0
+
+implicit def numDual = Num {
+    fromInt' = lambda n -> Dual (fromInt n) 0,
+    plus' = lambda x y -> Dual (x.primal + y.primal) (x.tangent + y.tangent),
+    minus' = lambda x y -> Dual (x.primal - y.primal) (x.tangent - y.tangent),
+    times' = lambda x y -> Dual (x.primal * y.primal) (x.tangent * y.primal + x.primal * y.tangent),
+    pow' = lambda x n -> Dual (x.primal ^ n) ((fromInt n) * x.primal ^ (n - 1) * x.tangent),
+    abs' = lambda x -> Dual (abs x.primal) (signum x.primal * x.tangent),
+    signum' = lambda x -> Dual (signum x.primal) 0,
+    negate' = lambda x -> Dual (negate x.primal) (negate x.tangent)
+} :: Num (Dual a);
+
+implicit def fractionalDual = Fractional {
+    divide' = lambda x y -> Dual (x.primal / y.primal) ((x.tangent * y.primal - x.primal * y.tangent) / y.primal ^ 2),
+    fromRational' = lambda m n -> Dual ((fromInt m) / (fromInt n)) 0
+} :: Fractional (Dual a);
+
+implicit def floatingDual = Floating {
+    exp' = lambda x -> Dual (exp x.primal) (exp x.primal * x.tangent),
+    log' = lambda x -> Dual (log x.primal) (x.tangent / x.primal),
+    sqrt' = lambda x -> Dual (sqrt x.primal) (x.tangent / (2 * sqrt x.primal)),
+    powF' = lambda x y -> let base = x.primal ** y.primal in 
+        Dual base (base * (y.tangent * log x.primal + y.primal * x.tangent / x.primal))
+} :: Floating (Dual a);
+
+def var x = Dual x (fromInt 1);
+def con x = Dual x (fromInt 0);
+def differential f x = (f (var x)).tangent;
+
+def _polynomial xs x = match xs with
+      [] -> fromInt 0
+    | [a] -> con a
+    | y: ys -> con y * x ^ (length ys) + _polynomial ys x
+    ;

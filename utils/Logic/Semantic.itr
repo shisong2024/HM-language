@@ -156,25 +156,27 @@ def rawInterp sent = do {
 -- 常量分派用 == 而不是模式：typeE/typeb/typeD 这些是 def，不是构造子。
 -- ============================================================
 
-data Formula = FAtom String [String]
-             | FNot Formula
-             | FAnd Formula Formula
-             | FImp Formula Formula
-             | FAll String Formula Formula
-             | FEx String Formula Formula;
+data Formula 
+    = FAtom String [String]
+    | FNot Formula
+    | FAnd Formula Formula
+    | FImp Formula Formula
+    | FAll String Formula Formula
+    | FEx String Formula Formula
+    ;
 
 data V = VEntity String | VVar String | VTruth Bool | VForm Formula | VFun (V -> V);
 
 -- unary: 名词 / 形容词 / 不及物动词 → 实体集合
 -- binary: 及物动词 → 实体对集合（第一个是主语）
-data Model = Model {
-      universe :: [String]
+data Model = Model 
+    { universe :: [String]
     , unary :: [(String, [String])]
     , binary :: [(String, [(String, String)])]
     };
 
-data Alg = Alg {
-      aPred :: String -> V
+data Alg = Alg 
+    { aPred :: String -> V
     , aRel  :: String -> V
     , aConj :: V
     , aDet  :: Int -> String -> V
@@ -248,7 +250,8 @@ def sentenceTerm sent = match runParse (lambda u -> parse sent) with
 
 def interpret (m :: Model) sent = match sentenceTerm sent with
       Left msg -> Left msg
-    | Right tm -> Right (_truth (denote 0 [] (modelAlg m) tm));
+    | Right tm -> Right (_truth (denote 0 [] (modelAlg m) tm))
+    ;
 
 -- ============================================================
 -- 一阶公式：把同一套 λ-项在「自由代数」上跑一遍就得到语法树
@@ -277,6 +280,11 @@ def freeAlg = Alg {
 def toFormula sent = match sentenceTerm sent with
       Left msg -> Left msg
     | Right tm -> Right (_form (denote 0 [] freeAlg tm));
+
+def formula sent = match toFormula sent with
+      Left err -> "err: " ++ err
+    | Right s -> showFormula s
+    ;
 
 def _joinWith sep xs = match xs with
       [] -> ""

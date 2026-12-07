@@ -1,6 +1,6 @@
 module Data.Map (
     Map,
-    empty, height, node,
+    empty, singleton, height, node,
     lookup, member, toList, insert,
     delete, foldr, fromList, map, 
     union, intersection, difference
@@ -13,6 +13,7 @@ data Map k v = Leaf | Node { height :: Int, key :: k, value :: v, left :: Map k 
 ---
 
 def empty = Leaf;
+def singleton k v = Node 1 k v Leaf Leaf;
 
 def height m = match m with
       Leaf -> 0
