@@ -151,6 +151,8 @@ if [ "${1:-}" = "--regen" ]; then
     echo "已重写 test/eff-multi.expected.txt（$(wc -l < test/eff-multi.expected.txt) 行，来自 test/eff-multi.txt）"
     actual test/logic.txt | tr -d '\r' | sed -n '/===LOGIC-BEGIN===/,/===LOGIC-END===/p' > test/logic.expected.txt
     echo "已重写 test/logic.expected.txt（$(wc -l < test/logic.expected.txt) 行，来自 test/logic.txt）"
+    actual test/sig.txt | tr -d '' | sed -n '/===SIG-BEGIN===/,/===SIG-END===/p' > test/sig.expected.txt
+    echo "已重写 test/sig.expected.txt（$(wc -l < test/sig.expected.txt) 行，来自 test/sig.txt）"
 
 # 别名身份回归
     actual test/alias-id.txt | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' > test/alias-id.expected.txt
@@ -350,6 +352,21 @@ if [ -f test/logic.txt ] && [ -f test/logic.expected.txt ]; then
         diff -u test/logic.expected.txt \
             <( { timeout 30 "$EXE" test/logic.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
                | sed -n '/===LOGIC-BEGIN===/,/===LOGIC-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
+# def 类型签名（DN-027）：多态递归、开放 effect 行、多条方程共用签名。
+if [ -f test/sig.txt ] && [ -f test/sig.expected.txt ]; then
+    if diff -u test/sig.expected.txt \
+        <( { timeout 30 "$EXE" test/sig.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===SIG-BEGIN===/,/===SIG-END===/p' ) >/dev/null; then
+        echo "✓ def 类型签名（test/sig.txt）"
+    else
+        echo "✗ def 类型签名 —— 与 test/sig.expected.txt 不一致："
+        diff -u test/sig.expected.txt \
+            <( { timeout 30 "$EXE" test/sig.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===SIG-BEGIN===/,/===SIG-END===/p' ) | sed 's/^/    /'
         fail=1
     fi
 fi

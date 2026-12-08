@@ -1,0 +1,41 @@
+-- def 类型签名（DN-027）端到端金标：`def f (x :: a) :: T = ...`
+-- 小写名隐式量化；约束与 effect 行仍由推断给出；签名是「检查」而不是「假设」。
+-- 错误路径（签名过宽 / 行上界 / 未知类型）在 test/Spec.hs 里逐条断言。
+putStrLn "===SIG-BEGIN===";
+
+-- 1) 多态递归：递归点的类型参数变复杂，普通 HM 推不出来（无签名时报 Occurs check）。
+data Nested a = NEmpty | NNode a (Nested (Maybe a));
+def depth (n :: Nested a) :: Int = match n with
+      NEmpty -> 0
+    | NNode _ xs -> 1 + depth xs;
+def mkN x = NNode x (NNode (Just x) NEmpty);
+putStrLn ("PR depth -> " ++ show (depth (mkN 7)));
+
+-- 2) 签名只钉类型：箭头没写 effect 行 = 开放行，函数体照样可以带效果。
+def logIt (s :: String) :: Unit = putStrLn s;
+logIt "sig open row";
+
+-- 3) 未标注的参数不算「声明过的」：被函数体钉成 Int 属于正常收窄。
+def bump x :: Int = x + 1;
+putStrLn ("bump -> " ++ show (bump 41));
+
+-- 4) 多条模式方程共用一个签名（只写在首行，覆盖全部方程）。
+data NE a = NE | NN a (NE a);
+def size NE :: Int = 0;
+def size (NN _ xs) = 1 + size xs;
+putStrLn ("merged sig -> " ++ show (size (NN 1 (NN 2 NE))));
+
+-- 5) 隐式字典跟着签名走：递归点在签名下自带约束也能算。
+ability C a = C { cv :: a -> Int };
+data L a = LNil | LCons a (L a);
+def total { d :: C a } (l :: L a) :: Int = match l with
+      LNil -> 0
+    | LCons h t -> d.cv h + total t;
+implicit def ci = C { cv = lambda x -> x } :: C Int;
+putStrLn ("dict sig -> " ++ show (total (LCons 1 (LCons 2 LNil))));
+
+-- 6) 签名收窄字段访问：同一份 body，钉住后不再是多态投影。
+data Person = Person {name :: String};
+def getName (p :: Person) :: String = p.name;
+putStrLn ("narrowed -> " ++ getName (Person "Ann"));
+putStrLn "===SIG-END===";

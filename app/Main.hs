@@ -132,8 +132,8 @@ checkTypesFile base path = do
                                             [ (line, n, prettyS' sch)
                                             | (i, ((line, stmt), _)) <- zip [0..] (zip lprs prs)
                                             , n <- case stmt of
-                                                StmtDef (Def nm _ _) -> [nm]
-                                                StmtImp (Def nm _ _) -> [nm]
+                                                StmtDef (Def nm _ _ _) -> [nm]
+                                                StmtImp (Def nm _ _ _) -> [nm]
                                                 _ -> []
                                             , Just (TyDef _ sch) <- [M.lookup i (cTypes checked)]
                                             ]
@@ -341,7 +341,7 @@ execBatch' pendingSyns loud ss src lprs perr = do
                         let newCs = concatMap (map fst . dCtors) (dataDeclsOf prs)
                             stale = [c | d <- dataDeclsOf prs, Just cs <- [M.lookup (dName d) (denvDatas (sDEnv ss))]
                                 , c <- cs, c `notElem` newCs]
-                            newImp = [nm | (i, st) <- zip [0..] prs, StmtImp (Def nm _ _) <- [st], Just (TyDef _ _) <- [M.lookup i tps]]
+                            newImp = [nm | (i, st) <- zip [0..] prs, StmtImp (Def nm _ _ _) <- [st], Just (TyDef _ _) <- [M.lookup i tps]]
                             ok   = not (any isLeft (M.elems vals))
                                 && not (any (\case TyExpr (Left _) -> True; _ -> False) (M.elems tps))
                         return (logged
@@ -527,14 +527,14 @@ moduleExports modS prs =
   where
     tops = topsOf prs
     denv = sDEnv modS
-    ownDefs = [n | StmtDef (Def n _ _) <- prs] <> [n | StmtImp (Def n _ _) <- prs]
+    ownDefs = [n | StmtDef (Def n _ _ _) <- prs] <> [n | StmtImp (Def n _ _ _) <- prs]
     ownOps = S.fromList [n | n <- ownDefs, isOpName n]
     ops0 = S.fromList [o | StmtOperations d <- prs, (o, _) <- edOperations d]
     ctors = tCtors tops
     types0 = tTypes tops
     ownEffs = S.fromList ([n | StmtEff n <- prs] <> [edName d | StmtOperations d <- prs])
     ownSyns = S.fromList [n | StmtType n _ _ <- prs]
-    imps = S.fromList [n | StmtImp (Def n _ _) <- prs]
+    imps = S.fromList [n | StmtImp (Def n _ _ _) <- prs]
     vals0 = S.unions [tVals tops, ctors, ops0, ownOps]
 
     schOf n = M.lookup n (sTEnv modS)
@@ -965,8 +965,8 @@ checkBareClash imps stmts =
            , not (isOpName n)]
     own = concat
         [ case st of
-            StmtDef (Def n _ _) -> [n]
-            StmtImp (Def n _ _) -> [n]
+            StmtDef (Def n _ _ _) -> [n]
+            StmtImp (Def n _ _ _) -> [n]
             StmtData d -> dName d : [c | (c, _) <- dCtors d]
             StmtAbility d -> dName d : [c | (c, _) <- dCtors d]
             StmtType n _ _ -> [n]
@@ -1101,7 +1101,7 @@ withPrelude s = do
             case runProgWith (Tabs (sFixities s') (sFields s')) (blanckImportLines tx) of
                 Left _ -> return s'
                 Right (tb, lprs) ->
-                    return $ addPreludePrefix [n | d <- defsOf (map snd lprs), Def n _ _ <- [d]]
+                    return $ addPreludePrefix [n | d <- defsOf (map snd lprs), Def n _ _ _ <- [d]]
                              (s' { sFixities = tbFix tb, sFields = tbFld tb })
 
 aliasFields :: Maybe Text -> [(Int, Statement)] -> Session -> Session

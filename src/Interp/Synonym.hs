@@ -41,7 +41,8 @@ expandStmt tab = \case
         return (StmtOperations d { edOperations = ops })
 
 expandDecl :: SynTable -> Decl -> Either Text Decl
-expandDecl tab (Def n ps body) = Def n <$> mapM expandParam ps <*> expandE tab body
+expandDecl tab (Def n ps sg body) =
+    Def n <$> mapM expandParam ps <*> traverse (expandT tab) sg <*> expandE tab body
     where
         expandParam = \case
             ExplicitParam x mty -> ExplicitParam x <$> mapM (expandT tab) mty

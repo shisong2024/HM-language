@@ -57,7 +57,7 @@ bodySpan = \case
     _ -> Nothing
 
 declName :: Decl -> Text
-declName (Def n _ _) = n
+declName (Def n _ _ _) = n
 
 unionEff :: Eff -> Eff -> Eff
 unionEff a b = EffRow 

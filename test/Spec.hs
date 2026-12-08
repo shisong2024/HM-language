@@ -2123,6 +2123,96 @@ spec = do
         st <- okProgP "data Person = Person {name :: String};\ndef getv r = r.name;"
         stmtType 1 st `shouldBe` "Forall a0 a1. {{name : a1 | a0}} => (a0 -> a1)"
 
+  -- 2026-12-08：def 的类型签名 `def f (x :: a) :: T = ...`（DN-027）。
+  -- 复用已有的 `::` 注解语法：签名里的小写名隐式量化，约束和 effect 行仍由推断给出。
+  -- 关键语义是「检查而非假设」：递归点按签名实例化（于是支持多态递归），
+  -- 函数体却必须真的兑现签名的多态性，否则报错。
+  describe "def 类型签名" $ do
+    it "签名只钉类型：def idy (x :: a) :: a = x" $ do
+        st <- okProgP "def idy (x :: a) :: a = x;\nidy \"hi\";"
+        stmtType 0 st `shouldBe` "Forall a0. (a0 -> a0)"
+        stmtVal 1 st `shouldBe` "\"hi\""
+
+    it "多态递归：递归点的类型参数变复杂，HM 推不出、签名能给出" $ do
+        let src = "data Nested a = NEmpty | NNode a (Nested (Maybe a));\n\
+                  \def depth (n :: Nested a) :: Int = match n with\n\
+                  \      NEmpty -> 0\n\
+                  \    | NNode _ xs -> 1 + depth xs;\n\
+                  \def mk x = NNode x (NNode (Just x) NEmpty);\n\
+                  \depth (mk 1);"
+        st <- okProgP src
+        stmtType 1 st `shouldBe` "Forall a0. (Nested a0 -> Int)"
+        stmtVal 3 st `shouldBe` "2"
+
+    it "对照：同一个函数不写签名就倒在场展开上（Occurs check）" $ do
+        let src = "data Nested a = NEmpty | NNode a (Nested (Maybe a));\n\
+                  \def depth n = match n with NEmpty -> 0 | NNode _ xs -> 1 + depth xs;"
+        msg <- either return (return . stmtType 1) (progRunP emptyProg src)
+        msg `shouldSatisfy` T.isInfixOf "Occurs check"
+
+    it "签名的箭头不要求纯：没写 effect 行就是开放行" $ do
+        st <- okProgP "def logit (s :: String) :: Unit = putStrLn s;\nlogit \"x\";"
+        stmtType 0 st `shouldBe` "(String -> {Console} Unit)"
+
+    it "写出 effect 行就是上界：{FileIO} 挡不住 Console" $ do
+        let src = "def risky (s :: String) :: String -> {FileIO} Unit = putStrLn;"
+        msg <- either return (return . stmtType 0) (progRunP emptyProg src)
+        msg `shouldSatisfy` T.isInfixOf "Effect mismatch"
+
+    it "没标注的参数不算声明过的：钉成 Int 也不报签名过宽" $ do
+        st <- okProgP "def g x :: Int = x + 1;\ng 2;"
+        stmtType 0 st `shouldBe` "(Int -> Int)"
+        stmtVal 1 st `shouldBe` "3"
+
+    it "签名过宽（变量被函数体钉死）定向报错" $ do
+        let src = "def bad (x :: a) :: a = \"s\";"
+        msg <- either return (return . stmtType 0) (progRunP emptyProg src)
+        msg `shouldSatisfy` T.isInfixOf "more general than the body allows"
+        msg `shouldSatisfy` T.isInfixOf "fixes one of its type variables"
+
+    it "签名过宽（两个变量被合并）定向报错" $ do
+        let src = "def bad2 (x :: a) (y :: b) :: Bool = x == y;"
+        msg <- either return (return . stmtType 0) (progRunP emptyProg src)
+        msg `shouldSatisfy` T.isInfixOf "forces two type variables"
+
+    it "签名与函数体不符时按普通类型不匹配报错" $ do
+        let src = "def wrong (x :: Int) :: String = x;"
+        msg <- either return (return . stmtType 0) (progRunP emptyProg src)
+        msg `shouldSatisfy` T.isInfixOf "expected Int but got String"
+
+    it "签名里的未知类型带定位注记" $ do
+        let src = "def u x :: Nope = 1;"
+        msg <- either return (return . stmtType 0) (progRunP emptyProg src)
+        msg `shouldSatisfy` T.isInfixOf "Unknown type: Nope"
+        msg `shouldSatisfy` T.isInfixOf "in the signature of `u`"
+
+    it "隐式字典跟着签名走：递归点自己带约束也能算" $ do
+        let src = "ability C a = C { cv :: a -> Int };\n\
+                  \data L a = LNil | LCons a (L a);\n\
+                  \def total { d :: C a } (l :: L a) :: Int = match l with\n\
+                  \      LNil -> 0\n\
+                  \    | LCons h t -> d.cv h + total t;\n\
+                  \implicit def ci = C { cv = lambda x -> x } :: C Int;\n\
+                  \total (LCons 1 (LCons 2 LNil));"
+        st <- okProgP src
+        stmtVal 4 st `shouldBe` "3"
+
+    it "多条模式方程共用一个签名（只写在首行也覆盖全部）" $ do
+        let src = "data NE a = NE | NN a (NE a);\n\
+                  \def sz2 NE :: Int = 0;\n\
+                  \def sz2 (NN _ xs) = 1 + sz2 xs;\n\
+                  \sz2 (NN 1 (NN 2 NE));"
+        st <- okProgP src
+        stmtType 1 st `shouldBe` "Forall a0. (NE a0 -> Int)"
+        stmtVal 2 st `shouldBe` "2"
+
+    it "两条方程写出不一致的签名：定向报错" $ do
+        let src = "data NE a = NE | NN a (NE a);\n\
+                  \def sz NE :: Int = 0;\n\
+                  \def sz (NN _ xs) :: String = \"x\";"
+        msg <- either return (return . stmtType 1) (progRunP emptyProg src)
+        msg `shouldSatisfy` T.isInfixOf "have different type signatures"
+
   -- 2026-10-31：guard 块（DN-008/E-05 第一版）。`guard { c1 -> e1; ...; else -> en }`
   -- 脱糖成嵌套 If，复用现有 If 的推断（条件必须 Bool）与求值；按源码顺序取第一个成立分支，
   -- 末尾必须 else 兜底。guard 与 if 一样不是 atom，只出现在表达式顶层或括号内。
@@ -2258,12 +2348,12 @@ spec = do
 
     it "Stage2 多条同名模式方程合并成一个 def" $
         case runProg "data W = MkW Int | NoW;\ndef f (MkW n) = n;\ndef f NoW = 0;" of
-            Right ss -> length [() | (_, StmtDef (Def n _ _)) <- ss, n == "f"] `shouldBe` 1
+            Right ss -> length [() | (_, StmtDef (Def n _ _ _)) <- ss, n == "f"] `shouldBe` 1
             Left e   -> expectationFailure ("不该解析失败：" <> T.unpack e)
 
     it "全普通参数的重名不合并（保留既有 DuplicateDef 行为）" $
         case runProg "def p x = 1;\ndef p x = 2;" of
-            Right ss -> length [() | (_, StmtDef (Def n _ _)) <- ss, n == "p"] `shouldBe` 2
+            Right ss -> length [() | (_, StmtDef (Def n _ _ _)) <- ss, n == "p"] `shouldBe` 2
             Left e   -> expectationFailure ("不该解析失败：" <> T.unpack e)
 
   -- 2026-11-13：deps 参数误判回归（DN-014）。

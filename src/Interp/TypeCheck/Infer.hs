@@ -27,7 +27,7 @@ import Interp.TypeCheck.Solver
 import Interp.TypeCheck.Common
 import Interp.TypeCheck.Implicit (groupWanted, nameGroups, deferWanted, resolveWanted, isClosedType)
 import Interp.Pretty (tick)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Set (Set)
 
 outerSpan :: E' -> Maybe Span
@@ -509,7 +509,7 @@ inferLet :: Checker m => TEnv -> IEnv -> Text -> E' -> E' -> m InferRes
 inferLet env ienv n rhs body = do
     (su, sch, rhsIR, initNow, outward) <- case stripAt rhs of
         Lambda {} | S.member n (freeVars rhs) -> do
-            (sub, bds) <- inferBindingGroupWithNotes False S.empty env ienv [Def n [] rhs]
+            (sub, bds) <- inferBindingGroupWithNotes False S.empty env ienv [Def n [] Nothing rhs]
             case bds of
                 [(_, ty, e)] -> return (sub, ty, e, emptyEff, [])
                 _ -> throwError $ Located Nothing DictConstrainDidNotConverge
@@ -711,20 +711,29 @@ inferBindingGroup = inferBindingGroupWithNotes True
 inferBindingGroupWithNotes :: Checker m => Bool -> Set Text -> TEnv -> [IFrame] -> [Decl] -> m (TSub, [(Text, S', E')])
 inferBindingGroupWithNotes annoate impSet outer ienv ds = do
     prepared <- mapM prepareDecl ds
-    types <- mapM (const fresh) ds
+    declared <- mapM declaredMono prepared
     let names = map declName ds
-        seeds = M.fromList
-            [(n, Forall S.empty [NameImplicit p t | ImplicitParam p t <- ps, S.member p (freeVars b)] ty)
-            | (Def n ps b, ty) <- zip prepared types]
+        -- 带签名的 def：类型槽用声明的单类型（不是新鲜变量），临时 scheme 量化签名里
+        -- 写下的变量，于是递归点每次拿到的是签名的一个实例（多态递归，见 DN-027）。
+        -- 没标注的参数变量不参与：它们不是用户声明的，仍按普通推断走。
+        sigMap = M.fromList [(n, dt) | (Def n _ _ _, Just dt) <- zip prepared declared]
+        declVars n = maybe S.empty snd (M.lookup n sigMap)
+    types <- forM names $ \n -> case M.lookup n sigMap of
+        Just (raw, _) -> openRows raw
+        Nothing       -> fresh
+    let seeds = M.fromList
+            [ (n, Forall (declVars n)
+                    [NameImplicit p t | ImplicitParam p t <- ps, S.member p (freeVars b)] ty)
+            | (Def n ps _ b, ty) <- zip prepared types]
     hints <- forM (zip names types) $ \(n, t) -> do
-        let labels = nub [l | Def _ ps b <- prepared, (tar, l) <- dictCallHints (S.fromList (map paramName ps)) b, tar == n]
+        let labels = nub [l | Def _ ps _ b <- prepared, (tar, l) <- dictCallHints (S.fromList (map paramName ps)) b, tar == n]
         ts <- mapM (const fresh) labels
         return ("$dictHint@" <> n, Forall S.empty (zipWith NameImplicit labels ts) t)
-    settle 64 M.empty seeds prepared types (M.fromList hints)
+    settle 64 M.empty seeds prepared types (M.fromList hints) sigMap
     where
         note n action = if annoate then withNote ("in definition of " <> tick n) action else action
 
-        settle fuel sub schs ppd types hs
+        settle fuel sub schs ppd types hs sigMap
             | fuel <= (0 :: Int) = throwError $ Located Nothing DictConstrainDidNotConverge
             | otherwise = do
                 let renv = M.unions [applyTEnv sub schs, applyTEnv sub outer, applyTEnv sub hs]
@@ -735,11 +744,25 @@ inferBindingGroupWithNotes annoate impSet outer ienv ds = do
                 mapM_ (\(n, r) -> defaultAllFlexIn (monoOf ppd n)
                         (ftvTEnv (applyTEnv sub outer)) (irType r) (irWanted r)) inferred
                 stD <- get
-                let nextRaw = M.fromList [(n, Forall S.empty
-                        (map fst (nameGroups (groupWanted (filter deferWanted (irWanted (applyInfer su r))))))
-                        (apply su ty)) | ((n, r), ty) <- zip inferred types]
+                -- 签名变量的编号会被统一改写（`v` 归到对侧变量上）。每轮把根改回声明时
+                -- 的编号：量化集和内容保持一致，递归点才是签名的一个实例；否则 scheme
+                -- 逐轮换绑定名，定点检测永远不会收敛。无签名的 def 全走原路径。
+                let declVars n = maybe S.empty snd (M.lookup n sigMap)
+                    full = compose (effTypeSub stD) su
+                    renOf vs = M.fromList
+                        [(u, TVar v) | v <- S.toList vs, TVar u <- [apply full (TVar v)], u /= v]
+                    canon rn g t
+                        | M.null rn = (g, t)
+                        | otherwise = (map (applyPred rn) g, apply rn t)
+                    nextRaw = M.fromList
+                        [ (n, uncurry (Forall vs) (canon rn g (apply su ty)))
+                        | ((n, r), ty) <- zip inferred types
+                        , let vs = declVars n
+                        , let rn = renOf vs
+                        , let g = map fst (nameGroups
+                                (groupWanted (filter deferWanted (irWanted (applyInfer su r))))) ]
                     next = applyTEnv (effTypeSub stD) nextRaw
-                if next /= applyTEnv su schs then settle (fuel - 1) su next ppd types hs
+                if next /= applyTEnv su schs then settle (fuel - 1) su next ppd types hs sigMap
                 else finish su next (2 :: Int)
             where
                 -- 最后一轮：用当前 scheme 环境展开全部函数体并 closeBinding。
@@ -755,6 +778,9 @@ inferBindingGroupWithNotes annoate impSet outer ienv ds = do
                         stN <- get
                         when (monoOf ppd n) $ flexCheck (numFlex stN `S.union` fracFlex stN)
                         (sch, body) <- note n $ closeBinding (monoOf ppd n) (applyTEnv fSu outer) (irType r) (irWanted r) (irExpr r) (irNow r)
+                        case M.lookup n sigMap of
+                            Just (dt, vs) -> note n (verifySignature vs dt sch)
+                            Nothing -> return ()
                         return (n, sch, body)
                     let schemeKey x = (map predType (sPreds x), sType x)
                         closedSchs = M.fromList [(n, sch) | (n, sch, _) <- checked]
@@ -768,16 +794,66 @@ inferBindingGroupWithNotes annoate impSet outer ienv ds = do
         -- 普通 def 只有无参时才按 MR 单态默认。
         monoOf pd n
             | S.member n impSet = False
-            | otherwise = case [null ps0 | Def n0 ps0 _ <- pd, n0 == n] of
+            | otherwise = case [null ps0 | Def n0 ps0 _ _ <- pd, n0 == n] of
                   (b: _) -> b
                   []     -> True
 
-        inferOne renv (sub, done) (Def n ps b, ty) = do
+        inferOne renv (sub, done) (Def n ps _ b, ty) = do
             let ps' = map (\case ImplicitParam x t -> ImplicitParam x (apply sub t); p -> p) ps
             r <- note n $ inferDeclBodyPrepared (applyTEnv sub renv) ienv ps' (mapAnnotations (apply sub) True b)
             let su0 = compose (irSub r) sub
             u <- unify (apply su0 ty, apply su0 (irType r))
             return (compose u su0, (n, r): done)
+
+-- | 由 `def` 的签名算出「声明的单类型」：显式参数逐个进箭头，没标注的参数用新鲜变量
+-- 占位（不算用户声明过的，后面不参与泛化校验）。返回该类型 + 签名与各参数标注里
+-- 写下的变量集合（同一小写名在各处解析成同一个编号，所以共享是天然的）。
+declaredMono :: Checker m => Decl -> m (Maybe (T', Set TypeVar))
+declaredMono (Def _ _ Nothing _) = return Nothing
+declaredMono (Def n ps (Just res) _) = do
+    denv <- ask
+    withNote ("in the signature of " <> tick n) $ do
+        checkTypeCons denv res
+        mapM_ (checkTypeCons denv) [t | ExplicitParam _ (Just t) <- ps]
+    doms <- mapM (maybe fresh return) [mt | ExplicitParam _ mt <- ps]
+    let wrote = S.unions (ftv res : [ftv t | ExplicitParam _ (Just t) <- ps])
+    return (Just (foldr (\a acc -> TFunc a emptyEff acc) res doms, wrote))
+
+-- | 签名里的箭头默认「effect 未知」而非「纯」：空行开成新的行变量，effect 仍由推断
+-- 给出（DN-027）。写出 `{Console}` 之类的照旧当上界；显式要求「纯」目前没有语法。
+openRows :: Checker m => T' -> m T'
+openRows = \case
+    TFunc a e b -> do
+        x <- openRows a
+        ex <- if S.null (effLabs e) && S.null (effVars e) then freshEff else return e
+        TFunc x ex <$> openRows b
+    TList t -> TList <$> openRows t
+    TTuple ts -> TTuple <$> mapM openRows ts
+    TCon c ts -> TCon c <$> mapM openRows ts
+    t -> return t
+
+-- | 签名有没有被兑现：签名里写下的每个变量，推断结束后仍是一个变量、互不相同，
+-- 且落在最终 scheme 的量化集里。否则函数体把某个签名变量钉死或合并了，而递归点已经
+-- 按更一般的签名用它过——直接接受会不健全。
+verifySignature :: Checker m => Set TypeVar -> T' -> S' -> m ()
+verifySignature vs declTy sch = do
+    st <- get
+    let sub = effTypeSub st
+        root v = case apply sub (TVar v) of TVar u -> Just u; _ -> Nothing
+        roots = [(v, root v) | v <- S.toList vs]
+        imgs = [u | (_, Just u) <- roots]
+        ok = all isJust (map snd roots)
+            && length (nub imgs) == length imgs
+            && all (`S.member` sVars sch) imgs
+        why
+          | any (isNothing . snd) roots
+              = "the body fixes one of its type variables to a concrete type"
+          | length (nub imgs) < length imgs
+              = "the body forces two type variables of the signature to be equal"
+          | any (not . (`S.member` sVars sch)) imgs
+              = "a type variable of the signature escapes into the surrounding scope"
+          | otherwise = "the body is not as polymorphic as the signature"
+    unless ok $ throwError $ Located Nothing (SignatureNotMet declTy sch why)
 
 widenAnswer :: MonadState Counter m => T' -> m T'
 widenAnswer = \case

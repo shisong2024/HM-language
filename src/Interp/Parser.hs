@@ -761,10 +761,11 @@ parseDef :: Tabs -> Parser Decl
 parseDef tab = do
     f <- symbol "def" *> defName
     args <- many (parseDefArg tab)
+    sg <- optional (try (lexeme (string "::" <?> "::") *> parseType))
     _ <- lexeme (char '=' <?> "=")
     b <- parseExpr tab
     _ <- semicolon
-    return $ patternDef f args b
+    return $ patternDef f args sg b
 
 -- | 装配一个 def：参数不含模式时原样返回（与旧行为逐字一致，零回归）；含模式参数时，
 -- 把每个显式参数改名为新鲜的 `$arg<j>`（用户写不出，因 'isVarFirst' 只允许小写/下划线开头），
@@ -772,10 +773,10 @@ parseDef tab = do
 -- 隐式参数按原位保留、不进元组。这样单方程等价于用户手写的
 -- `def f $arg0 = match $arg0 with <pat> -> ...`（复用 match 的推断/穷尽性/求值），
 -- 且多条同名方程可在 'mergePatternDefs' 里把各自的单臂直接拼成一个 Match。
-patternDef :: Text -> [Either Param P'] -> E' -> Decl
-patternDef f args body
-    | not (any isPat args) = Def f (lefts args) body
-    | otherwise            = Def f ps (Match scrut [(pat, body)])
+patternDef :: Text -> [Either Param P'] -> Maybe T' -> E' -> Decl
+patternDef f args sg body
+    | not (any isPat args) = Def f (lefts args) sg body
+    | otherwise            = Def f ps sg (Match scrut [(pat, body)])
   where
     isPat (Right _) = True
     isPat _         = False
@@ -806,7 +807,7 @@ isPatternArgName t = "$arg" `T.isPrefixOf` t
 -- 贡献一个 `(列模式 -> body)` 臂；臂顺序＝源码顺序（首个匹配胜出），穷尽性交给 match。
 mergePatternDefs :: [(Int, Statement)] -> Either Text [(Int, Statement)]
 mergePatternDefs pairs = do
-    let occur   = [(n, d) | (_, StmtDef d@(Def n _ _)) <- pairs]
+    let occur   = [(n, d) | (_, StmtDef d@(Def n _ _ _)) <- pairs]
         names   = nub (map fst occur)
         eqsOf n = [d | (n', d) <- occur, n' == n]
         mergeable = [n | n <- names, length (eqsOf n) >= 2, any isCanonicalDef (eqsOf n)]
@@ -814,7 +815,7 @@ mergePatternDefs pairs = do
     let mmap = M.fromList mergedList
         go _ out [] = Right (reverse out)
         go emitted out ((i, s) : rest) = case s of
-            StmtDef (Def n _ _) | n `M.member` mmap ->
+            StmtDef (Def n _ _ _) | n `M.member` mmap ->
                 if n `S.member` emitted
                     then go emitted out rest
                     else go (S.insert n emitted) ((i, StmtDef (mmap M.! n)) : out) rest
@@ -823,7 +824,7 @@ mergePatternDefs pairs = do
 
 -- | 规范形：显式参数全部是 `$arg<j>`，且 body 是单臂 Match。
 isCanonicalDef :: Decl -> Bool
-isCanonicalDef (Def _ ps (Match _ [_])) =
+isCanonicalDef (Def _ ps _ (Match _ [_])) =
     let exps = [n | ExplicitParam n _ <- ps]
     in not (null exps) && all isPatternArgName exps
 isCanonicalDef _ = False
@@ -831,7 +832,7 @@ isCanonicalDef _ = False
 -- | 把一条方程拆成 (隐式参数, 列模式, body)：规范形取单臂并还原列；普通形把每个
 -- 显式参数视作一列 `PVar`、body 原样。
 equationParts :: Decl -> ([Param], [P'], E')
-equationParts (Def _ ps body) = (imps, cols, innerBody)
+equationParts (Def _ ps _ body) = (imps, cols, innerBody)
   where
     imps = [p | p@(ImplicitParam _ _) <- ps]
     exps = [n | ExplicitParam n _ <- ps]
@@ -850,18 +851,28 @@ mergeGroup name eqDecls = do
     case arities of
         [_] -> return ()
         _   -> Left ("equations for `" <> name <> "` have different numbers of arguments")
+    -- 多条方程共用一个签名：省略签名的方程按同一条签名检查，写出不同签名则拒绝。
+    -- 同名类型变量在各方程里解析成同一个负编号，所以结构相等就是「写的是同一行字」。
+    let sigs = nub [s | Def _ _ s _ <- eqDecls, s /= Nothing]
+    case sigs of
+        []  -> return ()
+        [_] -> return ()
+        _   -> Left ("equations for `" <> name <> "` have different type signatures")
     let imps0 = (\(i, _, _) -> i) (head parts)
     when (any (\(i, _, _) -> i /= imps0) parts) $
         Left ("equations for `" <> name <> "` have inconsistent implicit parameters")
     let cols   = map (\(_, c, _) -> c) parts
         bodies = map (\(_, _, b) -> b) parts
+        sg     = case sigs of
+            (s: _) -> s
+            []     -> Nothing
         k      = length (head cols)
         scrut  = if k == 1 then Var (patternArgName 0)
                            else TupleLit [Var (patternArgName j) | j <- [0 .. k - 1]]
         armPat cs = if k == 1 then head cs else PTuple cs
         arms   = [(armPat c, b) | (c, b) <- zip cols bodies]
         freshs = [ExplicitParam (patternArgName j) Nothing | j <- [0 .. k - 1]]
-    return (Def name (imps0 <> freshs) (Match scrut arms))
+    return (Def name (imps0 <> freshs) sg (Match scrut arms))
 
 parseImpDef :: Tabs -> Parser Statement
 parseImpDef tab = StmtImp <$> (symbol "implicit" *> parseDef tab)
@@ -1170,7 +1181,7 @@ recStmt tab = \case
     s                    -> Right s
     where
         recDecl :: FieldTab -> Decl -> Either Text Decl
-        recDecl t (Def n ps body) = Def n ps <$> desugarE t body
+        recDecl t (Def n ps sg body) = Def n ps sg <$> desugarE t body
 
 desugarE :: FieldTab -> E' -> Either Text E'
 desugarE tab = \case

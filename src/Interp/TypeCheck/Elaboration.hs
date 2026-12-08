@@ -89,12 +89,13 @@ fillHoles solved = go
             At sp e -> At sp <$> go e
 
 prepareDecl :: Checker m => Decl -> m Decl
-prepareDecl (Def n ps body) = do
+prepareDecl (Def n ps sg body) = do
     denv <- ask
     forM_ [(x, t) | ImplicitParam x t <- ps] $ \(x, t) ->
         withNote ("in implicit parameter " <> tick x) (checkAbilityType denv t)
     let vars = S.toList $ S.filter (< 0) $ S.unions
-            ([ftv t | ImplicitParam _ t <- ps]
+            (maybe S.empty ftv sg
+             : [ftv t | ImplicitParam _ t <- ps]
              <> [ftv t | ExplicitParam _ (Just t) <- ps]
              <> annotationVars body)
     freshVars <- mapM (const fresh) vars
@@ -102,7 +103,7 @@ prepareDecl (Def n ps body) = do
         param = \case
             ImplicitParam x t -> ImplicitParam x (apply su t)
             ExplicitParam x mty -> ExplicitParam x (fmap (apply su) mty)
-    return $ Def n (map param ps) (mapAnnotations (apply su) False body)
+    return $ Def n (map param ps) (fmap (apply su) sg) (mapAnnotations (apply su) False body)
 
 annotationVars :: E' -> [Set TypeVar]
 annotationVars = \case

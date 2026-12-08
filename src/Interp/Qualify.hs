@@ -16,7 +16,7 @@ import Text.Megaparsec (SourcePos (sourceLine, sourceColumn), unPos)
 
 topsOf :: Program -> Tops
 topsOf prs = Tops
-    { tVals  = S.fromList ([n | stmt <- prs, Def n _ _ <- case stmt of StmtDef d -> [d]; StmtImp d -> [d]; _ -> [], not (isOpName n)]
+    { tVals  = S.fromList ([n | stmt <- prs, Def n _ _ _ <- case stmt of StmtDef d -> [d]; StmtImp d -> [d]; _ -> [], not (isOpName n)]
         <> [n | StmtOperations d <- prs, (n, _) <- edOperations d])
     , tTypes = S.fromList (map dName (dataDeclsOf prs) ++ [n | StmtType n _ _ <- prs])
     , tCtors = S.fromList [c | d <- dataDeclsOf prs, (c, _) <- dCtors d]
@@ -54,8 +54,8 @@ qualifyProgram a prs = map (stmt (topsOf prs)) prs
             }
 
         decl :: Tops -> Decl -> Decl
-        decl t (Def n ps body) = Def (qual (tVals t) n) (map (param t) ps) 
-            (expr t (S.fromList (map paramName ps)) body)
+        decl t (Def n ps sg body) = Def (qual (tVals t) n) (map (param t) ps)
+            (fmap (typ t) sg) (expr t (S.fromList (map paramName ps)) body)
         
         param :: Tops -> Param -> Param
         param t = \case
@@ -147,7 +147,7 @@ renameTypeRefStmt m = stmt
             StmtInfix n fx -> StmtInfix n fx
 
         decl :: Decl -> Decl
-        decl (Def n ps b) = Def n (map param ps) (expr b)
+        decl (Def n ps sg b) = Def n (map param ps) (fmap typ sg) (expr b)
 
         param :: Param -> Param
         param = \case
@@ -239,7 +239,7 @@ resolveAliasStmt am = stmt
         StmtInfix n fx -> StmtInfix n fx
 
     decl :: Decl -> Decl
-    decl (Def n ps b) = Def n (map param ps) (expr b)
+    decl (Def n ps sg b) = Def n (map param ps) (fmap typ sg) (expr b)
 
     param :: Param -> Param
     param = \case

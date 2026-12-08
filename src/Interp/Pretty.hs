@@ -140,6 +140,11 @@ prettyTypeError = \case
         | otherwise -> "Unknown type: " <> t <> "."
     TypeCtorArityMisMatch t n m -> 
         T.unwords ["Type", t, "expects", pack (show n), "argument(s) but got", pack (show m)] <> "."
+    SignatureNotMet decl sch why -> case normalizeTs [decl, sType sch] of
+        [d, i] -> "The signature is more general than the body allows: "
+            <> printT' d <> ", but the body has " <> printT' i <> ".\n"
+            <> "  note: " <> why <> " - a signature is checked against the body, not assumed by it."
+        _ -> "The signature is more general than the body allows."
     CalleeNote n sch e ->
         prettyTypeError e <> "\n  note: " <> tick n <> " is bound here with type " <> prettyS' sch <> "."
     WithNote nt e -> prettyTypeError e <> "\n" <> T.unlines (map ("  " <>) (T.lines nt))
@@ -295,8 +300,8 @@ printBatch src bn lprs tps vals perr =
     where
         renderStmt :: Show a => a -> Int -> Statement -> Text
         renderStmt ln i st = T.pack (show ln) <> ": " <> case st of
-            StmtImp (Def n _ _) -> implicitDef n i
-            StmtDef (Def n _ _) -> case M.lookup i tps of
+            StmtImp (Def n _ _ _) -> implicitDef n i
+            StmtDef (Def n _ _ _) -> case M.lookup i tps of
                 Just (TyDef _ sch) -> "def " <> n <> " : " <> prettyS' sch <> "\n"
                 Just (TyDefFailed terr) -> "Type Error:\n" <> prettyTypeErrorWith src bn terr <> "\n"
                 Just (TyDefSkipped []) -> "Not checked.\n"

@@ -47,7 +47,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `E'` | 表达式。构造子：`ILit/BLit/SLit`（字面量）、`Var`、`ListLit`、`TupleLit`、`Let/StrictLet`（惰性/严格绑定）、`Handle`（效应处理器）、`DictCall`（字典调用，elaboration 产物）、`If`、`BOpr`（二元运算）、`Lambda`、`App`、`Match`、`AnnT`（类型标注 `e : T`）、`At Span`（附带源码位置）、`ImpHole`（隐式洞，待填）。 |
 | `P'` | 模式。`PVar/PWild/PInt/PBool/PStr/PNil/PCtor/PCons/PTuple`。 |
 | `T'` | 类型。`TInt/TBool/TString/TVar Int/TList/TTuple/TFunc a eff b/TCon n args`。注意函数类型是 `TFunc 参数 效应行 返回值`——效应挂在函数箭头上。 |
-| `Decl` | `Def Text [Param] E'`：一个定义（名字、参数表、函数体）。 |
+| `Decl` | `Def Text [Param] (Maybe T') E'`：一个定义（名字、参数表、**可选类型签名**、函数体）。第三字段是 `def f … :: T = …` 的签名（DN-027），沿 Qualify/Synonym/重展开一路保留。 |
 | `Param` | `ExplicitParam Text (Maybe T')`（显式参，可选类型标注 `(x :: T)`）/ `ImplicitParam Text T'`（隐式参 `{x : T}`）。 |
 | `Statement` | 顶层语句：`StmtDef/StmtImp`（隐式定义）`/StmtExpr/StmtData/StmtAbility/StmtEff/StmtOperations/StmtType/StmtInfix`。 |
 | `DataDecl` | `data`/`ability` 声明：名字、类型参数、构造子列表、字段表。 |
@@ -81,7 +81,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 |------|------|
 | `Counter` | 类型检查全局状态：`nextId`（发新变量用）、`effDefs :: Map Int Eff`（效应行变量的定义）、`effRels :: [(Eff,Eff)]`（效应等价关系）、`effTypeSub :: TSub`（效应内部的类型替换）、`effParamRows :: Set Int`（哪些行变量是「参数行」）。 |
 | `TSub` | `Map TypeVar T'`，类型替换。 |
-| `TypeError` | ~30 个构造子，覆盖所有类型错误：`UnboundVar/TypeMismatch/OccurCheck/NonExhaustivePat/CtorArityMisMatch/AmbiguousImp/EffMismatch/EscapedImpHole/...`。`CalleeNote/WithNote` 用来给错误附加上下文说明。 |
+| `TypeError` | ~30 个构造子，覆盖所有类型错误：`UnboundVar/TypeMismatch/OccurCheck/NonExhaustivePat/CtorArityMisMatch/AmbiguousImp/EffMismatch/EscapedImpHole/SignatureNotMet/...`。`CalleeNote/WithNote` 用来给错误附加上下文说明。 |
 | `Located e` | 给错误附带 `Maybe Span`（源码位置），方便报错定位。 |
 | `Wanted` | 一个「待解决的隐式约束」：包含 pred、洞 id、位置等，elaboration 期间逐步填。 |
 
@@ -157,9 +157,9 @@ V'（运行时值） + OutputEvent（Console 输出）
 ### 2.4 声明与顶层
 | 函数 | 作用 |
 |------|------|
-| `parseDef/parseImpDef/defName/opName`（625/733/736/739） | `def f x = ...` 与隐式 `imp` 定义。`parseDef` 用 `parseDefArg` 收参数，再交 `patternDef` 装配。 |
+| `parseDef/parseImpDef/defName/opName`（760/877/886/889） | `def f x = ...` 与隐式 `imp` 定义。`parseDef` 用 `parseDefArg` 收参数，再收可选的 `:: T` 签名槽（`optional (try …)`，与 body 尾部的 `e :: T` 注解互不干扰），交 `patternDef` 装配。 |
 | `parseDefArg/parsePatternArg`（178/187） | 一个 def 参数：隐式 / `(x :: T)` 标注 / **模式** / 普通变量名。`parsePatternArg` 解析真模式并**拒绝裸变量与 `_`**（回溯给普通参数分支，逐字保留旧行为）。 |
-| `patternDef/patternArgName`（640/661） | 含模式参数时脱糖：显式参数改名成新鲜 `$arg<j>`（用户写不出），body 包成对参数（元组）的单个 `Match`；无模式参数时原样返回。见 §2.6。 |
+| `patternDef/patternArgName`（776/797） | 含模式参数时脱糖：显式参数改名成新鲜 `$arg<j>`（用户写不出），body 包成对参数（元组）的单个 `Match`；无模式参数时原样返回。见 §2.6。 |
 | `parseData/parseAbility/parseDataCore/parseCtorDecl`（470/473/566/-） | `data`/`ability` 声明与构造子。 |
 | `parseEff`（481） | `eff Name op1, op2`（逗号分隔操作）。 |
 | `parseTypeDecl/parseInfixDecl/assocOf`（747/763/-） | `type` 同义词声明 / `infix` 结合性声明。 |
@@ -171,7 +171,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | 函数 | 作用 |
 |------|------|
 | `recProgram`（998） | 遍历程序，收集字段表 `FieldTab`（`addField` 现允许跨 data 同名，一名多格）并脱糖记录**构造/模式**。 |
-| `mergePatternDefs/isCanonicalDef/equationParts/mergeGroup`（672/690/698/712） | **模式函数方程合并 pass**：在 `runProgWithAt` 里紧接 `recProgram` 之后、**SCC 分组之前**运行。把同一 parse 单元内同名、且至少一条为规范形（`$arg<j>` 参数 + 单臂 `Match`）的多条 `def` 合并成一个多方程 `Match`；校验元数/隐式参数一致。见 §2.6。 |
+| `mergePatternDefs/isCanonicalDef/equationParts/mergeGroup`（808/826/834/846） | **模式函数方程合并 pass**：在 `runProgWithAt` 里紧接 `recProgram` 之后、**SCC 分组之前**运行。把同一 parse 单元内同名、且至少一条为规范形（`$arg<j>` 参数 + 单臂 `Match`）的多条 `def` 合并成一个多方程 `Match`；校验元数/隐式参数一致，签名取首条写出的那条、不一致则定向报错（DN-027）。见 §2.6。 |
 | `recStmt/desugarE/desugarP`（1031/1041/1114） | 语句/表达式/模式里的记录脱糖。`desugarE` 的 `App` 分支现在**只**脱糖记录构造 `$rec@`；字段访问 `$fld@`、更新 `$upd@` 保留为 marker，交给类型检查期解析（见 §10.8 `inferFieldAccess`）。 |
 | `recBuild`（1086） | `Ctor{ f = v }` 构造翻译成位置构造子应用（按构造子名过滤字段，无歧义）。 |
 | `ctorFields/zipFields`（1080/1098） | 按构造子名取字段列表（`ctorFields` 遍历列表值表过滤 `fiCtor`）、构造参数配对。 |
@@ -565,7 +565,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `freshInternal`（35） | 造一个内部名字 `$prefix@N`（elaboration 产生的隐藏参数名，用户写不出来）。 |
 | `replaceSolvedHoles`（38） | 把已解出的洞（`HoleSol`）替换进表达式。 |
 | `fillHoles`（59） | **填洞**：`HoleSol -> E' -> Either HoleId E'`。全部洞都填上返回 `Right 表达式`；有洞没填返回 `Left 洞id`（→ `EscapedImpHole` 错误）。 |
-| `prepareDecl`（85） | 预处理 `Decl`：给隐式参数和标注里的**负位类型变量** freshen（避免和外部串味）。 |
+| `prepareDecl`（91） | 预处理 `Decl`：给隐式参数、`(x :: T)` 标注**和签名**里的**负位类型变量** freshen（避免和外部串味）；三处同名变量共享同一个新变量，这就是签名「小写名隐式量化」的实现。 |
 | `annotationVars`（99） | 收集表达式里标注用到的类型变量集合。 |
 | `exprChildren`（107） | 列出表达式的直接子表达式（遍历用）。 |
 | `mapAnnotations`（124） | 对表达式里所有标注类型应用一个变换。 |
@@ -669,9 +669,12 @@ V'（运行时值） + OutputEvent（Console 输出）
 **(D) 绑定组检查与泛化（收尾）**
 | 函数 | 详解 |
 |------|------|
-| `inferBindingGroupWithNotes`（417） | **一组互相递归定义的检查**（`Bool` 表示是否标注模式）。核心是 `settle` 不动点循环（**fuel=64**）：反复推断定义体，直到隐式 scheme **收敛**（不再变化）。用 `nameGroups`（给洞起名）/`groupWanted`（分组）/`deferWanted`（延迟未定洞）驱动隐式解析的迭代。 |
+| `inferBindingGroupWithNotes`（711） | **一组互相递归定义的检查**（`Bool` 表示是否标注模式）。核心是 `settle` 不动点循环（**fuel=64**）：反复推断定义体，直到隐式 scheme **收敛**（不再变化）。用 `nameGroups`（给洞起名）/`groupWanted`（分组）/`deferWanted`（延迟未定洞）驱动隐式解析的迭代。**带签名的 def 走另一条槽位**：类型槽用声明的单类型而不是新鲜变量，临时 scheme 量化签名变量（递归点因此每次拿到签名的一个实例 → 多态递归），并且每轮把被统一改写的变量编号**改回声明编号**（`renOf`/`canon`）——否则量化集与内容脱钩、scheme 逐轮换绑定名导致定点永不收敛（DN-027）。 |
 | `widenAnswer`（459） | 放宽「答案类型」（把某些具体化的东西重新打开成变量，供泛化）。 |
 | `closeBinding`（464）/`closeBindingWithOpen`（467） | **收尾/泛化**（关键）：`closeBinding = closeBindingWithOpen S.empty`。步骤：① 用 `relationClosure` 算效应变量的关联闭包；② 对结果类型做**效应变量默认化**（把仍未定的效应行变量默认成 `emptyEff`，即「假设纯」）；③ `resolveWanted`（解剩余隐式约束）；④ `fillHoles`（填洞，`Left` 未填洞 → `EscapedImpHole`）；⑤ 把隐式参数用 **`Lambda` 包起来**（elaboration：`f {x} = body` → `f = Lambda $x -> body`）；⑥ `generalize` 泛化成 `Scheme`，填 `sDictCall/sEffCs/sInitEff`。返回 `(S', elaborated E')`。 |
+| `declaredMono`（811） | 由签名算「声明的单类型」：显式参数逐个进箭头，**没标注的参数用新鲜变量占位且不算声明过的**（`def g x :: Int = x + 1` 收窄成 `Int` 不报错）；返回类型 + 用户写下的变量集合。签名里的未知类型构造器在这里报 `in the signature of `f``。 |
+| `openRows`（824） | 签名箭头的 effect 行：没写行 = 开一个新的行变量（否则带效果的 def 根本加不了签名），写了 `{Console}` 保持上界语义。只对签名走这条路径，`{}` 与省略同义。 |
+| `verifySignature`（838） | 签名的**兑现检查**：结束后每个声明变量必须仍是变量、两两不同、且在最终 `sVars` 里，否则 `SignatureNotMet`（按钉死/合并/外逃三种形态给 note）。少了这步就不健全——递归点是按签名实例化的。 |
 | `inferDeclBodyPrepared`（536） | 推断一个已 `prepareDecl` 的声明体：`ExplicitParam x mty` → 给 x 分配 `fresh` 变量并 `Lambda` 包裹；**若有标注 `mty`，先 `checkTypeCons` + `unify(变量, 标注)` 再推断 body**，于是 body 看到具体类型（`(r :: Person).name` 走单态解析，def 不泛化）；`ImplicitParam x ty` → `checkAbilityType`（校验是 ability）+ 造 `Wanted`（该隐式参成为一个待解析约束）。 |
 | `rigidEscapes`（568） | 检查一组「刚性」名字（不可逃逸的变量）是否出现在类型里（若出现说明它们逃逸出了作用域 → 错误）。 |
 
@@ -715,6 +718,8 @@ V'（运行时值） + OutputEvent（Console 输出）
 16. **Prelude 是 `.itr`**：`app/Main.hs` 的 `preludePath = "utils/prelude.itr"`、`test/Spec.hs` 的 `preludeText` 读 `.itr`；改名/移动 prelude 要同步这两处。
 17. **FileIO 原语是 `readFileRaw`/`writeFileRaw`**（DN-011）：`readFile`/`writeFile` 名字留给用户在 Prelude 里写 raising 包装；改 FileIO 要同步 `Builtin.hs`（`fileIOEffDecl`/`builtinTEnv`）、`Main.hs` host、`TypeCheck.hs` 保留名列表、`Spec.hs` 回归测试。
 18. **编辑器检查（§9.7）**：`--check-types` 的 Span 类型收集在 `Infer.inferExpr` + `TypeCheck.programCheckerCore`（`Counter`/`CProgram` 各有 span 字段）。VS Code 要 `.vsix` 官方安装（手拷目录不登记 `extensions.json`、junction 不加载）；改 exe 后扩展按文档版本缓存，需 Reload Window 或编辑刷新。
+
+19. **def 签名是「检查」不是「假设」**（§3.1/DN-027）：`settle` 里给签名 def 的临时 scheme 带量化变量，递归点因此按签名实例化；但绑定前必须过 `verifySignature`（声明变量没被钉死、没被合并、且进了 `sVars`）。只把签名塞进环境当公理会不健全。签名箭头的空 effect 行由 `openRows` 开成行变量——这等于「省略即未知」，所以想要「纯」目前没有写法；加 `forall`/`=>` 之前先想想隐式参数 `{ m :: C }` 已经覆盖了语境标注的需求。
 
 ---
 

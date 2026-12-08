@@ -252,6 +252,7 @@ data TypeError
     | UnknownTypeCtor Text
     | TypeCtorArityMisMatch Text Int Int
     | OccurCheck
+    | SignatureNotMet T' S' Text
     | CalleeNote Text S' TypeError
     | WithNote Text TypeError
     | CalleeNotChecked Text
@@ -335,7 +336,10 @@ predSearchName = \case
     NameImplicit n _ -> Just n
     _ -> Nothing
 
-data Decl = Def Text [Param] E' deriving (Show, Eq)
+-- | 一个函数声明。第三个字段是可选的**类型签名**（`def f x :: T = ...`）：
+-- 只做「检查」不做「假设」——签名里的箭头行按开放处理（见 DN-027），
+-- 约束与 effect 仍由推断给出，最后校验签名变量确实被泛化。
+data Decl = Def Text [Param] (Maybe T') E' deriving (Show, Eq)
 
 data Statement 
     = StmtDef Decl

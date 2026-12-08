@@ -69,7 +69,7 @@ programChecker outT outI p = withInferRollback $ do
         when (isJust $ fstDuplicate (map fst (edOperations d))) $
             throwError $ Located Nothing $ HandleError "duplicate operation"
     case fstDuplicate ([o | StmtOperations d <- p,(o,_) <- edOperations d] <>
-        [n | stmt <- p, Def n _ _ <- case stmt of StmtDef d->[d]; StmtImp d->[d]; _->[]]) of
+        [n | stmt <- p, Def n _ _ _ <- case stmt of StmtDef d->[d]; StmtImp d->[d]; _->[]]) of
         Just n -> throwError $ Located Nothing $ DuplicateDef n
         Nothing -> return ()
     forM_ [d | StmtOperations d <- p] $ \d -> do
@@ -100,10 +100,10 @@ programCheckerCore outerT outerI program = do
         outer = M.unions [oprEnv, ctorEnv, outerT]
         implicitDecls = [(True, d) | StmtImp d <- program]
         ordinaryDecls = [(False, d) | StmtDef d <- program]
-        impNames = [n | (True, Def n _ _ ) <- implicitDecls]
-        ordNames = [n | (False, Def n _ _) <- ordinaryDecls]
+        impNames = [n | (True, Def n _ _ _) <- implicitDecls]
+        ordNames = [n | (False, Def n _ _ _) <- ordinaryDecls]
         allDecls = implicitDecls <> ordinaryDecls
-        names = [n | (_, Def n _ _) <- allDecls]
+        names = [n | (_, Def n _ _ _) <- allDecls]
 
     checkDataDecls datas
     case fstDuplicate names of
@@ -183,12 +183,12 @@ programCheckerCore outerT outerI program = do
 
     let bodyByName = M.fromList
             [(cName b, cBody b) | b <- allBindings]
-        rebuild n d = case M.lookup n bodyByName of
+        rebuild n sg d = case M.lookup n bodyByName of
             Nothing -> d
-            Just b -> Def n [] b
+            Just b -> Def n [] sg b
         elaborateStmt stmt = case stmt of
-            StmtDef d@(Def n _ _) -> StmtDef (rebuild n d)
-            StmtImp d@(Def n _ _) -> StmtDef (rebuild n d)
+            StmtDef d@(Def n _ sg _) -> StmtDef (rebuild n sg d)
+            StmtImp d@(Def n _ sg _) -> StmtDef (rebuild n sg d)
             other -> other
         exprByIndex = M.fromList [(i, e) | (i, Right (_, e, _)) <- exprRes]
         elaborated0 =
@@ -300,7 +300,7 @@ elaborateLiterals _tenv tab program = do
         StmtOperations d -> return (StmtOperations d)
         StmtInfix n fx -> return (StmtInfix n fx)
 
-    decl (Def n ps b) = Def n ps <$> expr b
+    decl (Def n ps sg b) = Def n ps sg <$> expr b
 
     expr = \case
         ILit i -> return (ILit i)
@@ -337,7 +337,7 @@ literalConsts = stmt
         StmtExpr e -> StmtExpr (expr e)
         other -> other
 
-    decl (Def n ps b) = Def n ps (expr b)
+    decl (Def n ps sg b) = Def n ps sg (expr b)
 
     expr = \case
         NLit _ n -> ILit n
@@ -361,7 +361,7 @@ literalConsts = stmt
 
 sccCheckerElab :: Checker m => TEnv -> IEnv -> [(Bool, Decl)] -> m (TSub, [CBinding], M.Map Text StmtTy, Set Text)
 sccCheckerElab outer ienv declarations = do
-    let declMap = M.fromList [(n, flag) | (flag, Def n _ _) <- declarations]
+    let declMap = M.fromList [(n, flag) | (flag, Def n _ _ _) <- declarations]
         programForDeps = [StmtDef d | (_, d) <- declarations]
         ds0 = deps programForDeps
         depsOf = M.fromList [(n, xs) | (_, n, xs) <- ds0]
@@ -371,7 +371,7 @@ sccCheckerElab outer ienv declarations = do
   where
     checkGroup declMap depsOf (ts, done, res, failed) scc = do
         let ds = flatten scc
-            names = [n | Def n _ _ <- ds]
+            names = [n | Def n _ _ _ <- ds]
             brk = [d | n <- names, d <- M.findWithDefault [] n depsOf, d `notElem` names, S.member d failed]
             skipWith xs = (ts, done, M.union (M.fromList xs) res, S.union (S.fromList names) failed)
         if not (null brk) then return (skipWith [(n, TyDefSkipped brk) | n <- names])

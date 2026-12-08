@@ -2,7 +2,7 @@
 
 更新：2026-11-24。主版本基线为 HEAD `9e56a12`；具体边界见[文档入口](README.md)。未来方案与决策见 [Design Notes](DesignNotes.md)。
 
-主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float、数值字面量重载与 Num/Fractional/Floating 数值塔（prelude）、同名 effect 的多实例（DN-025）。当前源码：`cabal build`、`cabal test`（370 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
+主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float、数值字面量重载与 Num/Fractional/Floating 数值塔（prelude）、同名 effect 的多实例（DN-025）、def 类型签名与多态递归（DN-027）。当前源码：`cabal build`、`cabal test`（383 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
 
 第 6、7 节描述 ability/固定 effect 基础版。第 10 节的参数化 effect/handler/do 也已进入主源码，`cabal run interp` 直接支持；[36](../TODO/36-参数化Effect与深层Handler完整代码.md) 保留其完整代码、原理与验证记录。
 
@@ -125,7 +125,7 @@ def asInt x = x :: Int;
 (lambda x -> x + 1) :: Int -> Int;
 ```
 
-类型注解使用 `::`。必要时用括号界定被注解表达式。没有单独的顶层函数签名语法，但**支持 `(x :: T)` 形式的显式参数类型标注**（2026-10-31 起）：它把该参数的类型钉住。例如 `def getName (r :: Person) = r.name` 得到单态的 `Person -> String`，而不是对任何带 `name` 字段的类型都成立的多态投影（见 §4）。标注里可含类型变量（`(o :: Ord a)` 照常泛化）；标注中的未知类型会报错。
+类型注解使用 `::`。必要时用括号界定被注解表达式。**支持 `(x :: T)` 形式的显式参数类型标注**（2026-10-31 起）：它把该参数的类型钉住。例如 `def getName (r :: Person) = r.name` 得到单态的 `Person -> String`，而不是对任何带 `name` 字段的类型都成立的多态投影（见 §4）。标注里可含类型变量（`(o :: Ord a)` 照常泛化）；标注中的未知类型会报错。
 
 同一个 `def` 的隐式参数与 body 注解中，同名源变量 `a` 共享；不同定义独立。`let` 绑定值 RHS 内的注解保留局部范围，不参加外层定义的共享，`in` 后续表达式仍属于外层 body。裸注解中常用单个小写字母作为变量；`data`/`type` 声明的显式参数表另有名字绑定。
 
@@ -140,6 +140,23 @@ def independent {o1 :: Ord a} {o2 :: Ord b} x y =
 ```
 
 注解中的类型变量属于当前推断机制；不要将它等同于 higher-rank 或显式刚性全称量化。
+
+### 3.1 def 类型签名
+
+`=` 之前可以写结果注解，与参数标注合起来构成这个 `def` 的类型签名：
+
+```text
+def depth (n :: Nested a) :: Int = match n with …;
+def consT { m :: Measured v a } (x :: a) (ft :: FingerTree v a) :: FingerTree v a = …;
+```
+
+- 签名里的小写名**隐式量化**，并与同一 `def` 的参数标注、隐式参数按名字共享（见 §3）。没有 `forall`，也没有 `C =>`：语境就用隐式参数 `{ m :: Measured v a }` 的写法，签名体和函数体同一套语法。
+- 签名**只钉类型**：类约束和 effect 行仍由推断补齐，`:t` 回显补齐后的 scheme。`def logIt (s :: String) :: Unit = putStrLn s` 得 `(String -> {Console} Unit)`。
+- 箭头没写 effect 行表示**行未知**（开放），不是「纯」；写出 `{Console}` 就是上界（`{FileIO}` 容不下 `Console`）。目前没有要求「纯」的语法。
+- 没标注的参数不算签名的一部分，仍由函数体定形：`def g x :: Int = x + 1` 得 `(Int -> Int)`，不会报「签名过宽」。
+- **签名是检查、不是假设**：函数体必须真的和签名一样多态。签名变量被钉成具体类型、两个变量被统一、或声明变量逃出作用域，都会报 `The signature is more general than the body allows`，并指出是哪一种。
+- 换来的是**多态递归**：递归点每次实例化签名，所以 `FingerTree v a → FingerTree v (Node v a)` 这种类型参数变复杂的递归写得出来。多态递归不可自动推导（不可判定），要用就写签名。
+- 多条模式方程共用一个签名：写在任一条上即可覆盖整组；写出互不一致的签名在解析期就报错。
 
 ## 4. ADT、模式与 Record
 

@@ -518,3 +518,28 @@ both    :: Int -> Either E2 (Either E1 a)         -- 两层 handler 各自摘一
 同日追加（一阶公式 + 推理）：`denote` 改成吃一张常量代数表 `Alg { aPred, aRel, aConj, aDet }` —— `modelAlg` 给外延（句子 → 真值）、`freeAlg` 给语法树（句子 → `Formula`），两条路共用同一个 walk，`Abstr` 闭包与量词嵌套都不必重写。量词的约束变元名取抽象深度（`x0/x1/…`，同一公式内不撞车；跨句子不 canon —— 主语 DP 的那层抽象会吃掉一个深度，所以 `alice loves every farmer`  binder 是 `x1`）。推理层：`holdsIn`（Tarski 满足，assignment 绑变元）+ `modelsOver`（把公式里出现的一元/二元谓词名穷举成 2^n 与 2^(n²) 个解释）+ `entailsIn` / `entailsValid`。`test/logic.txt` 验收：Barbara 三段论在 2 元论域上枚举 64 个模型判为**有效**，`∀x(f→g) ⊭ ∃x g` 判为**反例**，`m3 ⊨ {every farmer sleeps} ∴ some farmer sleeps` 为真。
 
 第三个缺口：**import 列表不能跨行** —— `import M (a, b,\n c) unqualified` 报 `unexpected end of input`，而模块头的导出列表支持多行；长列表只能挤一行。
+
+## DN-027：def 类型签名——检查而非假设（2026-12-08）
+
+动机是多态递归：`Data.FingerTree.consT` 的递归点在 `FingerTree v (Node v a)` 上，类型参数每轮变复杂，而 `settle` 给批内绑定的是**单态**临时变量，于是撞 Occurs check。多态递归的自动推导本就不可判定（Kfoury 1990、Mayr–Tiwari 1998），要写得出来只能靠签名——所以补签名，而不是继续调推断。
+
+语法选了复用现有注解机器，而不是 Haskell 那一套：
+
+```
+def consT { m :: Measured v a } (x :: a) (ft :: FingerTree v a) :: FingerTree v a = match ft with …
+```
+
+`forall` 不要（注解里的小写名早就隐式量化，`prepareDecl` 已按编号统一改名，同名即同变量），`C =>` 也不要（隐式参数 `{ m :: C }` 就是语境语法，签名体和函数体共用一套写法）。新增的只有 `=` 前那个结果注解槽位——`::` 在参数标注 `(x :: T)` 里已经能吃，槽位无冲突。
+
+**语义是检查，不是假设**：签名先算成声明单类型，函数体照旧推断，最后统一 + 校验签名确实兑现。直接把签名塞进环境当公理是错的（体可能更窄）。四点实现：
+
+1. `declaredMono`：显式参数逐个进箭头。**没标注的参数变量不算「声明过的」**——`def g x :: Int = x + 1` 把 `x` 收窄成 `Int` 是正常结果，不该报「签名过宽」。用户写下的变量集合单独记着，只用于第 4 步。
+2. `openRows`：签名箭头里没写 effect 行的地方开成行变量。否则任何带效果的 def 都加不了签名（`def logIt (s :: String) :: Unit = putStrLn s` 会因 `requires {Console}, allowed {}` 被拒）。写出 `{Console}` 仍按上界用（`{FileIO}` 挡不住 `Console` ✓）；写 `{}` 与省略同义，也就是**目前没有「显式要求纯」的语法**。
+3. `settle` 的 `seeds`/`nextRaw` 对签名 def 量化声明变量 → 递归点 `instantiateFull` 每次拿一个新实例 → 多态递归成立。坑在编号：声明变量参与统一后会被改写到对侧变量上（`v` → 27313），若照原编号量化，量化集和内容脱钩，递归又退回单态；若改追新编号，scheme 每轮换绑定名，`next /= applyTEnv su schs` 永不相等，64 轮燃料烧完。做法是每轮把根**改回声明时的编号**（`renOf` + `canon`，只对签名 def 生效），绑定名稳定、定点检测照旧。
+4. `verifySignature`：收尾时签名里每个变量必须 (a) 仍是变量（没被钉死）(b) 两两不同（没被合并）(c) 落在最终 `sVars` 里。否则报 `SignatureNotMet`，并按三种失败形态给不同 note。少了这一步就不健全：递归点已经按更一般的签名用过了。
+
+与 A1 模式方程的交互：多条同名方程共用一个签名（只写在首行也覆盖其余方程），写出不一致的签名在解析期就定向报错（`equations for `sz` have different type signatures`）。
+
+**遗留**：`utils/Data/FingerTree.itr` 的 `consT` 加签名后不再撞 Occurs check，但变成 `Recursive dictionary constraints did not converge within 64 rounds`。根因不在签名，在隐式搜索的闭目标限制（`TypeCheck/Implicit.hs` 的 `unless (isClosedType target) $ failAt …`）：`Measured v (Node v a)` 含变量就不查实例，于是每轮在递归点新起一层 `Measured v (Node v (Node …))`，约束集无界增长。修法候选（本次未做）：候选实例**无条件**（`sPreds` 空）且头部唯一匹配时允许开目标——这会顺带削掉 `deep`/`_mDigit` 上那条其实能自动补的 `measured1` 约束，但会改一批 `:t` 显示与金标，值得单独一条 DN。
+
+验收：hspec 13 条（钉类型 / PR / PR 对照无签名报错 / 开放行 / 行上界 / 未标注参数 / 三种签名过宽 / 普通不匹配 / 未知类型定位 / 隐式字典递归 / 多方程共用签名 / 签名不一致），`test/sig.txt` + 金标 8 行；`383 examples, 0 failures`；其余金标文件 `--regen` 后逐字节不变；bench alloc 持平（fib 20049 vs 20047 MB）。

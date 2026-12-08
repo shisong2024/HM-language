@@ -155,23 +155,23 @@ evalProgramSkippingWith host skipped prs = ask >>= \env -> do
     return (env1, M.fromList vals)
     where
         step env scc = case scc of
-            AcyclicSCC (Def n [] b) | not (isLambda b) -> do
+            AcyclicSCC (Def n [] _ b) | not (isLambda b) -> do
                 v <- local (const env) (evalWith host b)
                 return $ M.insert n v env
             _ -> case flatten scc of
-                ds | not $ all canKnot ds -> 
-                    throwError (Located Nothing (RecursiveVarDef $ (\(Def n _ _) -> n) $ head ds))
+                ds | not $ all canKnot ds ->
+                    throwError (Located Nothing (RecursiveVarDef $ (\(Def n _ _ _) -> n) $ head ds))
                 ds -> do
                     let recEnv = M.union grp env
-                        grp = M.fromList [(n, clo d recEnv) | d@(Def n _ _) <- ds]
+                        grp = M.fromList [(n, clo d recEnv) | d@(Def n _ _ _) <- ds]
                     return $ M.union grp env
 
         isLambda :: E' -> Bool
         isLambda e = case stripAt e of Lambda _ _ -> True; _ -> False
 
         defParts :: Decl -> Maybe (Text, E')
-        defParts (Def _ (_: _) b) = case b of Lambda v r -> Just (v, r); _ -> Nothing
-        defParts (Def _ []     b) = case stripAt b of Lambda v r -> Just (v, r); _ -> Nothing
+        defParts (Def _ (_: _) _ b) = case b of Lambda v r -> Just (v, r); _ -> Nothing
+        defParts (Def _ []     _ b) = case stripAt b of Lambda v r -> Just (v, r); _ -> Nothing
 
         canKnot :: Decl -> Bool
         canKnot = isJust . defParts
@@ -238,9 +238,9 @@ deps :: Program -> [(Decl, Text, [Text])]
 deps prs = 
     -- 依赖 = body 的自由变量去掉本 def 的参数（否则参数名若与某个顶层 def 同名，
     -- 会被误判为依赖，和那个 def 形成假循环、把双方都按单态推断）。
-    [ (d, n, filter (`elem` [na | StmtDef (Def na _ _) <- prs])
+    [ (d, n, filter (`elem` [na | StmtDef (Def na _ _ _) <- prs])
             (S.toList (freeVars b `S.difference` S.fromList (map paramName ps))))
-    | (StmtDef d@(Def n ps b)) <- prs
+    | (StmtDef d@(Def n ps _ b)) <- prs
     ]
 
 flatten :: SCC Decl -> [Decl]
@@ -392,7 +392,7 @@ implicitParams :: [Param] -> [(Text, T')]
 implicitParams ps = [(n, t) | ImplicitParam n t <- ps]
 
 declBody :: Decl -> E'
-declBody (Def _ ps body) = foldr (Lambda . paramName) body ps
+declBody (Def _ ps _ body) = foldr (Lambda . paramName) body ps
 
 defsOf :: [Statement] -> [Decl]
 defsOf prs = [d | StmtDef d <- prs] <> [d | StmtImp d <- prs]
