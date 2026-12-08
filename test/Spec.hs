@@ -2259,6 +2259,49 @@ spec = do
         st <- okProgP src
         stmtType 3 st `shouldSatisfy` T.isInfixOf "{d :: C [a0]"
 
+  -- 2026-12-08：`impossible`（DN-029）。穷尽检查要求写的兜底臂，用 raise 收场会把
+  -- Error 泄进整条调用链的效果行；`impossible` 类型任意、不带 effect、跑到才抛带位置的错。
+  describe "impossible 兜底臂" $ do
+    it "兜底臂不再污染效果行" $ do
+        let src = "data Digit a = One a | Two a a;\n\
+                  \def toDigit l = match l with [a] -> One a | [a, b] -> Two a b | _ -> impossible;"
+        st <- okProgP src
+        stmtType 1 st `shouldBe` "Forall a0. ([a0] -> Digit a0)"
+
+    it "对照：同一个位置用 raise 收场就会带上 Error 效果" $ do
+        let src = "effect Error e { raise :: e -> a };\ndata Digit a = One a | Two a a;\n\
+                  \def toDigit l = match l with [a] -> One a | _ -> raise 0;"
+        st <- okProgP src
+        stmtType 2 st `shouldSatisfy` T.isInfixOf "Error"
+
+    it "跑到就报错，消息保留" $
+        evalErr "marked impossible: 只支持 1"
+            "match 5 with 1 -> \"one\" | _ -> impossible \"只支持 1\""
+
+    it "不带消息也能用" $
+        evalErr "branch marked impossible"
+            "match 5 with 1 -> 1 | _ -> impossible"
+
+    it "类型任意：元组位置也能填，调用不 trap 时正常返回" $ do
+        let src = "def h (b :: Bool) :: (Int, String) = if b then (1, \"a\") else impossible;\n\
+                  \h true;"
+        st <- okProgP src
+        stmtType 0 st `shouldBe` "(Bool -> (Int, String))"
+        stmtVal 1 st `shouldBe` "(1, \"a\")"
+
+    it "底可以出现在任何类型位置：函数返回类型也能量化成 a" $ do
+        st <- okProgP "def boom (x :: Unit) :: a = impossible;"
+        stmtType 0 st `shouldBe` "Forall a0. (Unit -> a0)"
+
+    it "没有削弱穷尽检查：漏臂照样报" $ do
+        let src = "data D = D1 | D2;\ndef f d = match d with D1 -> 1;"
+        msg <- either return (return . stmtType 1) (progRunP emptyProg src)
+        msg `shouldSatisfy` T.isInfixOf "not exhaustive"
+
+    it "保留字按词边界生效：impossibleThing 仍是普通名字" $ do
+        st <- okProgP "def impossibleThing x = x;\nimpossibleThing 3;"
+        stmtVal 1 st `shouldBe` "3"
+
   -- 2026-10-31：guard 块（DN-008/E-05 第一版）。`guard { c1 -> e1; ...; else -> en }`
   -- 脱糖成嵌套 If，复用现有 If 的推断（条件必须 Bool）与求值；按源码顺序取第一个成立分支，
   -- 末尾必须 else 兜底。guard 与 if 一样不是 atom，只出现在表达式顶层或括号内。

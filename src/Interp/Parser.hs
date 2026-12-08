@@ -58,6 +58,7 @@ reserved =
     , "infixl", "infixr", "infix"
     , "implicit", "ability", "effect"
     , "handle", "return", "do", "guard"
+    , "impossible"
     ]
 
 reservedType :: [Text]
@@ -401,7 +402,16 @@ parseAtom :: Tabs -> Parser E'
 parseAtom tab = withSpan (parseAtomHead tab >>= atomTail tab)
 
 parseAtomHead :: Tabs -> Parser E'
-parseAtomHead tab = parseFLit <|> parseILit <|> parseBLit <|> parseStrLit <|> parseVar <|> parseCtorExpr tab <|> parseListLit tab <|> parseParen tab
+parseAtomHead tab = parseFLit <|> parseILit <|> parseBLit <|> parseStrLit <|> parseImpossible
+    <|> parseVar <|> parseCtorExpr tab <|> parseListLit tab <|> parseParen tab
+
+-- | `impossible`，可选带一条消息：给穷尽检查required但按构造到不了的分支用。
+-- 它不是函数、没有值——类型是新鲜变量、effect 为空，跑到才报错（位置由外层 span 带）。
+parseImpossible :: Parser E'
+parseImpossible = do
+    _ <- symbol "impossible"
+    msg <- optional (try (lexeme strLiteral))
+    return (Impossible msg)
 
 atomTail :: Tabs -> E' -> Parser E'
 atomTail tab e = do
@@ -1185,6 +1195,7 @@ recStmt tab = \case
 
 desugarE :: FieldTab -> E' -> Either Text E'
 desugarE tab = \case
+    Impossible m    -> Right (Impossible m)
     ImpHole i       -> Right (ImpHole i)
     ILit i          -> Right (ILit i)
     FLit d n den    -> Right (FLit d n den)

@@ -1,0 +1,39 @@
+-- `impossible`（DN-029）端到端金标：兜底臂不再往调用链的效果行里塞 Error。
+-- 类型侧的断言在 test/Spec.hs（金标只钉 stdout）；真跑到 trap 的形态也在那里断言。
+putStrLn "===IMP-BEGIN===";
+
+data Digit a = One a | Two a a | Three a a a | Four a a a a;
+
+-- 列表长度不可证穷尽，兜底臂必须写；用 impossible 就不污染签名
+def _lToD l = match l with
+      [a] -> One a
+    | [a, b] -> Two a b
+    | [a, b, c] -> Three a b c
+    | [a, b, c, d] -> Four a b c d
+    | _ -> impossible "digit 只可能是 1..4 个元素";
+def _dToL d = match d with
+      One a -> [a]
+    | Two a b -> [a, b]
+    | Three a b c -> [a, b, c]
+    | Four a b c d -> [a, b, c, d];
+
+putStrLn ("round trip 3 -> " ++ show (_dToL (_lToD [1, 2, 3])));
+putStrLn ("round trip 4 -> " ++ show (_dToL (_lToD [9, 8, 7, 6])));
+
+def pairOf (xs :: [Int]) :: (Int, Int) = match xs with [a, b] -> (a, b) | _ -> impossible;
+putStrLn ("pairOf -> " ++ show (pairOf [7, 8]));
+
+-- 对照：同位置换成 raise，效果行里就多一条 Err（runPartial 得把它处理掉）
+effect Err { die :: Unit -> a };
+def partial (xs :: [Int]) :: Int = match xs with [a] -> a | _ -> die Unit;
+def runPartial (xs :: [Int]) :: String = handle Err in partial xs with {
+      return v -> "raise 路线: value " ++ show v;
+      die w res -> "raise 路线: caught Err";
+    };
+putStrLn (runPartial [5]);
+putStrLn (runPartial []);
+
+-- 结果类型由上下文决定，不用挑参数、不用编消息
+def pick (b :: Bool) :: (String, Int) = if b then ("ok", 1) else impossible;
+putStrLn ("pick true -> " ++ show (pick true));
+putStrLn "===IMP-END===";

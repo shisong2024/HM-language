@@ -2,7 +2,7 @@
 
 更新：2026-11-24。主版本基线为 HEAD `9e56a12`；具体边界见[文档入口](README.md)。未来方案与决策见 [Design Notes](DesignNotes.md)。
 
-主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float、数值字面量重载与 Num/Fractional/Floating 数值塔（prelude）、同名 effect 的多实例（DN-025）、def 类型签名与多态递归（DN-027）、无前提实例兑现含变量的字典目标（DN-028）。当前源码：`cabal build`、`cabal test`（388 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
+主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float、数值字面量重载与 Num/Fractional/Floating 数值塔（prelude）、同名 effect 的多实例（DN-025）、def 类型签名与多态递归（DN-027）、无前提实例兑现含变量的字典目标（DN-028）、`impossible` 兜底臂（DN-029）。当前源码：`cabal build`、`cabal test`（396 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
 
 第 6、7 节描述 ability/固定 effect 基础版。第 10 节的参数化 effect/handler/do 也已进入主源码，`cabal run interp` 直接支持；[36](../TODO/36-参数化Effect与深层Handler完整代码.md) 保留其完整代码、原理与验证记录。
 
@@ -172,6 +172,19 @@ def label p = match p with Person { personName = n } -> n;
 
 支持位置构造器、Record 构造、字段读取、不可变字段更新、Record 模式、列表与元组模式。模式检查包含重复变量与穷尽性检查；各构造器分支应覆盖可能输入。
 
+**`impossible` 兜底臂（2026-12-08 起，DN-029）。** 有些分支按构造到不了，但穷尽检查仍要求写出来——最典型的是在**列表**上做长度模式（`[a]`、`[a, b]`……永远差一个兜底）。用 `raise` 收场会让整条调用链的效果行多出 `Error`；`impossible` 是这一位置的专用写法：
+
+```text
+def toDigit l = match l with
+      [a] -> One a
+    | [a, b] -> Two a b
+    | _ -> impossible "digit 只可能是 1..4 个元素";   -- Forall a. [a] -> Digit a
+```
+
+它是一个表达式，不是函数：结果类型取新鲜变量（能填任何位置，包括元组、函数返回类型），**不产生任何 effect**，也不发隐式约束。真跑到就抛求值错误 `Reached a branch marked impossible[: 消息]`，位置指向那一行。消息可省略。它是保留字，但按词边界生效（`impossibleThing` 仍是普通名字）。
+
+取向提示：`Error e` 表示**可恢复、要进签名**的失败；到不了的分支是程序 bug，两者不该共用一条 effect 行。能用类型消灭分支时优先改类型（比如让函数吃 `Digit a` 而不是 `[a]`），确实消灭不了才用 `impossible`。
+
 **字段解析是类型驱动的（2026-10-31 起）。** 字段表为 `Map Text [FieldInfo]`（一个字段名可属于多个构造子），`DEnv` 另存 `denvFields`（data→字段→(构造子,下标)）。字段访问 `r.f` 与更新 `r{f=v}` 不再在解析期脱糖：parser 保留 marker，类型检查器拿到 scrutinee 的具体 `TCon d _` 后才选出构造子与下标、现场构造投影/更新 `Match`。因此**跨 data 的同名字段现在被允许**：`Person { name }` 与 `Cat { name }` 可以共存，`p.name` 按 `p` 的类型解析。（同一 data 内字段名仍须唯一。）记录构造 `C { f = v }` 与记录模式 `C { f = p }` 因写明了构造子名，仍在解析期消歧。
 
 **字段多态。** `def getName r = r.name`（不加标注）对**任何**带 `name` 字段的 record 类型都成立，类型显示为记录行约束：
@@ -312,6 +325,8 @@ def greet s = putStrLn s;
 箭头上的集合描述调用可能产生的潜在效果；表达式另有立即效果。取出函数或构造闭包不自动执行其 body；调用会将函数潜在效果和求值实参的立即效果传播出去。分支/模式分支采用保守合并，即使运行时某个分支未执行，其效果仍可能出现在静态集合中。
 
 未写效果标签的箭头表示纯上界，例如 `String -> Unit` 不接受需要 Console 的函数。纯函数可以满足允许额外固定标签的上界。普通函数参数/返回值位置有相应方向检查，不能把效果包含当成无条件对称相等。
+
+`handle` 的写法有两个坑：效果类型实参表一路吃到 `in`，所以**没有参数的 effect 不写尾巴名**（`handle Err in expr with { return v -> …; die w res -> …; }`，带参数的才写 `handle Error e in …`，那里的 `e` 是类型实参）；每条臂固定两个绑定名（操作实参 + 续体），因此**实参为 0 的操作目前写不出臂**——`effect Tick { now :: Unit }` 无法被 `handle`（要让臂的绑定数跟着操作元数走才能修）。
 
 内部支持效果变量和高阶传播，例如 map 的回调效果可以传播到 map 的执行箭头。用户当前能在注解中写固定的大写标签集合；没有显式效果变量绑定/forall 语法。完整的开放集合约束求解能力仍有限，不把 R4 说成任意效果类型系统。
 

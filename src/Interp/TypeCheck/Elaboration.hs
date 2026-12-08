@@ -38,6 +38,7 @@ freshInternal p = freshHole <&> (("$" <> p <> "@") <>) . pack . show
 replaceSolvedHoles :: HoleSol -> E' -> E'
 replaceSolvedHoles solved e = let go = replaceSolvedHoles solved in case e of
     ImpHole h -> M.findWithDefault e h solved
+    Impossible _ -> e
     ILit _ -> e
     FLit _ _ _ -> e
     NLit d n -> NLit (go d) n
@@ -64,6 +65,7 @@ fillHoles solved = go
     where
         go = \case
             ImpHole h -> maybe (Left h) Right (M.lookup h solved)
+            Impossible m -> Right (Impossible m)
             ILit n -> Right (ILit n)
             FLit d n den -> Right (FLit d n den)
             NLit d n -> NLit <$> go d <*> pure n

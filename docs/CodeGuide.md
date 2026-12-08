@@ -44,7 +44,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 
 | 类型 | 含义 |
 |------|------|
-| `E'` | 表达式。构造子：`ILit/BLit/SLit`（字面量）、`Var`、`ListLit`、`TupleLit`、`Let/StrictLet`（惰性/严格绑定）、`Handle`（效应处理器）、`DictCall`（字典调用，elaboration 产物）、`If`、`BOpr`（二元运算）、`Lambda`、`App`、`Match`、`AnnT`（类型标注 `e : T`）、`At Span`（附带源码位置）、`ImpHole`（隐式洞，待填）。 |
+| `E'` | 表达式。构造子：`ILit/BLit/SLit`（字面量）、`Var`、`ListLit`、`TupleLit`、`Let/StrictLet`（惰性/严格绑定）、`Handle`（效应处理器）、`DictCall`（字典调用，elaboration 产物）、`If`、`BOpr`（二元运算）、`Lambda`、`App`、`Match`、`AnnT`（类型标注 `e : T`）、`Impossible (Maybe Text)`（穷尽检查兜底臂，DN-029）、`At Span`（附带源码位置）、`ImpHole`（隐式洞，待填）。 |
 | `P'` | 模式。`PVar/PWild/PInt/PBool/PStr/PNil/PCtor/PCons/PTuple`。 |
 | `T'` | 类型。`TInt/TBool/TString/TVar Int/TList/TTuple/TFunc a eff b/TCon n args`。注意函数类型是 `TFunc 参数 效应行 返回值`——效应挂在函数箭头上。 |
 | `Decl` | `Def Text [Param] (Maybe T') E'`：一个定义（名字、参数表、**可选类型签名**、函数体）。第三字段是 `def f … :: T = …` 的签名（DN-027），沿 Qualify/Synonym/重展开一路保留。 |
@@ -132,7 +132,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `parseExpr`（589） | 表达式入口。 |
 | `parseOpr`（343） | **运算符优先级解析核心**：按 `Lev` 递归下降、处理结合性。用户定义的运算符（`tbFix` 里的）构造成 `App (App (At span (Var op)) …)`（`spanOfOp`），让编辑器悬停能取到运算符自身的实例化类型；内建 `BOpr` 算术/比较运算符无独立 span。 |
 | `parseApp`（355） | 函数应用（左结合，`f a b` = `App (App f a) b`）。 |
-| `parseAtom/parseAtomHead/atomTail`（258-265） | 原子表达式 + 后缀（字段选择、记录更新）。 |
+| `parseAtom/parseAtomHead/atomTail`（400-411） | 原子表达式 + 后缀（字段选择、记录更新）。`parseImpossible`（406）解析 `impossible`，可选紧跟一个字符串字面量当消息；`symbol` 自带 `nextNotVar`，所以保留字只按整词生效。 |
 | `parseParen`（224） | 括号：区分单元组 `()`、tuple `(a,b)`、类型标注、分组。 |
 | `parseUnary`（247） | 一元前缀（负号等）。 |
 | `parseLambda`（347） | `lambda x -> body`（注意关键字是 `lambda`，不是 `\`）。 |
@@ -353,7 +353,8 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `expandProgram`（14） | 入口：先 `foldM addSyn` 收集所有 `StmtType` 到 `SynTable`，再 `mapM expandStmt` 展开每条语句。返回新的 `(SynTable, Program)`。 |
 | `expandStmt`（25） | 逐语句类型展开：`StmtDef/StmtImp` 展开 `Decl`；`StmtExpr` 展开表达式；`StmtData/StmtAbility` 展开构造子参数类型；`StmtType` 展开右边类型；`StmtOperations` 展开操作类型；其余（`StmtEff/StmtInfix`）原样。 |
 | `expandDecl`（43） | 展开 `Def n ps body`：参数里的 `ImplicitParam` 类型 + 函数体表达式。 |
-| `expandE`（50） | 递归展开表达式里所有子表达式和标注类型（`AnnT`）。`ImpHole` 原样。 |
+| `expandE`（50） | 递归展开表达式里所有子表达式和标注类型（`AnnT`）。`ImpHole`、`Impossible` 原样。 |
+| 加 `E'` 节点的 fan-out（DN-029 实测） | 一次要改 10 处：Parser `desugarE`、Synonym `expandE`、Qualify 三份 `expr`、TypeCheck 两份 `expr`、Elaboration `replaceSolvedHoles`/`fillHoles`、Eval `evaluate`/`freeVars`、Infer `inferExprCore`、Pretty `debugE'`/`prettyEvalError`。别手工找——`-Werror=incomplete-patterns` 会全部列出。 |
 | `expandT`（74） | **核心**：`go seen t` 带「已展开集合」`seen` 做环检测。遇 `TCon n args`： |
 
 `expandT` 的实现（74 起）：

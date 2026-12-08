@@ -303,6 +303,7 @@ elaborateLiterals _tenv tab program = do
     decl (Def n ps sg b) = Def n ps sg <$> expr b
 
     expr = \case
+        Impossible m -> return (Impossible m)
         ILit i -> return (ILit i)
         FLit d n den -> return (FLit d n den)
         NLit _ n -> return (ILit n)

@@ -65,6 +65,7 @@ qualifyProgram a prs = map (stmt (topsOf prs)) prs
         expr :: Tops -> S.Set Text -> E' -> E'
         expr t bs = \case
             Var n -> Var (if n `S.member` bs then n else qual (S.union (tVals t) (tCtors t)) n)
+            Impossible m -> Impossible m
             ILit i -> ILit i
             FLit d n den -> FLit d n den
             NLit sc i -> NLit sc i
@@ -161,6 +162,7 @@ renameTypeRefStmt m = stmt
         expr :: E' -> E'
         expr = \case
             Var n -> Var n
+            Impossible m -> Impossible m
             ILit i -> ILit i
             FLit d n den -> FLit d n den
             NLit sc i -> NLit sc i
@@ -252,6 +254,7 @@ resolveAliasStmt am = stmt
     expr :: E' -> E'
     expr = \case
         Var n -> Var (rn n)
+        Impossible m -> Impossible m
         ILit i -> ILit i
         FLit d n den -> FLit d n den
         NLit sc i -> NLit sc i

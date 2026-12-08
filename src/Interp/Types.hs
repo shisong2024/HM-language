@@ -48,6 +48,9 @@ data E'
     | Match E' [(P', E')]
     | DictCall E' [E'] [DictArg]
     | AnnT E' T'
+    -- | `impossible` / `impossible "消息"`：穷尽检查要求写、但按构造到不了的分支。
+    --   结果类型是新鲜变量（能填任何位置），不带任何 effect；真跑到就抛带位置的错误。
+    | Impossible (Maybe Text)
     | At Span E'
     | ImpHole HoleId
     deriving (Show, Eq)
@@ -142,6 +145,7 @@ data EvalError
     | DividedByZeroF Double
     | NotAFiniteFloat Double
     | PrimArgMismatch Text [V']
+    | Unreachable (Maybe Text)
     | NoSuchField Text V'
     | UnhandledEff Text Text
     | ResumeAlreadyUsed Int

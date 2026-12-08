@@ -12,7 +12,7 @@ const DIAG = vscode.languages.createDiagnosticCollection('interp');
 /* ---------------- keyword completion ---------------- */
 
 const CONTROL = ['let', 'in', 'if', 'then', 'else', 'match', 'with',
-  'guard', 'do', 'handle', 'return', 'lambda'];
+  'guard', 'do', 'handle', 'return', 'lambda', 'impossible'];
 const DECL = ['def', 'data', 'type', 'ability', 'effect',
   'implicit', 'infix', 'infixl', 'infixr', 'import', 'as',
   'module', 'hiding', 'unqualified'];

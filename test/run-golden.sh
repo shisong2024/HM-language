@@ -155,6 +155,8 @@ if [ "${1:-}" = "--regen" ]; then
     echo "已重写 test/sig.expected.txt（$(wc -l < test/sig.expected.txt) 行，来自 test/sig.txt）"
     actual test/inst-open.txt | tr -d '\r' | sed -n '/===INST-BEGIN===/,/===INST-END===/p' > test/inst-open.expected.txt
     echo "已重写 test/inst-open.expected.txt（$(wc -l < test/inst-open.expected.txt) 行，来自 test/inst-open.txt）"
+    actual test/impossible.txt | tr -d '\r' | sed -n '/===IMP-BEGIN===/,/===IMP-END===/p' > test/impossible.expected.txt
+    echo "已重写 test/impossible.expected.txt（$(wc -l < test/impossible.expected.txt) 行，来自 test/impossible.txt）"
 
 # 别名身份回归
     actual test/alias-id.txt | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' > test/alias-id.expected.txt
@@ -369,6 +371,21 @@ if [ -f test/sig.txt ] && [ -f test/sig.expected.txt ]; then
         diff -u test/sig.expected.txt \
             <( { timeout 30 "$EXE" test/sig.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
                | sed -n '/===SIG-BEGIN===/,/===SIG-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
+# `impossible` 兜底臂（DN-029）：类型任意、效果行干净，函数照旧能正常调用。
+if [ -f test/impossible.txt ] && [ -f test/impossible.expected.txt ]; then
+    if diff -u test/impossible.expected.txt \
+        <( { timeout 30 "$EXE" test/impossible.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===IMP-BEGIN===/,/===IMP-END===/p' ) >/dev/null; then
+        echo "✓ impossible 兜底臂（test/impossible.txt）"
+    else
+        echo "✗ impossible 兜底臂 —— 与 test/impossible.expected.txt 不一致："
+        diff -u test/impossible.expected.txt \
+            <( { timeout 30 "$EXE" test/impossible.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===IMP-BEGIN===/,/===IMP-END===/p' ) | sed 's/^/    /'
         fail=1
     fi
 fi

@@ -288,6 +288,12 @@ inferExprCore env ienv e = case e of
         r <- inferExpr env ienv ex `catchError` (throwError . addSpan sp)
         return r { irWanted = map (underSpan sp) (irWanted r), irExpr = At sp (irExpr r) }
 
+    Impossible _ -> do
+        -- 到不了的分支：类型给一个新鲜变量（能填任何位置），不发约束、不带 effect。
+        -- 于是穷尽检查要求的兜底臂不再把 Error 之类泄进调用者的效果行。
+        ty <- fresh
+        return (pureInfer e ty)
+
     ImpHole h -> throwError (Located Nothing (EscapedImpHole h))
 
 -- | 剥掉外层 @At@ 拿到 head 变量名与位置，用来识别 parse 期留下的字段 marker。

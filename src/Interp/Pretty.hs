@@ -19,6 +19,8 @@ prettyBOpr opr = maybe "?" fst (find ((== opr) . snd) opTable)
 
 debugE' :: E' -> Text
 debugE' = \case
+    Impossible Nothing -> "impossible"
+    Impossible (Just m) -> "impossible " <> pack (show m)
     ILit n -> pack (show n)
     FLit d _ _ -> pack (show d)
     NLit _ n -> pack (show n)
@@ -64,6 +66,8 @@ prettyV' = \case
 
 prettyEvalError :: EvalError -> Text
 prettyEvalError = \case
+    Unreachable Nothing -> "Reached a branch marked impossible."
+    Unreachable (Just m) -> "Reached a branch marked impossible: " <> m <> "."
     UnboundVariable t -> t <> " is an unbound variable."
     OprArgIsNotNum op v -> T.unwords [prettyBOpr op, "expects a number but gets", prettyV' v] <> "."
     IsNotFunction v -> prettyV' v <> " is not a function."

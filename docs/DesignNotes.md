@@ -572,3 +572,42 @@ Haskell 的实例选择本来不看变量定没定：拿目标去匹配实例 **
 已知边界（未处理）：声明了但函数体没用到的隐式参数，仍按既有规则被丢弃（`def f { d :: C [a] }` 里 `d` 没出现 → scheme 不带它）；同一类型既是用户声明的槽、又从被调函数继承下来时会留下两条同型约束（`{d :: C [a0], c0 :: C [a0]}`），那是 `nameGroups` 的既有行为。
 
 验收：hspec 5 条（开目标兑现 / 多态递归不再加深约束 / 有前提实例不兑现 / 歧义不猜 / 声明并使用的参数不被顶掉）+ `test/inst-open.txt` 金标 6 行；`388 examples, 0 failures`；其余金标逐字节不变；bench 见上表。
+
+## DN-029：`impossible`——穷尽检查的兜底臂不该污染效果行（2026-12-08）
+
+DN-028 的附带发现：`utils/Data/FingerTree.itr` 用 `E.raise Unit` 收那些「按构造到不了」的分支，结果 `Effects.Error ()` 一路爬到公共 API：
+
+```
+def viewL      : ... => (FingerTree a0 a1 -> {Effects.Error Unit} Maybe (a1, FingerTree a0 a1))
+def _smallTree : ... => ([a1] -> {Effects.Error Unit} FingerTree a0 a1)
+```
+
+根因是表达的缺口：`match` 要求穷尽，而列表长度（`[a]`、`[a,b]`…）不可证穷尽，兜底臂**必须**有一个体；当时唯一能填「任意类型」的逃逸口就是 `raise`，而 `raise` 的语义恰恰是「可恢复、要进签名的失败」——正好是不该塞进签名的那种。
+
+三个候选：
+
+1. **纯 `.itr` 自递归底**：`def panic (m :: String) :: a = panic m;`（DN-027 之后签名让它合法）。实测 `Forall a0. (String -> a0)` ✓ 效果行干净 ✓，但要跑满 100001 层才 `Recursion Limited`，**消息丢失**。
+2. **host 原语** `panic :: forall a. String -> a`。现成范本就在代码里：`$fieldErr`（`Builtin.hs` 的 `Forall {0,1}. String -> a -> b` + `applyPrim` 抛 `Located` 错误），照抄约三行。干净，但要占一个内置名、消息得手写、位置信息得额外传。
+3. **语言节点** `impossible`——选了这条。
+
+选 3 的理由：**位置免费**（`withSpan` 产出 `At sp (Impossible …)`，`evaluate` 的 `At` 分支已有 `catchError (throwError . addSpan sp)`，报错自动带 `文件:行:列` 并指到那一臂）；**无参数约定**（不用编消息、不用挑一个假实参）；语义上「这一臂不需要匹配任何类型」正是穷尽检查兜底臂该有的意思，对齐 Rust 的 `unreachable!()`、Agda 的空 case。消息做成可选后缀：`impossible "digit 只可能是 1..4 个元素"`。
+
+语义三条，都很小：
+
+- 推断：结果类型取 `fresh`，`irWanted = []`（不发隐式约束），`irNow = emptyEff`（不带 effect）。于是它能填元组、函数返回类型、任何臂位置。
+- 求值：`Impossible m -> Failed (Located Nothing (Unreachable m))`，文案 `Reached a branch marked impossible[: 消息].`。
+- 泛化照常：`def boom (x :: Unit) :: a = impossible` → `Forall a0. (Unit -> a0)`。
+
+边界与注意：
+
+- `impossible` 进了 `reserved`，但 `symbol` 自带 `nextNotVar` 词边界，所以 `impossibleThing` 仍是普通名字（已测）。
+- **没有放宽穷尽检查**：漏臂照报 `not exhaustive`（已测）。它是给「已经写了所有可达臂」的位置用的。
+- 它是表达式不是函数：当值传参时按求值顺序就会 trap（`map impossible []` 也炸，call-by-value 使然）。
+- 加 `E'` 节点的遍历 fan-out 共 10 处（Parser 的 desugar、Synonym、Qualify 三份、TypeCheck 的两份、Elaboration 的两份、Eval 的 evaluate/freeVars、Infer 的 inferExprCore、Pretty 的两处）——`-Werror=incomplete-patterns` 会把它们全部列出来，加节点时别手工猜。
+
+顺带记录 `handle` 的两个语法点（写金标时踩到）：
+
+- 效果类型实参表一路吃到 `in`，所以**没有参数的 effect 不写尾巴名**——`handle Err in expr with { return v -> …; die w res -> …; }`；`Error e` 那种带参数的才写 `handle Error e in …`（那里的 `e` 是类型实参）。这不是缺陷，只是 `ts <- many (notFollowedBy "in" *> parseTypeAtom)` 的直接后果。
+- **0 元操作写不出 handler 臂**（真缺口，未修）：`parseHandle` 的臂固定吃两个绑定名（`op arg res ->`），所以 `effect Tick { now :: Unit }` 这种无实参操作没有任何合法臂形，`handle` 掉不了它。要修就是让 `arm` 的绑定数量跟着操作的箭头元数走（少给一个 binder 就少绑一个），顺带允许 `effect Halt { halt :: a }` 这类「只有停下、没有载荷」的效果。
+
+验收：hspec 8 条（效果行干净 / `raise` 对照 / 带消息 trap / 无消息 trap / 元组位置 / 底在返回类型 / 穷尽检查未削弱 / 词边界）+ `test/impossible.txt` 金标 8 行；`396 examples, 0 failures`；其余金标逐字节不变；bench alloc 持平（19936 / 2973 / 5292 / 20121 MB）。

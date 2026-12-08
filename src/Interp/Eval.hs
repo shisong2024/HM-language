@@ -78,6 +78,7 @@ evaluate :: Env -> Int -> E' -> Computation
 evaluate env d e = 
     if d > maxDepth then Failed (Located Nothing (RecursionLimited d)) 
     else case e of
+        Impossible m -> Failed (Located Nothing (Unreachable m))
         ILit i -> Done $ VInt i
         FLit x _ _ -> Done $ VFloat x
         -- 未定稿的兜底：正常流程里定稿阶段已消去 NLit/RLit。
@@ -211,6 +212,7 @@ maxDepth = 100000
 
 freeVars :: E' -> Set Text
 freeVars = \case
+    Impossible _ -> S.empty
     Var v -> S.singleton v
     ILit _ -> S.empty
     FLit _ _ _ -> S.empty

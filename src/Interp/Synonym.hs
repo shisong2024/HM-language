@@ -50,6 +50,7 @@ expandDecl tab (Def n ps sg body) =
 
 expandE :: SynTable -> E' -> Either Text E'
 expandE tab = \case
+    Impossible m -> Right (Impossible m)
     ILit i -> Right (ILit i)
     FLit d n den -> Right (FLit d n den)
     NLit sc i -> Right (NLit sc i)

@@ -86,7 +86,7 @@
       ]
     },
     "keyword-control": {
-      "match": "\\b(let|in|if|then|else|match|with|guard|do|handle|return|lambda)\\b",
+      "match": "\\b(let|in|if|then|else|match|with|guard|do|handle|return|lambda|impossible)\\b",
       "name": "keyword.control.interp"
     },
     "keyword-decl": {
