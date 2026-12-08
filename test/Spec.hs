@@ -2213,6 +2213,52 @@ spec = do
         msg <- either return (return . stmtType 1) (progRunP emptyProg src)
         msg `shouldSatisfy` T.isInfixOf "have different type signatures"
 
+  -- 2026-12-08：无前提的隐式候选可以兑现**含变量**的目标（DN-028）。此前隐式搜索只接
+  -- 受闭合目标（`isClosedType`），于是 `C [a]` 这种明明有全局实例的约束也被当成 def
+  -- 的约束外抛；在多态递归点还会逐层加深，把 settle 的 64 轮燃料烧光。
+  describe "无前提实例兑现含变量的目标" $ do
+    let cdef :: T.Text
+        cdef = "ability C a = C { cv :: a -> Int };\n\
+               \def cvOf { d :: C a } (x :: a) :: Int = d.cv x;\n"
+
+    it "有全局无前提实例就当场解掉，不外抛约束" $ do
+        let src = cdef <> "implicit def cList = C { cv = lambda xs -> 7 } :: C [a];\n\
+                          \def useList (xs :: [a]) :: Int = cvOf xs;\nuseList [1, 2];"
+        st <- okProgP src
+        stmtType 3 st `shouldBe` "Forall a0. ([a0] -> Int)"
+        stmtVal 4 st `shouldBe` "7"
+
+    it "多态递归的约束不再逐层加深（以前会烧光 64 轮燃料）" $ do
+        let src = cdef <> "data N a = NEmpty | NNode a (N (Maybe a));\n\
+                          \implicit def cInt = C { cv = lambda x -> x } :: C Int;\n\
+                          \implicit def cMaybe = C { cv = lambda m -> 1 } :: C (Maybe a);\n\
+                          \def go (n :: N a) :: Int = match n with\n\
+                          \      NEmpty -> 0\n\
+                          \    | NNode x xs -> cvOf x + go xs;\n\
+                          \go (NNode 1 (NNode (Just 2) NEmpty));"
+        st <- okProgP src
+        stmtType 5 st `shouldBe` "Forall a0. {c0 :: C a0} => (N a0 -> Int)"
+        stmtVal 6 st `shouldBe` "2"
+
+    it "有前提的实例不兑现：C (a, Int) 仍需调用方提供" $ do
+        let src = cdef <> "implicit def cPair { d :: C a } = C { cv = lambda p -> d.cv (fst p) } :: C (a, Int);\n\
+                          \def usePair (p :: (a, Int)) :: Int = cvOf p;"
+        st <- okProgP src
+        stmtType 3 st `shouldBe` "Forall a0. {c0 :: C (a0, Int)} => ((a0, Int) -> Int)"
+
+    it "候选歧义时不猜：两条同头无前提实例共存，约束原样保留" $ do
+        let src = cdef <> "implicit def cL1 = C { cv = lambda xs -> 1 } :: C [a];\n\
+                          \implicit def cL2 = C { cv = lambda xs -> 2 } :: C [a];\n\
+                          \def useAmb (xs :: [a]) :: Int = cvOf xs;"
+        st <- okProgP src
+        stmtType 4 st `shouldBe` "Forall a0. {c0 :: C [a0]} => ([a0] -> Int)"
+
+    it "用户点名声明并使用的隐式参数不被实例顶掉" $ do
+        let src = cdef <> "implicit def cList = C { cv = lambda xs -> 7 } :: C [a];\n\
+                          \def usesBinder { d :: C [a] } (xs :: [a]) :: Int = d.cv xs + cvOf xs;"
+        st <- okProgP src
+        stmtType 3 st `shouldSatisfy` T.isInfixOf "{d :: C [a0]"
+
   -- 2026-10-31：guard 块（DN-008/E-05 第一版）。`guard { c1 -> e1; ...; else -> en }`
   -- 脱糖成嵌套 If，复用现有 If 的推断（条件必须 Bool）与求值；按源码顺序取第一个成立分支，
   -- 末尾必须 else 兜底。guard 与 if 一样不是 atom，只出现在表达式顶层或括号内。

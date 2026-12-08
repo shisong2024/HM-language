@@ -543,3 +543,32 @@ def consT { m :: Measured v a } (x :: a) (ft :: FingerTree v a) :: FingerTree v 
 **遗留**：`utils/Data/FingerTree.itr` 的 `consT` 加签名后不再撞 Occurs check，但变成 `Recursive dictionary constraints did not converge within 64 rounds`。根因不在签名，在隐式搜索的闭目标限制（`TypeCheck/Implicit.hs` 的 `unless (isClosedType target) $ failAt …`）：`Measured v (Node v a)` 含变量就不查实例，于是每轮在递归点新起一层 `Measured v (Node v (Node …))`，约束集无界增长。修法候选（本次未做）：候选实例**无条件**（`sPreds` 空）且头部唯一匹配时允许开目标——这会顺带削掉 `deep`/`_mDigit` 上那条其实能自动补的 `measured1` 约束，但会改一批 `:t` 显示与金标，值得单独一条 DN。
 
 验收：hspec 13 条（钉类型 / PR / PR 对照无签名报错 / 开放行 / 行上界 / 未标注参数 / 三种签名过宽 / 普通不匹配 / 未知类型定位 / 隐式字典递归 / 多方程共用签名 / 签名不一致），`test/sig.txt` + 金标 8 行；`383 examples, 0 failures`；其余金标文件 `--regen` 后逐字节不变；bench alloc 持平（fib 20049 vs 20047 MB）。
+
+## DN-028：无前提实例兑现含变量的字典目标（2026-12-08）
+
+DN-027 的遗留：`consT` 加了签名后不再撞 Occurs check，却改成 `Recursive dictionary constraints did not converge within 64 rounds`。逐轮 trace 出来的形态很清楚——**类型和量化集每轮都稳定，只有 `sPreds` 每轮多一层**：`Measured v (Node v a)` → `Measured v (Node v (Node v a))` → …。根因是 `TypeCheck/Implicit.hs` 里 `unless (isClosedType target) $ failAt (AmbiguousImpType target)`：隐式搜索只接受**闭合**目标，于是明明存在的 `implicit def measuredNode = … :: Measured v (Node v a)` 用不上，约束只能一路外抛、并在多态递归点按签名实例逐层加深，把 64 轮燃料烧光。
+
+Haskell 的实例选择本来不看变量定没定：拿目标去匹配实例 **head**，唯一命中就用。所以补上这条规则（`dischargeOpen` + `instanceForOpen`）：
+
+- 候选**自身没有上下文**（`sPreds` 空）且实例头**唯一**匹配 → 当场兑现，洞直接填成候选引用，这条约束不再作为 def 的约束外抛。
+- 有前提的候选不动（`Monoid (Maybe a)`、`C (a, Int)` 这类仍需调用方自备，与原来一致）。
+- 匹配不唯一不动（两条 `C [a]` 实例共存时不猜，约束原样保留，闭合目标才报 `AmbiguousImp`）。
+- 同边界里用户声明**并使用**的同类型隐式参数不动（不能拿全局实例顶掉用户点名要的字典）。
+- 闭合目标仍走 `resolveWanted` 原路径（`NoImplicit` / `AmbiguousImp` 的报错更有信息量）。
+
+**钩子位置是性能问题。** 第一版挂在 `inferExpr` 每个节点后（和 `resolveFieldWanted` 并排），bench alloc 直接炸：float-sum 3086→4129 MB、list-ops 5405→6456 MB —— 因为每个表达式节点都要把全部候选 scheme 实例化一遍。改成两处**边界级**扫描后不但回到基线，还因为少传了隐藏字典参数略降：
+
+| bench | DN-027 后 | 逐节点扫描 | 边界扫描 |
+| --- | --- | --- | --- |
+| fib | 20047 MB | 21123 MB | **19935 MB** |
+| float-sum | 3086 MB | 4129 MB | **2972 MB** |
+| list-ops | 5405 MB | 6456 MB | **5290 MB** |
+| pipeline | 20373 MB | 22487 MB | **20118 MB** |
+
+两处扫描缺一不可：`settle` 里每组约束定形后一次（防止约束在轮次间生长，这是 consT 能过的前提），`closeBindingWithOpen` 分区前一次（收掉「统一完成后才显出形状」的那些——`measure x` 的结果变量要与本边界类型合上，目标才看得出是 `Measured v (Node v a)`；只在推断期扫会漏掉这一类）。
+
+效果：`def useList (xs :: [a]) :: Int = cvOf xs` 从 `{c0 :: C [a0]} =>` 变成无约束；`Group` 侧 `def catAll (x :: [a]) (y :: [a]) :: [a] = G.mappend x y` 同样干净；`deep` 不再带那条本可自动补的 `measured1`；多态递归的 `go` 只剩真正需要的 `{c0 :: C a0}`；`utils/Data/FingerTree.itr` 的 `consT`/`snocT` 双双通过。
+
+已知边界（未处理）：声明了但函数体没用到的隐式参数，仍按既有规则被丢弃（`def f { d :: C [a] }` 里 `d` 没出现 → scheme 不带它）；同一类型既是用户声明的槽、又从被调函数继承下来时会留下两条同型约束（`{d :: C [a0], c0 :: C [a0]}`），那是 `nameGroups` 的既有行为。
+
+验收：hspec 5 条（开目标兑现 / 多态递归不再加深约束 / 有前提实例不兑现 / 歧义不猜 / 声明并使用的参数不被顶掉）+ `test/inst-open.txt` 金标 6 行；`388 examples, 0 failures`；其余金标逐字节不变；bench 见上表。

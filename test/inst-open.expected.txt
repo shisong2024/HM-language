@@ -1,0 +1,6 @@
+===INST-BEGIN===
+open target -> 7
+poly rec ctx -> 2
+cond instance -> 3
+closed target -> 4
+===INST-END===

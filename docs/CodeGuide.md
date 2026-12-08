@@ -554,6 +554,9 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `groupWanted`（103） | 把 wanted 按 pred 分组（同类型的一起解析）。 |
 | `validateCandidate`（112） | **校验一个隐式定义是合法候选**（R5 规则）：基于 ability、上下文变量是头部的子集、不自我要求、无即时效应、类型里无开放的效应行变量。不合法报 `InvalidImpCandidate`。 |
 | `matchCandidateType`（129） | 候选类型和 wanted 类型的匹配：`Set TypeVar -> T' -> T' -> Maybe TSub`，成功返回替换。 |
+| `matchCandidate`（58） | 单个候选的匹配：把候选 scheme 实例化后与目标**单向**匹配，命中返回（候选名，剩下的前提）。原来埋在 `resolveWanted` 的 where 里，提出来给 `dischargeOpen` 复用。 |
+| `instanceForOpen`（73） | 一个 want 能否被**无前提**候选兑现：遍历作用域帧收集匹配，只接受「空前提 + 实例头唯一命中」，返回候选名；歧义或没有就 Nothing（**不能**报 NoImplicit，真正多态的字典本来就该由调用方提供）。DN-028。 |
+| `dischargeOpen`（87） | 一组 want 的批量兑现：`TEnv -> [Wanted] -> m ([(HoleId, E')], [Wanted])`。跳过字面量 want、闭合目标（原路径报错更有用）、以及本边界用户声明并使用的同类型隐式参数。两处调用点见 settle 与 closeBindingWithOpen。 |
 
 ### 10.6 TypeCheck/Elaboration.hs —— 洞填充与改写（184 行）
 
@@ -669,9 +672,9 @@ V'（运行时值） + OutputEvent（Console 输出）
 **(D) 绑定组检查与泛化（收尾）**
 | 函数 | 详解 |
 |------|------|
-| `inferBindingGroupWithNotes`（711） | **一组互相递归定义的检查**（`Bool` 表示是否标注模式）。核心是 `settle` 不动点循环（**fuel=64**）：反复推断定义体，直到隐式 scheme **收敛**（不再变化）。用 `nameGroups`（给洞起名）/`groupWanted`（分组）/`deferWanted`（延迟未定洞）驱动隐式解析的迭代。**带签名的 def 走另一条槽位**：类型槽用声明的单类型而不是新鲜变量，临时 scheme 量化签名变量（递归点因此每次拿到签名的一个实例 → 多态递归），并且每轮把被统一改写的变量编号**改回声明编号**（`renOf`/`canon`）——否则量化集与内容脱钩、scheme 逐轮换绑定名导致定点永不收敛（DN-027）。 |
+| `inferBindingGroupWithNotes`（711） | **一组互相递归定义的检查**（`Bool` 表示是否标注模式）。核心是 `settle` 不动点循环（**fuel=64**）：反复推断定义体，直到隐式 scheme **收敛**（不再变化）。用 `nameGroups`（给洞起名）/`groupWanted`（分组）/`deferWanted`（延迟未定洞）驱动隐式解析的迭代。**带签名的 def 走另一条槽位**：类型槽用声明的单类型而不是新鲜变量，临时 scheme 量化签名变量（递归点因此每次拿到签名的一个实例 → 多态递归），并且每轮把被统一改写的变量编号**改回声明编号**（`renOf`/`canon`）——否则量化集与内容脱钩、scheme 逐轮换绑定名导致定点永不收敛（DN-027）。每组约束在定形后先过一遍 `dischargeOpen`（DN-028）：不收就会在多态递归点逐层加深，64 轮燃料烧光。 |
 | `widenAnswer`（459） | 放宽「答案类型」（把某些具体化的东西重新打开成变量，供泛化）。 |
-| `closeBinding`（464）/`closeBindingWithOpen`（467） | **收尾/泛化**（关键）：`closeBinding = closeBindingWithOpen S.empty`。步骤：① 用 `relationClosure` 算效应变量的关联闭包；② 对结果类型做**效应变量默认化**（把仍未定的效应行变量默认成 `emptyEff`，即「假设纯」）；③ `resolveWanted`（解剩余隐式约束）；④ `fillHoles`（填洞，`Left` 未填洞 → `EscapedImpHole`）；⑤ 把隐式参数用 **`Lambda` 包起来**（elaboration：`f {x} = body` → `f = Lambda $x -> body`）；⑥ `generalize` 泛化成 `Scheme`，填 `sDictCall/sEffCs/sInitEff`。返回 `(S', elaborated E')`。 |
+| `closeBinding`（893）/`closeBindingWithOpen`（998） | **收尾/泛化**（关键）：`closeBinding = closeBindingWithOpen S.empty`。步骤：① 用 `relationClosure` 算效应变量的关联闭包；② 对结果类型做**效应变量默认化**（把仍未定的效应行变量默认成 `emptyEff`，即「假设纯」）；③ `dischargeOpen`（无前提实例就地兑现含变量约束，DN-028）+ `resolveWanted`（解剩余隐式约束）；④ `fillHoles`（填洞，`Left` 未填洞 → `EscapedImpHole`）；⑤ 把隐式参数用 **`Lambda` 包起来**（elaboration：`f {x} = body` → `f = Lambda $x -> body`）；⑥ `generalize` 泛化成 `Scheme`，填 `sDictCall/sEffCs/sInitEff`。返回 `(S', elaborated E')`。 |
 | `declaredMono`（811） | 由签名算「声明的单类型」：显式参数逐个进箭头，**没标注的参数用新鲜变量占位且不算声明过的**（`def g x :: Int = x + 1` 收窄成 `Int` 不报错）；返回类型 + 用户写下的变量集合。签名里的未知类型构造器在这里报 `in the signature of `f``。 |
 | `openRows`（824） | 签名箭头的 effect 行：没写行 = 开一个新的行变量（否则带效果的 def 根本加不了签名），写了 `{Console}` 保持上界语义。只对签名走这条路径，`{}` 与省略同义。 |
 | `verifySignature`（838） | 签名的**兑现检查**：结束后每个声明变量必须仍是变量、两两不同、且在最终 `sVars` 里，否则 `SignatureNotMet`（按钉死/合并/外逃三种形态给 note）。少了这步就不健全——递归点是按签名实例化的。 |
@@ -720,6 +723,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 18. **编辑器检查（§9.7）**：`--check-types` 的 Span 类型收集在 `Infer.inferExpr` + `TypeCheck.programCheckerCore`（`Counter`/`CProgram` 各有 span 字段）。VS Code 要 `.vsix` 官方安装（手拷目录不登记 `extensions.json`、junction 不加载）；改 exe 后扩展按文档版本缓存，需 Reload Window 或编辑刷新。
 
 19. **def 签名是「检查」不是「假设」**（§3.1/DN-027）：`settle` 里给签名 def 的临时 scheme 带量化变量，递归点因此按签名实例化；但绑定前必须过 `verifySignature`（声明变量没被钉死、没被合并、且进了 `sVars`）。只把签名塞进环境当公理会不健全。签名箭头的空 effect 行由 `openRows` 开成行变量——这等于「省略即未知」，所以想要「纯」目前没有写法；加 `forall`/`=>` 之前先想想隐式参数 `{ m :: C }` 已经覆盖了语境标注的需求。
+20. **隐式兑现的扫描放在边界，不要放到 `inferExpr` 每个节点后面**（DN-028）：`dischargeOpen` 要把候选 scheme 实例化再单向匹配，逐节点跑一次 bench alloc 就 +10~34%（float-sum 3086→4129 MB）；正确位置是 `settle` 每组约束定形后 + `closeBindingWithOpen` 分区前，每个 def 每轮一次。也别把这条规则推广到有前提的候选或有歧义的候选——那是静默选错字典。
 
 ---
 

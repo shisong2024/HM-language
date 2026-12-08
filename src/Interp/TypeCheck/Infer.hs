@@ -25,7 +25,7 @@ import Interp.TypeCheck.Elaboration
 import Interp.TypeCheck.Pattern (patType, checkDupPatVar, exhaustive)
 import Interp.TypeCheck.Solver
 import Interp.TypeCheck.Common
-import Interp.TypeCheck.Implicit (groupWanted, nameGroups, deferWanted, resolveWanted, isClosedType)
+import Interp.TypeCheck.Implicit (groupWanted, nameGroups, deferWanted, resolveWanted, isClosedType, dischargeOpen)
 import Interp.Pretty (tick)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Set (Set)
@@ -747,6 +747,12 @@ inferBindingGroupWithNotes annoate impSet outer ienv ds = do
                 -- 签名变量的编号会被统一改写（`v` 归到对侧变量上）。每轮把根改回声明时
                 -- 的编号：量化集和内容保持一致，递归点才是签名的一个实例；否则 scheme
                 -- 逐轮换绑定名，定点检测永远不会收敛。无签名的 def 全走原路径。
+                --
+                -- 顺带在**每组约束定形之后**收掉「无前提全局实例能兑现」的那些（DN-028）：
+                -- 不收，这类约束会在多态递归点逐层加深
+                -- （`Measured v (Node v a)` → `Measured v (Node v (Node v a))`…），
+                -- 把 64 轮燃料烧光。规则见 dischargeOpen；closeBindingWithOpen 里
+                -- 还有一道同样规则的扫描，负责统一完成后才显出形状的那些。
                 let declVars n = maybe S.empty snd (M.lookup n sigMap)
                     full = compose (effTypeSub stD) su
                     renOf vs = M.fromList
@@ -754,13 +760,18 @@ inferBindingGroupWithNotes annoate impSet outer ienv ds = do
                     canon rn g t
                         | M.null rn = (g, t)
                         | otherwise = (map (applyPred rn) g, apply rn t)
-                    nextRaw = M.fromList
+                    wantOf r = map (applyWanted (effTypeSub stD))
+                        (filter deferWanted (irWanted (applyInfer su r)))
+                discharged <- forM (zip3 (map fst inferred) types (map snd inferred)) $
+                    \(n, ty, r) -> do
+                        (_, kept) <- dischargeOpen renv (wantOf r)
+                        return (n, ty, kept)
+                let nextRaw = M.fromList
                         [ (n, uncurry (Forall vs) (canon rn g (apply su ty)))
-                        | ((n, r), ty) <- zip inferred types
+                        | (n, ty, ws) <- discharged
                         , let vs = declVars n
                         , let rn = renOf vs
-                        , let g = map fst (nameGroups
-                                (groupWanted (filter deferWanted (irWanted (applyInfer su r))))) ]
+                        , let g = map fst (nameGroups (groupWanted ws)) ]
                     next = applyTEnv (effTypeSub stD) nextRaw
                 if next /= applyTEnv su schs then settle (fuel - 1) su next ppd types hs sigMap
                 else finish su next (2 :: Int)
@@ -1002,9 +1013,13 @@ closeBindingWithOpen mono resolveClosed open inherited outer ty0 wantedRaw body 
     st <- get
     let ownedC = relationClosure st ownedVars
         wanted0 = map (applyWanted (effTypeSub st)) wantedRaw
-        (constLitWs, wanted1) = partition constLitWant wanted0
+        (constLitWs, wanted1raw) = partition constLitWant wanted0
         constSolved = [(wtdHole w, Var "$litConst") | w <- constLitWs]
-        ty = freezeType st ty0
+    -- DN-028：到这里统一已经完成，能被无前提实例兑现的约束就地解掉（`measure x` 的
+    -- 目标要等结果变量与本边界类型合上才显出 `Measured v (Node v a)` 的形状）。
+    -- 解掉的洞直接填成候选引用，剩下的才进泛化/延迟分组。
+    (instSolved, wanted1) <- dischargeOpen outer wanted1raw
+    let ty = freezeType st ty0
         callNow = resolveEff st now
         seedVars = S.unions [ftv ty, ftvEff callNow, S.unions (map (ftv . wtdType) wanted1)]
             `S.difference` ownedC
@@ -1039,7 +1054,8 @@ closeBindingWithOpen mono resolveClosed open inherited outer ty0 wantedRaw body 
             in (pred', primary, filter (/= primary) bound, ws)
         hiddenSolutions =
             [(wtdHole w, Var pri) | (_, pri, _, ws) <- hidden, w <- ws]
-        solved = M.fromList ([(h, c) | (_, h, c) <- concreteSolutions] <> hiddenSolutions <> constSolved)
+        solved = M.fromList ([(h, c) | (_, h, c) <- concreteSolutions]
+            <> hiddenSolutions <> constSolved <> instSolved)
         captured = [(n, c) | (Just n, _, c) <- concreteSolutions]
 
     -- 闭合字典能从本模块环境解析的，照旧当实现细节隐藏；解析不出来的

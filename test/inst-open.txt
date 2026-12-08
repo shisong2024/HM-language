@@ -1,0 +1,33 @@
+-- 无前提的隐式候选兑现含变量的目标（DN-028）端到端金标。
+-- 此前隐式搜索只接受闭合目标，`C [a]` 这类明明有全局实例的约束会外抛成 def 的约束，
+-- 还在多态递归点逐层加深、把 settle 的 64 轮燃料烧光。
+-- 候选歧义时不猜、用户点名声明的隐式参数不被顶掉 —— 那两条在 test/Spec.hs 里断言。
+putStrLn "===INST-BEGIN===";
+
+ability C a = C { cv :: a -> Int };
+def cvOf { d :: C a } (x :: a) :: Int = d.cv x;
+
+-- 1) 全局无前提实例覆盖开目标 → 约束不外抛，字典就地接好
+implicit def cList = C { cv = lambda xs -> 7 } :: C [a];
+def useList (xs :: [a]) :: Int = cvOf xs;
+putStrLn ("open target -> " ++ show (useList [1, 2, 3]));
+
+-- 2) 多态递归 + 字典：约束只留真正需要的那条（`C a` 本身没有实例）
+data N a = NEmpty | NNode a (N (Maybe a));
+implicit def cInt = C { cv = lambda x -> x } :: C Int;
+implicit def cMaybe = C { cv = lambda m -> 1 } :: C (Maybe a);
+def go (n :: N a) :: Int = match n with
+      NEmpty -> 0
+    | NNode x xs -> cvOf x + go xs;
+putStrLn ("poly rec ctx -> " ++ show (go (NNode 1 (NNode (Just 2) NEmpty))));
+
+-- 3) 有前提的实例不兑现：调用方仍要自备 C (a, Int)
+implicit def cPair { d :: C a } = C { cv = lambda p -> d.cv (fst p) } :: C (a, Int);
+def usePair (p :: (a, Int)) :: Int = cvOf p;
+putStrLn ("cond instance -> " ++ show (usePair (3, 9)));
+
+-- 4) 闭合目标照旧走原路径（这里 C String 由实例直接接上）
+implicit def cStr = C { cv = lambda s -> strLen s } :: C String;
+def useStr (s :: String) :: Int = cvOf s;
+putStrLn ("closed target -> " ++ show (useStr "abcd"));
+putStrLn "===INST-END===";

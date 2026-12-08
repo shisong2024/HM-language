@@ -2,7 +2,7 @@
 
 更新：2026-11-24。主版本基线为 HEAD `9e56a12`；具体边界见[文档入口](README.md)。未来方案与决策见 [Design Notes](DesignNotes.md)。
 
-主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float、数值字面量重载与 Num/Fractional/Floating 数值塔（prelude）、同名 effect 的多实例（DN-025）、def 类型签名与多态递归（DN-027）。当前源码：`cabal build`、`cabal test`（383 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
+主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float、数值字面量重载与 Num/Fractional/Floating 数值塔（prelude）、同名 effect 的多实例（DN-025）、def 类型签名与多态递归（DN-027）、无前提实例兑现含变量的字典目标（DN-028）。当前源码：`cabal build`、`cabal test`（388 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
 
 第 6、7 节描述 ability/固定 effect 基础版。第 10 节的参数化 effect/handler/do 也已进入主源码，`cabal run interp` 直接支持；[36](../TODO/36-参数化Effect与深层Handler完整代码.md) 保留其完整代码、原理与验证记录。
 
@@ -271,7 +271,8 @@ h @{ord0 = reverseIntOrder} 1 2;
 2. 从内层帧向外搜索。某层零匹配才继续；一匹配选定；多匹配报歧义。
 3. 同层不采用“更具体优先”。父候选选定后才求解其上下文，不根据子目标能否成功给父候选排名或回溯选择。
 4. 候选变量独立刷新并单向匹配。搜索不决定 wanted 的普通类型变量；仍不确定时约束外传或在实际调用处报错。
-5. 子字典递归构造为普通 `App` 表达式。使用原 wanted 的作用域，保留调用位置。
+5. **无前提候选可以兑现含变量的目标**：候选自身没有上下文、且实例头唯一匹配时，`C [a]`、`Measured v (Node v a)` 这类含变量的目标当场解掉，不再作为 def 的约束外抛（DN-028）。有前提的候选、匹配不唯一（歧义）、以及同边界已有用户声明的同类型隐式参数，一律不动，照旧约束外传或在实际调用处报错；闭合目标仍走原有的按名搜索与歧义报错。
+6. 子字典递归构造为普通 `App` 表达式。使用原 wanted 的作用域，保留调用位置。
 
 批次声明时的内层帧与持久会话帧不同。加载/导入后的候选会合并到会话；不能假定新候选永久屏蔽旧默认值。
 

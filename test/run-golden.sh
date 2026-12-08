@@ -153,6 +153,8 @@ if [ "${1:-}" = "--regen" ]; then
     echo "已重写 test/logic.expected.txt（$(wc -l < test/logic.expected.txt) 行，来自 test/logic.txt）"
     actual test/sig.txt | tr -d '' | sed -n '/===SIG-BEGIN===/,/===SIG-END===/p' > test/sig.expected.txt
     echo "已重写 test/sig.expected.txt（$(wc -l < test/sig.expected.txt) 行，来自 test/sig.txt）"
+    actual test/inst-open.txt | tr -d '\r' | sed -n '/===INST-BEGIN===/,/===INST-END===/p' > test/inst-open.expected.txt
+    echo "已重写 test/inst-open.expected.txt（$(wc -l < test/inst-open.expected.txt) 行，来自 test/inst-open.txt）"
 
 # 别名身份回归
     actual test/alias-id.txt | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' > test/alias-id.expected.txt
@@ -367,6 +369,21 @@ if [ -f test/sig.txt ] && [ -f test/sig.expected.txt ]; then
         diff -u test/sig.expected.txt \
             <( { timeout 30 "$EXE" test/sig.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
                | sed -n '/===SIG-BEGIN===/,/===SIG-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
+# 无前提实例兑现含变量的目标（DN-028）：开目标就地解掉、有前提与歧义候选不动。
+if [ -f test/inst-open.txt ] && [ -f test/inst-open.expected.txt ]; then
+    if diff -u test/inst-open.expected.txt \
+        <( { timeout 30 "$EXE" test/inst-open.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===INST-BEGIN===/,/===INST-END===/p' ) >/dev/null; then
+        echo "✓ 无前提实例兑现开目标（test/inst-open.txt）"
+    else
+        echo "✗ 无前提实例兑现开目标 —— 与 test/inst-open.expected.txt 不一致："
+        diff -u test/inst-open.expected.txt \
+            <( { timeout 30 "$EXE" test/inst-open.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===INST-BEGIN===/,/===INST-END===/p' ) | sed 's/^/    /'
         fail=1
     fi
 fi
