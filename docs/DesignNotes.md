@@ -517,7 +517,7 @@ both    :: Int -> Either E2 (Either E1 a)         -- 两层 handler 各自摘一
 
 同日追加（一阶公式 + 推理）：`denote` 改成吃一张常量代数表 `Alg { aPred, aRel, aConj, aDet }` —— `modelAlg` 给外延（句子 → 真值）、`freeAlg` 给语法树（句子 → `Formula`），两条路共用同一个 walk，`Abstr` 闭包与量词嵌套都不必重写。量词的约束变元名取抽象深度（`x0/x1/…`，同一公式内不撞车；跨句子不 canon —— 主语 DP 的那层抽象会吃掉一个深度，所以 `alice loves every farmer`  binder 是 `x1`）。推理层：`holdsIn`（Tarski 满足，assignment 绑变元）+ `modelsOver`（把公式里出现的一元/二元谓词名穷举成 2^n 与 2^(n²) 个解释）+ `entailsIn` / `entailsValid`。`test/logic.txt` 验收：Barbara 三段论在 2 元论域上枚举 64 个模型判为**有效**，`∀x(f→g) ⊭ ∃x g` 判为**反例**，`m3 ⊨ {every farmer sleeps} ∴ some farmer sleeps` 为真。
 
-第三个缺口：**import 列表不能跨行** —— `import M (a, b,\n c) unqualified` 报 `unexpected end of input`，而模块头的导出列表支持多行；长列表只能挤一行。
+第三个缺口：**import 列表不能跨行** —— `import M (a, b,\n c) unqualified` 报 `unexpected end of input`，而模块头的导出列表支持多行；长列表只能挤一行。（**2026-12-09 已修，见 DN-030 追加**）
 
 ## DN-027：def 类型签名——检查而非假设（2026-12-08）
 
@@ -588,6 +588,8 @@ DN-026 缺口 #1 的修法落地，顺带补上它暴露的两处配套问题。
 **顺带**：`test/pipeline.txt`、`test/numcols.txt`、`bench/pipeline.itr` 都加了 `import Data.Map as M;` —— 这只是 DN-026 缺口 #2（隐藏字典推迟到调用点）的标准绕过：`groupBy` 内部用 `empty` 建的字典是隐藏的，调用方得能看见 `emptyMap`。
 
 验收：`396 examples, 0 failures`；`test/run-golden.sh` 全绿（pipeline/numcols/parsejson 三条随之恢复）；`utils/Data/{Map,Set}.itr` 的 `Container { … }` 记录构造按原样通过（`Data.Map.containerMap : {ord0 :: Ord a0} => Container (Map a0 a1) (a0, a1)`、`Data.Set.containerSet : {ord0} => Container (Set a0) a0`），Set 的行为探针（size=7 / union·inter·diff / subset / isEmpty / deleteMin·deleteMax）全对。
+
+DN-030 追加（2026-12-09）：**import 语句可以跨行了**。语法层本来就支持（`parseImportLine` 是普通 megaparsec，换行当空白），卡住的是**按行切分**的抽取：`importLines`/`importLinesWithNo`/`blanckImportLines` 每个物理行单独喂给解析器，多行写法在第一行就 `unexpected end of input`。现在统一走 `importSpans`：从 `import ` 开头的行起，圆括号没配平（`netParens`，跳过字符串里的括号）就继续吃下一行；遇到下一条 import 或文件末尾就停（写歪了照常报错）。`blanckImportLines` 按 span 的起止行**整段清空**（行号不变），`importLines`/`importLinesWithNo` 用同一条扫描。选择表、`as`、`hiding`、`unqualified` 都可以跨行；子句顺序不变（`as` 在选择表/hiding **之前**）。验收：`test/modsel.txt` 的首个 import 改成跨行写法（金标随之重生成，只有 echo 行号位移），另用自包含模块验证了模块路径的跨行 import（选择 `( … ) unqualified` 与 `hiding ( … )` 两种）。
 
 ## DN-029：`impossible`——穷尽检查的兜底臂不该污染效果行（2026-12-08）
 
