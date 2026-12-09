@@ -6,6 +6,7 @@ module Json (
 
 import Effects as E
 import Data.Map as M
+import Data.Abilities (toList) unqualified;
 
 -- definition of JSON
 
@@ -228,13 +229,13 @@ def parseValue u = do {
 
 -- formatter
 
-def _jsonFormatter json tab = match json with
+def _jsonFormatter (json :: JSON) (tab :: Int) :: String = match json with
       JNull -> "null"
     | JBool b -> if b then "true" else "false"
     | JNumber s -> s
     | JString s -> quote s
     | JArray jsons -> "[" ++ formatArray jsons tab ++ "]"
-    | JObject objs -> "{\n" ++ formatObject (M.toList objs) tab ++ strReplicate (tab - 1) "\t" ++ "}"
+    | JObject objs -> "{\n" ++ formatObject (toList objs :: [(String, JSON)]) tab ++ strReplicate (tab - 1) "\t" ++ "}"
     ;
 
 def hexDigit n = fromCode (if n < 10 then 48 + n else 87 + n);

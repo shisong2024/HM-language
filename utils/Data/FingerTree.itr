@@ -1,0 +1,200 @@
+module Data.FingerTree
+
+import Group as G;
+import Effects as E;
+import Data.Abilities (
+    Container, toList, fromList, Sized, size
+) unqualified;
+
+data FingerTree v a = Empty | Single a | Deep v (Digit a) (FingerTree v (Node v a)) (Digit a);
+data Digit a = One a | Two a a | Three a a a | Four a a a a;
+data Node v a = Node2 v a a | Node3 v a a a;
+
+ability Measured v a = Measured { measure' :: a -> v };
+def measure { m :: Measured v a } = m.measure';
+
+-- Abilities
+
+implicit def emptyFingerTree = EmptyCtr { 
+    empty' = Empty,
+    isEmpty' = lambda ft -> match ft with Empty -> true | _ -> false
+} :: EmptyCtr (FingerTree v a);
+
+implicit def containerFingerTree = Container {
+    toList' = _toList,
+    fromList' = _fromList
+} :: Container (FingerTree v a) a;
+
+--
+
+def _toList (ft :: FingerTree v a) :: [a] = match ft with
+      Empty -> []
+    | Single a -> [a]
+    | Deep _ pr m sf -> concat [_dToL pr, concat $ map _nToL (_toList m), _dToL sf]
+    ;
+
+def _fromList (l :: [a]) :: FingerTree v a = foldr cons Empty l;
+
+-- smart constructor
+
+def node2 a b = Node2 (measure a <> measure b) a b;
+def node3 a b c = Node3 (measure a <> measure b <> measure c) a b c;
+def deep pr m sf = Deep (_mDigit pr <> _mTree m <> _mDigit sf) pr m sf;
+
+-- read measure functions
+
+def _mDigit = _foldrDigit (lambda a v -> measure a <> v) G.mempty;
+def _mTree ft = match ft with Empty -> G.mempty | Single a -> measure a | Deep v _ _ _ -> v;
+def _mNode nd = match nd with Node2 v _ _ -> v | Node3 v _ _ _ -> v;
+
+implicit def measuredNode = Measured { measure' = _mNode } :: Measured v (Node v a);
+
+def _foldrDigit f z d = match d with
+      One a -> f a z
+    | Two a b -> f a (f b z)
+    | Three a b c -> f a (f b (f c z))
+    | Four a b c d -> f a (f b (f c (f d z)))
+    ;
+
+def cons (x :: a) (ft :: FingerTree v a) :: FingerTree v a = match ft with
+      Empty -> Single x
+    | Single a -> deep (One x) Empty (One a)
+    | Deep v (Four a b c d) m sf -> Deep (measure x <> v) (Two x a) (cons (node3 b c d) m) sf
+    | Deep _ (Three a b c) m sf -> deep (Four x a b c) m sf
+    | Deep _ (Two a b) m sf -> deep (Three x a b) m sf
+    | Deep _ (One a) m sf -> deep (Two x a) m sf
+    ;
+
+def snoc (ft :: FingerTree v a) (x :: a) :: FingerTree v a = match ft with
+      Empty -> Single x
+    | Single a -> deep (One a) Empty (One x)
+    | Deep v pr m (Four a b c d)-> Deep (v <> measure x) pr (snoc m (node3 a b c)) (Two d x)
+    | Deep _ pr m (Three a b c) -> deep pr m (Four a b c x)
+    | Deep _ pr m (Two a b) -> deep pr m (Three a b x)
+    | Deep _ pr m (One a)-> deep pr m (Two a x)
+    ;
+
+def viewL (ft :: FingerTree v a) :: Maybe (a, FingerTree v a) = match ft with
+      Empty -> None
+    | Single a -> Just (a, Empty)
+    | Deep _ pr m sf -> match _unconsDigit pr with (a, rest) -> Just (a, deepL rest m sf)
+    ;
+
+def viewR (ft :: FingerTree v a) :: Maybe (FingerTree v a, a) = match ft with
+      Empty -> None
+    | Single a -> Just (Empty, a)
+    | Deep _ pr m sf -> match _unsnocDigit sf with (rest, a) -> Just (deepR pr m rest, a)
+    ;
+
+def _unconsDigit d = match d with
+      One a -> (a, [])
+    | Two a b -> (a, [b])
+    | Three a b c -> (a, [b, c])
+    | Four a b c d -> (a, [b, c, d])
+    ;
+
+def _unsnocDigit d = match d with
+      One a -> ([], a)
+    | Two a b -> ([a], b)
+    | Three a b c -> ([a, b], c)
+    | Four a b c d -> ([a, b, c], d)
+    ;
+
+def deepL (pr :: [a]) (m :: FingerTree v (Node v a)) (sf :: Digit a) :: FingerTree v a = match pr with 
+      [] -> (match viewL m with None -> _smallTree (_dToL sf) | Just (n, m') -> deep (_nToD n) m' sf)
+    | _ -> deep (_lToD pr) m sf
+    ;
+
+def deepR (pr :: Digit a) (m :: FingerTree v (Node v a)) (sf :: [a]) :: FingerTree v a = match sf with 
+      [] -> (match viewR m with None -> _smallTree (_dToL pr) | Just (m', n) -> deep (_nToD n) m' pr)
+    | _ -> deep pr m (_lToD sf)
+    ;
+
+def _nToD n = match n with Node2 _ a b -> Two a b | Node3 _ a b c -> Three a b c;
+def _lToD l = match l with
+      [a] -> One a
+    | [a, b] -> Two a b
+    | [a, b, c] -> Three a b c
+    | [a, b, c, d] -> Four a b c d
+    | _ -> impossible
+    ;
+
+def append l r = _app3 l [] r;
+
+def _app3 (ft1 :: FingerTree v a) (l :: [a]) (ft2 :: FingerTree v a) :: FingerTree v a 
+    = match (ft1, ft2) with
+          (Empty, _) -> foldr cons ft2 l
+        | (_, Empty) -> foldl snoc ft1 l
+        | (Single a, _) -> cons a (foldr cons ft2 l)
+        | (_, Single a) -> snoc (foldl snoc ft1 l) a
+        | (Deep _ pr1 m1 sf1, Deep _ pr2 m2 sf2) -> do {
+                boundary = concat [_dToL sf1, l, _dToL pr2];
+                ns = _pNodes boundary;
+                deep pr1 (_app3 m1 ns m2) sf2
+            }
+    ;
+
+def _dToL d = match d with One a -> [a] | Two a b -> [a, b] | Three a b c -> [a, b, c] | Four a b c d -> [a, b, c, d];
+
+def _pNodes l = match l with
+      [a, b] -> [node2 a b] 
+    | [a, b, c] -> [node3 a b c]
+    | [a, b, c, d] -> [node2 a b, node2 c d]
+    | a: b: c: rest -> node3 a b c: _pNodes rest
+    | _ -> []
+    ;
+
+-- split
+
+data Split v a = Split (FingerTree v a) a (FingerTree v a);
+
+def split p t = 
+    if p G.mempty then (Empty, t) 
+    else if not (p (_mTree t)) then (t, Empty)
+    else match _splitTree p G.mempty t with Split l x r -> (l, cons x r)
+    ;
+
+def _splitTree (p :: v -> Bool) (acc :: v) (ft :: FingerTree v a) :: Split v a = match ft with
+      Empty -> impossible
+    | Single a -> Split Empty a Empty
+    | Deep _ pr m sf -> do {
+            vpr = acc <> _mDigit pr;
+            vm = vpr <> _mTree m;
+            if p vpr then let (l, x, r) = _sDigit p acc (_dToL pr) in Split (_smallTree l) x (deepL r m sf)
+            else if p vm then match _splitTree p vpr m with Split ml node mr -> do {
+                acc' = vpr <> _mTree ml;
+                match _sDigit p acc' (_nToL node) with (l, x, r) -> Split (deepR pr ml l) x (deepL r mr sf)
+            } else match _sDigit p vm (_dToL sf) with (l, x, r) -> Split (deepR pr m l) x (_smallTree r)
+        }
+    ;
+
+def _nToL n = match n with Node2 _ a b -> [a, b] | Node3 _ a b c -> [a, b, c];
+
+def _sDigit p acc l = match l with
+      [a] -> ([], a, [])
+    | [a, b] -> let va = acc <> measure a in if p va then ([], a, [b]) else ([a], b, [])
+    | [a, b, c] -> do {
+            va = acc <> measure a;
+            vb = va <> measure b;
+            if p va then ([], a, [b, c]) else if p vb then ([a], b, [c]) else ([a, b], c, [])
+        }
+    | [a, b, c, d] -> do {
+            va = acc <> measure a;
+            vb = va <> measure b;
+            vc = vb <> measure c;
+            if p va then ([], a, [b, c, d]) 
+                else if p vb then ([a], b, [c, d]) 
+                else if p vc then ([a, b], c, [d])
+                else ([a, b, c], d, [])
+        }
+    | _ -> impossible
+    ;
+
+def _smallTree l = match l with
+      [] -> Empty 
+    | [a] -> Single a 
+    | [a, b] -> deep (One a) Empty (One b) 
+    | [a, b, c] -> deep (Two a b) Empty (One c) 
+    | [a, b, c, d] -> deep (Two a b) Empty (Two c d)
+    | _ -> impossible
+    ;

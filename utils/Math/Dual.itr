@@ -1,7 +1,5 @@
 module Math.Dual
 
-import Data.NonEmpty (NonEmpty) unqualified;
-
 data Dual a = Dual { primal :: a, tangent :: a };
 -- dual num `t` = `a + b x` where x^2 = 0, x != 0
 
@@ -29,8 +27,8 @@ implicit def floatingDual = Floating {
         Dual base (base * (y.tangent * log x.primal + y.primal * x.tangent / x.primal))
 } :: Floating (Dual a);
 
-def var x = Dual x (fromInt 1);
-def con x = Dual x (fromInt 0);
+def var x = Dual x 1;
+def con x = Dual x 0;
 def differential f x = (f (var x)).tangent;
 
 def _polynomial xs x = match xs with

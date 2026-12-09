@@ -1,26 +1,39 @@
 module Data.Set
 
 import Data.Map as M;
-import Data.Abilities (Container, toList, fromList) unqualified;
+import Data.Abilities (
+    Container, toList, fromList,
+    Sized, size
+) unqualified;
 
 data Set a = Set { mems :: M.Map a Unit };
+
+-- Abilities of Map
 
 implicit def emptySet = EmptyCtr {
     empty' = Set empty,
     isEmpty' = lambda s -> M.null s.mems
 } :: EmptyCtr (Set a);
 
-implicit def containerSet = Container
-    (lambda s -> map fst (M.toList s.mems))
-    (lambda l -> Set (M.fromList (map (lambda x -> (x, Unit)) l)))
-    :: Container (Set a) a;
+implicit def containerSet = Container {
+    toList' = _toList,
+    fromList' = _fromList
+} :: Container (Set a) a;
+
+implicit def sizedSet = Sized {
+    size' = lambda s -> size s.mems
+} :: Sized (Set a);
+
+-- 
+
+def _toList (s :: Set a) = map fst (toList s.mems :: [(a, Unit)]);
+def _fromList (l :: [a]) :: Set a = Set (fromList (map (lambda x -> (x, Unit)) l));
 
 def singleton a = Set (M.singleton a Unit);
 
 def insert x (s :: Set a) = Set $ M.insert x Unit s.mems;
 def member x (s :: Set a) = M.member x s.mems;
 def delete x (s :: Set a) = Set $ M.delete x s.mems;
-def size (s :: Set a) :: Int = length (M.toList s.mems);
 
 def union (s1 :: Set a) (s2 :: Set a) = Set (M.union s1.mems s2.mems);
 def intersection (s1 :: Set a) (s2 :: Set a) = Set (M.intersection s1.mems s2.mems);

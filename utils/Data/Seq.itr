@@ -1,0 +1,86 @@
+module Seq
+
+import Group (Monoid) unqualified;
+import Data.FingerTree as FT;
+import Data.Abilities (
+    Container, toList, fromList, Sized, size
+) unqualified;
+ 
+data Elem e = Elem e;
+data Size = Size Int;
+data Seq a = Seq { seq :: FT.FingerTree Size (Elem a) };
+
+-- Abilities of Size and Elem
+
+implicit def monoidSize = Monoid {
+    mempty' = Size 0,
+    mappend' = _sizeBiOpr (+)
+} :: Monoid Size;
+
+implicit def numSize = Num {
+    fromInt' = Size,
+    plus' = _sizeBiOpr (+),
+    minus' = _sizeBiOpr (-),
+    times' = _sizeBiOpr (*),
+    pow' = lambda s n -> match s with Size m -> Size (m ^ n),
+    negate' = _sizeUOpr negate,
+    abs' = _sizeUOpr abs,
+    signum' = _sizeUOpr signum
+} :: Num Size;
+
+implicit def measuredElem = FT.Measured { measure' = lambda _ -> Size 1 } :: FT.Measured Size (Elem a);
+
+-- Abilities of Seq
+
+implicit def emptySeq = EmptyCtr {
+    empty' = Seq empty,
+    isEmpty' = lambda s -> isEmpty s.seq
+} :: EmptyCtr (Seq a);
+
+implicit def containerSeq = Container {
+    fromList' = _fromList,
+    toList' = _toList
+} :: Container (Seq a) a;
+
+implicit def sizeSeq = Sized { size' = _size } :: Sized (Seq a);
+
+
+-- Functions of Size and Elem
+
+def _sizeBiOpr f s1 s2 = match (s1, s2) with (Size a, Size b) -> Size (f a b);
+def _sizeUOpr f s = match s with Size a -> Size (f a);
+def _size (s :: Seq a) = getSize (FT._mTree s.seq);
+
+def getSize s = match s with Size n -> n;
+def getElem e = match e with Elem a -> a;
+-- 
+
+def _toList (s :: Seq a) :: [a] = map (lambda e -> match e with Elem v -> v) (toList s.seq);
+def _fromList (l :: [a]) :: Seq a = Seq (fromList (map Elem l) :: FT.FingerTree Size (Elem a));
+
+def cons x (s :: Seq a) = Seq $ FT.cons (Elem x) s.seq;
+def snoc (s :: Seq a) x = Seq $ FT.snoc s.seq (Elem x);
+
+def viewL (s :: Seq a) = fmapMaybe (
+    lambda tp -> match tp with (a, tr) -> (getElem a, Seq tr)
+) (FT.viewL s.seq);
+
+def viewR (s :: Seq a) = fmapMaybe (
+    lambda tp -> match tp with (tr, a) -> (Seq tr, getElem a)
+) (FT.viewR s.seq);
+
+def append (s1 :: Seq a) (s2 :: Seq a) = Seq (FT.append s1.seq s2.seq);
+
+def split p (s :: Seq a) = match FT.split (compose p getSize) s.seq with (ft1, ft2) -> (Seq ft1, Seq ft2);
+def splitAt i = split (> i);
+
+def index i (s :: Seq a) = if or (i < 0) (i > size s) then None else
+    match FT._splitTree (lambda s -> getSize s > i) 0 s.seq with FT.Split _ x _  -> Just $ getElem x;
+
+def insertAt i x (s :: Seq a) = match splitAt i s with (s1, s2) -> append s1 (cons x s2);
+def deleteAt i (s :: Seq a) = match splitAt i s with (s1, s2) -> 
+    match viewL s2 with None -> s | Just (_, r) -> append s1 r;
+
+def update i x (s :: Seq a) = match splitAt i s with (s1, s2) ->
+    match viewL s2 with None -> s | Just (_, r) -> append s1 (cons x r);
+

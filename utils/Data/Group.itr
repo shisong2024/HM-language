@@ -5,13 +5,14 @@ module Data.Group (
 );
 
 -- utils/Data/Group.itr
--- 分组与聚合。分组结果按 key 的字典序输出（M.toList 天然有序）；
+-- 分组与聚合。分组结果按 key 的字典序输出（M._toList 天然有序）；
 -- 组内行保持原文件顺序。聚合跳过解析失败的单元格：
 --   * Int 家族用 readInt（只接受整数，结果精确/任意精度）；
 --   * Number 家族用 readFloat（整数和小数都接受，结果是 Float，>2^53 会掉精度）。
 
 import Data.Table as T;
 import Data.Map as M;
+import Data.Abilities (toList) unqualified;
 
 -------- Types --------
 
@@ -22,7 +23,7 @@ type Group_ = M.Map String T.Table;
 
 def groupByCol i t = groupBy (T.cellAt i) t;
 
-def groupBy f (t :: T.Table) = _mapToGroup (groupRows f t.header t.rows M.empty);
+def groupBy f (t :: T.Table) = _mapToGroup (groupRows f t.header t.rows empty);
 
 -- 逐行并桶：Map String 子表。表头单独传，避免每行重建 Table。
 def groupRows f (hd :: [String]) rows (m :: Group_) = match rows with
@@ -35,7 +36,7 @@ def groupRows f (hd :: [String]) rows (m :: Group_) = match rows with
         groupRows f hd rest (M.insert k newTab m);
     };
 
-def _mapToGroup m = map toGroup (M.toList m);
+def _mapToGroup (m :: M.Map k v) = map toGroup (toList m);
 
 -- 桶内是头插累积的，导出前反转回原顺序。
 def toGroup p = match p with (k, tab) -> Group k (tab { rows = _rev tab.rows });

@@ -1,0 +1,68 @@
+module Data.Trie
+
+import Data.Map as M;
+import Data.Abilities (Container, toList, fromList) unqualified;
+
+data Trie k v = Trie {
+    value :: Maybe v,
+    children :: M.Map k (Trie k v)
+};
+
+-- Abilities
+
+implicit def emptyTrie = EmptyCtr {
+    empty' = Trie None (M.Leaf),
+    isEmpty' = lambda tr -> and (isNone tr.value) (M.null tr.children)
+} :: EmptyCtr (Trie k v);
+
+implicit def containerTrie = Container {
+    fromList' = _fromList,
+    toList' = _toList []
+} :: Container (Trie k v) ([k], v);
+
+--
+
+def lookup l (tr :: Trie k v) = match l with
+      [] -> tr.value
+    | x: xs -> ( match M.lookup x tr.children with 
+          None -> None
+        | Just tr' -> lookup xs tr'
+        )
+    ;
+
+def alter f l (tr :: Trie k v) :: Trie k v = match l with
+      [] -> tr { value = f tr.value }
+    | x: xs -> do {
+            child = fromMaybe empty (M.lookup x tr.children);
+            child' = alter f xs child;
+            cs = if isEmpty child' then M.delete x tr.children else M.insert x child' tr.children;
+            Trie tr.value cs
+        }
+    ;
+
+def insert l v = alter (const (Just v)) l;
+def delete l v = alter (const None) l;
+
+def _fromList = foldl (lambda t kv -> match kv with (k, v) -> insert k v t) empty;
+
+def _toList (pr :: [k]) (tr :: Trie k v) = do {
+    l = toList tr.children;
+    fl = map (lambda tp -> match tp with (k, c) -> _toList (k: pr) c) l;
+    pr' = concat fl;
+    match tr.value with None -> pr' | Just v -> (reverse pr, v): pr'
+};
+
+def keys (tr :: Trie k v) = map fst (toList tr :: [([k], v)]);
+def values (tr :: Trie k v) = map snd (toList tr :: [([k], v)]);
+
+def subtree l (tr :: Trie k v) = match l with 
+      [] -> Just tr
+    | x: xs -> let tr' = fromMaybe empty $ M.lookup x tr.children in subtree xs tr'
+    ;
+
+def memPrefix ks tr = isJust (subtree ks tr);
+
+def withPrefix ks tr = match subtree ks tr with
+      None -> []
+    | Just st -> map (lambda tp -> match tp with (k, v) -> (append ks k, v)) (toList st)
+    ;

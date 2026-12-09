@@ -160,6 +160,7 @@ def has f l = any (map f l);
 def index n l = if n < 0 then None else match l with [] -> None | x: xs -> if n == 0 then Just x else index (n - 1) xs;
 def findMaybe = let _find = lambda n a l -> match l with [] -> None | x: xs -> if x == a then Just n else _find (n + 1) a xs in _find 0;
 
+def reverse l = match l with [] -> [] | x: xs -> snoc x (reverse xs);
 def append fl bl = match fl with [] -> bl | x: xs -> x: append xs bl;
 def snoc a l = match l with [] -> [a] | x: xs -> x: snoc a xs;
 
@@ -216,6 +217,12 @@ def _showList l =
 
 implicit def showList = Show { show' = _showList } :: Show [a];
 
+ability EmptyCtr e = EmptyCtr { empty' :: e, isEmpty' :: e -> Bool };
+def empty { e :: EmptyCtr a } = e.empty';
+def isEmpty { e :: EmptyCtr a } = e.isEmpty';
+
+implicit def emptyList = EmptyCtr { empty' = [], isEmpty' = lambda l -> match l with [] -> true | _ -> false } :: EmptyCtr [a];
+
 -- -- combinators
 
 def id a = a;
@@ -223,6 +230,7 @@ def flip f y x = f x y;
 def compose g f x = g (f x);
 def curry f x y = f (x, y);
 def uncurry f tp = match tp with (x, y) -> f x y;
+def const a _ = a;
 
 def (|>) x f = f x;
 infixl 5 |>;

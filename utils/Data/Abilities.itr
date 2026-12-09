@@ -1,0 +1,10 @@
+module Data.Abilities
+
+ability Container c a = Container { toList' :: c -> [a], fromList' :: [a] -> c };
+def toList { ctr :: Container c a } = ctr.toList';
+def fromList { ctr :: Container c a } = ctr.fromList';
+
+ability Sized c = Sized { size' :: c -> Int };
+def size { s :: Sized c } = s.size';
+
+implicit def sizedList = Sized { size' = length } :: Sized [a];
