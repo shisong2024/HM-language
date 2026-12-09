@@ -74,7 +74,7 @@ loop base s = do
                 loop base (unloadModule (T.strip (T.dropWhileEnd (== ';') (T.strip a))) s)
             | Just _ <- T.stripPrefix "import " src -> loop base =<< doImport base s src
             | T.isPrefixOf ":" src -> TIO.putStrLn ("Unknown command: " <> src <> ".") >> loop base s
-            | otherwise -> case runProgWith (Tabs (sFixities s) (sFields s)) src of
+            | otherwise -> case runProgWith (Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)) src of
                 Left perr -> TIO.putStrLn ("Parse Error:\n" <> perr) >> loop base s
                 Right (tb, lprs) -> loop base . fst =<< execBatch True
                     (s { sFixities = tbFix tb, sFields = tbFld tb }) src lprs []
@@ -103,7 +103,7 @@ checkTypesFile base path = do
         Right content -> do
             let parsedImps = [(i, parseImportLineText path l) | (i, l) <- importLinesWithNo content]
             (s1, impDiags) <- loadImportsBestEffort base0 (dirOf path) parsedImps
-            case runProgWithAt path (Tabs (sFixities s1) (sFields s1)) (stripModuleHeader (blanckImportLines content)) of
+            case runProgWithAt path (Tabs (sFixities s1) (sFields s1) (sessionAliasMap s1) (sBare s1)) (stripModuleHeader (blanckImportLines content)) of
                 Left perr ->
                     let dspan = fmap (\(ln, col) -> (ln, col, ln, col + 1)) (parseErrPos perr)
                     in emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
@@ -357,7 +357,7 @@ execBatch' pendingSyns loud ss src lprs perr = do
                             }, ok)
 
 doTypeOf :: Session -> Text -> IO Session
-doTypeOf s e = case runWith (Tabs (sFixities s) (sFields s)) (T.dropWhileEnd (== ';') (T.strip e)) of
+doTypeOf s e = case runWith (Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)) (T.dropWhileEnd (== ';') (T.strip e)) of
     Left perr -> TIO.putStrLn ("Parse Error:\n" <> perr) >> return s
     Right ex -> case expandProgram (sSyns s)
             [renameTypeRefStmt (sBare s) (resolveAliasStmt (sessionAliasMap s) (StmtExpr ex))] of
@@ -407,7 +407,7 @@ loadScript loud base s0 path = do
                     (s1, ok1) <- foldM (loadOne dir) (s0, True) imps
                     if not ok1 then return (s1, False) else do
                         let body = stripModuleHeader (blanckImportLines content)
-                        case runProgWithAt path (Tabs (sFixities s1) (sFields s1)) body of
+                        case runProgWithAt path (Tabs (sFixities s1) (sFields s1) (sessionAliasMap s1) (sBare s1)) body of
                             Left perr -> TIO.putStrLn ("Parse Error:\n" <> perr) >> return (s1, False)
                             Right (_tb, lprs)
                                 | Just msg <- checkBareClash imps (map snd lprs) ->
@@ -482,7 +482,11 @@ loadModule loud base stack alias display resolved = do
     compileModule mh mname a disp rp env content imps views =
         let body = stripModuleHeader (blanckImportLines content)
             aliasMap = M.fromList [(importAlias d, mrName r) | (d, (r, _)) <- zip imps views]
-        in case runProgWithAt disp (Tabs (sFixities env) (sFields env)) body of
+            -- 记录构造的拼写表必须按**本模块自己**的导入算：这里 register=False，
+            -- env 的 sImports 不会含本模块的别名（DN-030）。
+            bareMap = sBare (foldl step initSession (zip imps views))
+            step s (d, (r, _)) = either (const s) id (addBareIfNeeded d r s)
+        in case runProgWithAt disp (Tabs (sFixities env) (sFields env) aliasMap bareMap) body of
             Left perr -> return $ Left perr
             Right (_tb, lprs)
                 | Just msg <- checkBareClash imps (map snd lprs) -> return $ Left msg
@@ -498,17 +502,37 @@ loadModule loud base stack alias display resolved = do
                     then return $ Left ("module " <> T.pack disp <> " did not type check")
                     else do
                         let ex0 = moduleExports modS prs
-                            ex  = case mh of
-                                    Just (_, Just keep) -> restrictExportsByList mname (sDEnv modS) keep ex0
-                                    _                   -> ex0
-                            ref = ModuleRef a mname (canonKey rp) disp ex Nothing
-                        return $ Right (ref, restrictSession ex modS)
+                        exR <- case mh of
+                            Just (_, Just keep) -> return $ case validateExports mname ex0 keep of
+                                Left msg -> Left msg
+                                Right () -> Right (restrictExportsByList mname (sDEnv modS) keep ex0)
+                            _ -> return (Right ex0)
+                        case exR of
+                            Left msg -> return (Left msg)
+                            Right ex -> do
+                                let ref = ModuleRef a mname (canonKey rp) disp ex Nothing
+                                    vw = restrictSession ex modS
+                                return $ Right (ref, vw)
     -- 同一个规范名被两个不同文件声明：合并视图会静默串味，直接报错。
     canonClashes views =
         [n | n <- S.toList names
            , S.size (S.fromList [mrCanonical r | (r, _) <- views, mrName r == n]) > 1
         ]
       where names = S.fromList (map (mrName . fst) views)
+
+-- | 导出列表不许写「不存在」的名字（DN-030）：改名后忘了同步导出表，
+-- 名字会被静默裁掉，直到消费方报 unbound 才发现，很难查。
+-- 判定：名字（按本模块规范名限定）必须出现在模块的导出宇宙里 —— 即本模块定义的
+-- 值/类型/构造子/effect/ability/同义词/算子，或导出签名可达、随导出透传的依赖名字。
+validateExports :: Text -> ModuleExports -> [Text] -> Either Text ()
+validateExports mname ex keep = case [n | n <- keep, not (known n)] of
+    [] -> Right ()
+    (n: _) -> Left $ "module export list names `" <> n
+        <> "`, but it is neither defined in this module nor reachable through its exports"
+  where
+    q n = if isOpName n then n else mname <> "." <> n
+    pool = S.unions [meVals ex, meTypes ex, meCtors ex, meEffs ex, meAbils ex, meSyns ex, meOps ex]
+    known n = q n `S.member` pool
 
 moduleExports :: Session -> Program -> ModuleExports
 moduleExports modS prs =
@@ -566,8 +590,10 @@ moduleExports modS prs =
 
 restrictSession :: ModuleExports -> Session -> Session
 restrictSession ex s = s
-    { sTEnv     = rk (sTEnv s) (meVals ex)
-    , sEnv      = rk (sEnv s) (meVals ex)
+    -- 隐式实例也是值：scheme 只能按 meVals 留的话，导入方看得到候选名却查不到
+    -- scheme，`empty` 之类会报「No implicit value ... is available」（DN-030）。
+    { sTEnv     = rk (sTEnv s) (meVals ex `S.union` meImps ex)
+    , sEnv      = rk (sEnv s) (meVals ex `S.union` meImps ex)
     , sDEnv     = (sDEnv s)
         { denvCtors      = rk (denvCtors (sDEnv s)) (meCtors ex)
         , denvDatas      = rk (denvDatas (sDEnv s)) (meTypes ex)
@@ -1098,7 +1124,7 @@ withPrelude s = do
             return s
         Right tx -> do
             (s', _) <- loadScript False s s preludePath
-            case runProgWith (Tabs (sFixities s') (sFields s')) (blanckImportLines tx) of
+            case runProgWith (Tabs (sFixities s') (sFields s') (sessionAliasMap s') (sBare s')) (blanckImportLines tx) of
                 Left _ -> return s'
                 Right (tb, lprs) ->
                     return $ addPreludePrefix [n | d <- defsOf (map snd lprs), Def n _ _ _ <- [d]]

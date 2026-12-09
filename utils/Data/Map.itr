@@ -1,19 +1,28 @@
 module Data.Map (
-    Map,
-    empty, singleton, height, node,
+    Map, emptyMap, containerMap,
+    singleton, height, node, null,
     lookup, member, toList, insert,
-    delete, foldr, fromList, map, 
+    delete, deleteMin, deleteMax, findMin, findMax, foldr, fromList, map, 
     union, intersection, difference
 );
 
 -- utils/Data/Map.itr
 
+import Data.Abilities as A;
+
 data Map k v = Leaf | Node { height :: Int, key :: k, value :: v, left :: Map k v, right :: Map k v };
 
 ---
 
-def empty = Leaf;
+implicit def emptyMap = EmptyCtr { 
+    empty' = Leaf, 
+    isEmpty' = lambda m -> match m with Leaf -> true | _ -> false
+} :: EmptyCtr (Map k v);
+
+implicit def containerMap = A.Container toList fromList :: A.Container (Map k v) (k, v);
+
 def singleton k v = Node 1 k v Leaf Leaf;
+def null m = match m with Leaf -> true | _ -> false; 
 
 def height m = match m with
       Leaf -> 0
@@ -62,22 +71,22 @@ def insert k v m = match m with
 def balance k v l r = 
     if height l > height r + 1
         then match l with
-              Leaf -> Leaf
+              Leaf -> impossible "balance: 左边高于右 + 1 时 l 不可能是 Leaf"
             | Node _ lk lv ll lr -> 
                 if height ll >= height lr
                     then node lk lv ll (node k v lr r)
                 else match lr with
-                    Leaf -> Leaf
+                    Leaf -> impossible "balance: 需要右重平衡时 lr 必定非空"
                     | Node _ lrk lrv lrl lrr -> 
                         node lrk lrv (node lk lv ll lrl) (node k v lrr r)
     else if height r > height l + 1
         then match r with
-              Leaf -> Leaf
+              Leaf -> impossible "balance: 右边高于左 + 1 时 r 不可能是 Leaf"
             | Node _ rk rv rl rr ->
                 if height rr >= height rl
                     then node rk rv (node k v l rl) rr
                 else match rl with
-                      Leaf -> Leaf
+                      Leaf -> impossible "balance: 需要左重平衡时 rl 必定非空"
                     | Node _ rlk rlv rll rlr -> 
                         node rlk rlv (node k v l rll) (node rk rv rlr rr)
     else node k v l r
@@ -86,13 +95,13 @@ def balance k v l r =
 def deleteMin m = match m with
       Leaf -> Leaf
     | Node _ _ _ Leaf r -> r
-    | Node _ k v l r -> balance k v l (deleteMin r)
+    | Node _ k v l r -> balance k v (deleteMin l) r
     ;
 
 def deleteMax m = match m with
       Leaf -> Leaf
     | Node _ _ _ l Leaf -> l
-    | Node _ k v l r -> balance k v (deleteMin l) r
+    | Node _ k v l r -> balance k v l (deleteMax r)
     ;
 
 def deleteRoot l r = match (l, r) with

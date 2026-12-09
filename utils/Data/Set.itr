@@ -1,15 +1,29 @@
 module Data.Set
 
 import Data.Map as M;
+import Data.Abilities (Container, toList, fromList) unqualified;
 
 data Set a = Set { mems :: M.Map a Unit };
 
-def empty = Set M.empty;
+implicit def emptySet = EmptyCtr {
+    empty' = Set empty,
+    isEmpty' = lambda s -> M.null s.mems
+} :: EmptyCtr (Set a);
+
+implicit def containerSet = Container
+    (lambda s -> map fst (M.toList s.mems))
+    (lambda l -> Set (M.fromList (map (lambda x -> (x, Unit)) l)))
+    :: Container (Set a) a;
+
 def singleton a = Set (M.singleton a Unit);
 
 def insert x (s :: Set a) = Set $ M.insert x Unit s.mems;
 def member x (s :: Set a) = M.member x s.mems;
+def delete x (s :: Set a) = Set $ M.delete x s.mems;
+def size (s :: Set a) :: Int = length (M.toList s.mems);
 
 def union (s1 :: Set a) (s2 :: Set a) = Set (M.union s1.mems s2.mems);
 def intersection (s1 :: Set a) (s2 :: Set a) = Set (M.intersection s1.mems s2.mems);
 def difference (s1 :: Set a) (s2 :: Set a) = Set (M.difference s1.mems s2.mems);
+
+def isSubsetOf (s1 :: Set a) (s2 :: Set a) = isEmpty (difference s1 s2);

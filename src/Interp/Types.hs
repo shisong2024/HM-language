@@ -95,6 +95,11 @@ type FieldTab = Map Text [FieldInfo]
 data Tabs = Tabs
     { tbFix :: FixTab
     , tbFld :: FieldTab
+    -- | 记录构造/模式里构造子名的「使用处拼写 → 规范名」依据：裸名（unqualified
+    --   导入的 `C`）与别名限定名（`A.C`）都要能查到字段表，否则跨模块记录构造
+    --   会被当成「不是 record constructor」（DN-030）。
+    , tbAlias :: Map Text Text
+    , tbBare  :: Map Text Text
     } deriving (Show, Eq)
 
 data V'

@@ -512,7 +512,7 @@ both    :: Int -> Either E2 (Either E1 a)         -- 两层 handler 各自摘一
 
 过程中撞到的两个语言缺口（**都未修**）：
 
-1. **跨模块记录构造不可用**：`Model { universe = ... }` 在消费方一律失败 —— 选择性 `unqualified` 导入后裸名报「`Model` is not a record constructor」，别名/限定名 `Z.Model { ... }`、`Logic.Semantic.Model { ... }` 连解析都过不了（记录名的注册按本模块构造子，`renameTypeRefStmt`/`sFields` 那条链没覆盖记录构造语法）。当前绕过方式：位置构造 `Model [...] [...] [...]`（跨模块可用）。
+1. **跨模块记录构造不可用**（**2026-12-09 已修，见 DN-030**）：`Model { universe = ... }` 在消费方一律失败 —— 选择性 `unqualified` 导入后裸名报「`Model` is not a record constructor」，别名/限定名 `Z.Model { ... }`、`Logic.Semantic.Model { ... }` 连解析都过不了（记录名的注册按本模块构造子，`renameTypeRefStmt`/`sFields` 那条链没覆盖记录构造语法）。当前绕过方式：位置构造 `Model [...] [...] [...]`（跨模块可用）。
 2. **闭合隐藏字典推迟到调用点**（DN-022/DN-023 显示规则的余波）：`Calculus.pretty` 需要 `Show (Type a)`，该字典在定义处可解析因而被隐藏，但只 `import Logic.Semantic` 的下游拿不到 `Logic.Calculus.showTypeA` → `No implicit value of type Show (Type SemBasicT)`。本次的规避是把 `prettyTypeError` 写成不打印类型/项；根治方案仍是在定义处内联闭合可解字典（DN-018 想做但回退掉的那件事，顺带能削掉 bench 里传字典的开销）。
 
 同日追加（一阶公式 + 推理）：`denote` 改成吃一张常量代数表 `Alg { aPred, aRel, aConj, aDet }` —— `modelAlg` 给外延（句子 → 真值）、`freeAlg` 给语法树（句子 → `Formula`），两条路共用同一个 walk，`Abstr` 闭包与量词嵌套都不必重写。量词的约束变元名取抽象深度（`x0/x1/…`，同一公式内不撞车；跨句子不 canon —— 主语 DP 的那层抽象会吃掉一个深度，所以 `alice loves every farmer`  binder 是 `x1`）。推理层：`holdsIn`（Tarski 满足，assignment 绑变元）+ `modelsOver`（把公式里出现的一元/二元谓词名穷举成 2^n 与 2^(n²) 个解释）+ `entailsIn` / `entailsValid`。`test/logic.txt` 验收：Barbara 三段论在 2 元论域上枚举 64 个模型判为**有效**，`∀x(f→g) ⊭ ∃x g` 判为**反例**，`m3 ⊨ {every farmer sleeps} ∴ some farmer sleeps` 为真。
@@ -572,6 +572,22 @@ Haskell 的实例选择本来不看变量定没定：拿目标去匹配实例 **
 已知边界（未处理）：声明了但函数体没用到的隐式参数，仍按既有规则被丢弃（`def f { d :: C [a] }` 里 `d` 没出现 → scheme 不带它）；同一类型既是用户声明的槽、又从被调函数继承下来时会留下两条同型约束（`{d :: C [a0], c0 :: C [a0]}`），那是 `nameGroups` 的既有行为。
 
 验收：hspec 5 条（开目标兑现 / 多态递归不再加深约束 / 有前提实例不兑现 / 歧义不猜 / 声明并使用的参数不被顶掉）+ `test/inst-open.txt` 金标 6 行；`388 examples, 0 failures`；其余金标逐字节不变；bench 见上表。
+
+## DN-030：跨模块记录构造可写、导出表校验、隐式实例跨模块可见（2026-12-09）
+
+DN-026 缺口 #1 的修法落地，顺带补上它暴露的两处配套问题。
+
+**1. 记录构造的构造子名按「使用处拼写 → 规范名」解析。** 字段表（`FieldTab`）按**规范构造子名**登记（`Data.Abilities.Container`），而源码里写的是裸名（unqualified 导入的 `Container`）或别名限定名（`A.Container`）。`runProgWithAt` 里的记录脱糖（`recProgram` → `ctorFields`）跑在别名/裸名改写**之前**，于是永远查不到 → 报「不是 record constructor」。现在 `Tabs` 带上两张表（`sBare` 与 `sessionAliasMap`），脱糖时先做拼写映射；映射表按**模块自己的导入**构造（`compileModule` 里用 `imps/views` 现算，因为 `applyLoaded` 在该路径 `register=False`，会话的 `sImports` 不含本模块的别名）。查不到再退「尾段唯一匹配」，尾段撞名报定向歧义。发射的构造子是**规范名**，后续的 `resolveAliasStmt`/`renameTypeRefStmt` 自然是恒等。记录**模式**同一条路径（`patBuild`）一起修好。
+
+**2. 导出表不许写不存在的名字。** `compileModule` 在裁剪导出集之前先 `validateExports`：每个导出名（按本模块规范名限定）必须出现在导出宇宙里（本模块定义的值/类型/构造子/effect/ability/同义词/算子，或经签名可达透传的依赖名字），否则报 ``module export list names `X`, but it is neither defined in this module nor reachable through its exports``。立刻抓出一条真 bug：`utils/Json.itr` 的导出表里有 `runErrors`，全仓没人定义它（改名后忘了同步），此前被静默裁掉。
+
+**3. 隐式实例要跟着模块视图走。** `restrictSession` 原来只按 `meVals` 留 `sTEnv/sEnv`，而隐式实例的 scheme 不在 `meVals` 里 → 导入方看得到候选名（`sImp` 由 `meImps` 过滤）却查不到 scheme，`empty` 这类会报「No implicit value … is available」。改成 `meVals ∪ meImps` 一起留。`Data.Map` 的导出表也补上了 `emptyMap, containerMap`（模块有导出列表时，隐式实例必须在列表里才会导出，§9.3）。
+
+**已知代价**：模块视图带更多候选后，最大模块图（bench pipeline：Csv+Table+Group+Map+Report）的**类型检查**变慢：pipeline 4939→6801 ms、alloc 20121→24068 MB（fib/float-sum/list-ops 持平）。给 `matchCandidate` 加了「头构造子粗筛」没有改善，说明开销不在候选实例化，而在更大的环境/视图合并上，后续可查（不影响运行时语义）。
+
+**顺带**：`test/pipeline.txt`、`test/numcols.txt`、`bench/pipeline.itr` 都加了 `import Data.Map as M;` —— 这只是 DN-026 缺口 #2（隐藏字典推迟到调用点）的标准绕过：`groupBy` 内部用 `empty` 建的字典是隐藏的，调用方得能看见 `emptyMap`。
+
+验收：`396 examples, 0 failures`；`test/run-golden.sh` 全绿（pipeline/numcols/parsejson 三条随之恢复）；`utils/Data/{Map,Set}.itr` 的 `Container { … }` 记录构造按原样通过（`Data.Map.containerMap : {ord0 :: Ord a0} => Container (Map a0 a1) (a0, a1)`、`Data.Set.containerSet : {ord0} => Container (Set a0) a0`），Set 的行为探针（size=7 / union·inter·diff / subset / isEmpty / deleteMin·deleteMax）全对。
 
 ## DN-029：`impossible`——穷尽检查的兜底臂不该污染效果行（2026-12-08）
 

@@ -393,7 +393,7 @@ parseUnary tab = withSpan $ do
     case m of
         Nothing -> parseApp tab
         Just _  -> do
-            e <- parseOpr (Tabs (tbFix tab) (tbFld tab)) 8
+            e <- parseOpr (Tabs (tbFix tab) (tbFld tab) (tbAlias tab) (tbBare tab)) 8
             case negateLit e of
                 Just e' -> return e'
                 Nothing -> return $ App (App (Var "-") (At (Span start start) (ILit 0))) e
@@ -946,7 +946,7 @@ parseProg tab = sc *> many
         sc = skipMany (hspace1 <|> void eol)
 
 emptyTabs :: Tabs
-emptyTabs = Tabs M.empty M.empty
+emptyTabs = Tabs M.empty M.empty M.empty M.empty
 
 run :: Text -> Either Text E'
 run = runWith emptyTabs
@@ -954,7 +954,7 @@ run = runWith emptyTabs
 runWith :: Tabs -> Text -> Either Text E'
 runWith tab t = case runParser (space *> parseExpr (tab { tbFix = effFix (tbFix tab) }) <* eof) "" (maskComments t) of
     Left  err -> Left $ pack (errorBundlePretty err)
-    Right res -> desugarE (tbFld tab) res
+    Right res -> desugarE (tbFld tab, ctorSpellings (tbFld tab) (tbAlias tab) (tbBare tab)) res
 
 effFix :: FixTab -> FixTab
 effFix tab = M.union tab builtinFix
@@ -1026,9 +1026,9 @@ runProgWithAt path tab0 tx = case stripComment tx of
         Right fix -> case runParser (parseProg (tab0 { tbFix = effFix fix }) <* eof) path t of
             Left err -> Left $ pack $ errorBundlePretty err
             Right r  -> do
-                (fld, ss) <- recProgram (tbFld tab0) (map snd r)
+                (fld, ss) <- recProgram tab0 (map snd r)
                 merged <- mergePatternDefs (zip (map fst r) ss)
-                return (Tabs fix fld, merged)
+                return (Tabs fix fld (tbAlias tab0) (tbBare tab0), merged)
 
 scanFixities :: FixTab -> Text -> Either Text FixTab
 scanFixities tab0 source = do
@@ -1150,10 +1150,13 @@ parsePatCtor tab = do
                                   (map snd fs)
         Nothing -> PCtor n <$> many (parsePatArg tab)
 
-recProgram :: FieldTab -> [Statement] -> Either Text (FieldTab, [Statement])
-recProgram tab0 ss = do
-    tab <- foldM addDecl tab0 $ dataDeclsOf ss
-    ss' <- mapM (recStmt tab) ss
+recProgram :: Tabs -> [Statement] -> Either Text (FieldTab, [Statement])
+recProgram tabs ss = do
+    tab <- foldM addDecl (tbFld tabs) $ dataDeclsOf ss
+    -- 字段表按**规范构造子名**登记；源码里的拼写（裸名 / 别名限定名）映射过去。
+    -- 只在脱糖期间使用，返回的 FieldTab 保持干净（别名不跨模块串味）。
+    let rtab = (tab, ctorSpellings tab (tbAlias tabs) (tbBare tabs))
+    ss' <- mapM (recStmt rtab) ss
     return (tab, ss')
     where
         addDecl :: FieldTab -> DataDecl -> Either Text FieldTab
@@ -1183,17 +1186,17 @@ dataDeclsOf prs =
         _ -> []
     ]
 
-recStmt :: FieldTab -> Statement -> Either Text Statement
+recStmt :: RecTab -> Statement -> Either Text Statement
 recStmt tab = \case
     StmtDef d -> StmtDef <$> recDecl tab d
     StmtImp d -> StmtImp <$> recDecl tab d
     StmtExpr e           -> StmtExpr <$> desugarE tab e
     s                    -> Right s
     where
-        recDecl :: FieldTab -> Decl -> Either Text Decl
+        recDecl :: RecTab -> Decl -> Either Text Decl
         recDecl t (Def n ps sg body) = Def n ps sg <$> desugarE t body
 
-desugarE :: FieldTab -> E' -> Either Text E'
+desugarE :: RecTab -> E' -> Either Text E'
 desugarE tab = \case
     Impossible m    -> Right (Impossible m)
     ImpHole i       -> Right (ImpHole i)
@@ -1236,24 +1239,57 @@ spanOf = \case
         (s, e')       -> (s, e')
     e -> (Nothing, e)
 
-ctorFields :: Maybe Span -> FieldTab -> Text -> Either Text [Text]
-ctorFields sp tab c =
-    case sortOn (fiIdx . snd) [(f, fi) | (f, fis) <- M.toList tab, fi <- fis, fiCtor fi == c] of
-        [] -> Left $ badSpan sp ("`" <> c <> "` is not a record constructor.")
-        -- 导入模块时字段表会 merge 出重复条目（同一 data/ctor/field）；去重，
-        -- 否则记录构造会按重复的 order 生成多份参数。
-        fs -> Right (nub (map fst fs))
+-- | 脱糖期间的查找表：字段表 + 「构造子拼写 → 规范名」。
+-- 裸名来自 unqualified 导入，别名来自 `import M as A`（DN-030）。
+type RecTab = (FieldTab, M.Map Text Text)
 
-recBuild :: Maybe Span -> FieldTab -> Text -> E' -> Either Text E'
+ctorFields :: Maybe Span -> RecTab -> Text -> Either Text (Text, [Text])
+ctorFields sp (tab, spell) c = case hits of
+    [] -> Left $ badSpan sp ("`" <> c <> "` is not a record constructor.")
+    -- 尾段唯一匹配兜底：`A.C` / 裸名 `C` 都落到规范名上；尾段撞名就报歧义。
+    _ | length (nub [fiCtor fi | (_, fi) <- hits]) > 1 -> Left $ badSpan sp
+            ("`" <> c <> "` is ambiguous: " <> T.intercalate ", "
+                (nub [fiCtor fi | (_, fi) <- hits]) <> "; rename one or import it qualified")
+    -- 导入模块时字段表会 merge 出重复条目（同一 data/ctor/field）；去重，
+    -- 否则记录构造会按重复的 order 生成多份参数。
+    _ -> Right (fiCtor (snd (head hits)), nub (map fst hits))
+  where
+    allFis = [(f, fi) | (f, fis) <- M.toList tab, fi <- fis]
+    canon = M.findWithDefault c c spell
+    tailOf n = case T.breakOnEnd "." n of
+        (pre, rest) | not (T.null pre) -> rest
+        _                              -> n
+    exact = [(f, fi) | (f, fi) <- allFis, fiCtor fi == canon]
+    hits = sortOn (fiIdx . snd) $ case exact of
+        [] -> [(f, fi) | (f, fi) <- allFis, tailOf (fiCtor fi) == tailOf canon]
+        _  -> exact
+
+-- | 由字段表 + 两张导入表算出「拼写 → 规范构造子名」：
+-- 裸名（`C`）与别名限定名（`A.C`）都映射到 `M.C`。
+ctorSpellings :: FieldTab -> M.Map Text Text -> M.Map Text Text -> M.Map Text Text
+ctorSpellings tab aliases bareMap = M.fromList (bareEntries <> aliasEntries)
+  where
+    ctors = S.fromList [fiCtor fi | fis <- M.elems tab, fi <- fis]
+    moduleOf c = case T.breakOnEnd "." c of
+        (m, _) | not (T.null m) -> Just (T.dropEnd 1 m)
+        _                       -> Nothing
+    bareEntries = [(b, q) | (b, q) <- M.toList bareMap, q `S.member` ctors]
+    aliasEntries =
+        [ (a <> "." <> T.drop (T.length m + 1) c, c)
+        | (a, m) <- M.toList aliases
+        , c <- S.toList ctors
+        , moduleOf c == Just m ]
+
+recBuild :: Maybe Span -> RecTab -> Text -> E' -> Either Text E'
 recBuild sp tab rest a = case T.splitOn "@" rest of
     [c, flds] -> do
-        order <- ctorFields sp tab c
+        (canon, order) <- ctorFields sp tab c
         given <- zipFields sp c (T.splitOn "," flds) a
         case [f | (f, _) <- given, f `notElem` order] of
             (f: _) -> Left $ badSpan sp ("`" <> f <> "` is not a field of `" <> c <> "`.")
             [] -> case [f | f <- order, f `notElem` map fst given] of
                 (f: _) -> Left $ badSpan sp ("`" <> c <> "` still needs field `" <> f <> "`.")
-                [] -> Right $ foldl App (Var c) [v | f <- order, Just v <- [lookup f given]]
+                [] -> Right $ foldl App (Var canon) [v | f <- order, Just v <- [lookup f given]]
     _ -> Left $ badSpan sp "malformed record."
 
 zipFields :: Maybe Span -> Text -> [Text] -> E' -> Either Text [(Text, E')]
@@ -1272,7 +1308,7 @@ badSpan msp msg = case msp of
     Just (Span st _) -> T.unlines [pack (show (unPos (sourceLine st))) <> ":", msg]
     Nothing          -> msg
 
-desugarP :: FieldTab -> P' -> Either Text P'
+desugarP :: RecTab -> P' -> Either Text P'
 desugarP tab = \case
     PCtor n ps | Just rest <- T.stripPrefix "$pat@" n -> patBuild tab rest ps
     PCtor n ps -> PCtor n <$> mapM (desugarP tab) ps
@@ -1280,18 +1316,18 @@ desugarP tab = \case
     PTuple ps  -> PTuple <$> mapM (desugarP tab) ps
     p          -> Right p
 
-patBuild :: FieldTab -> Text -> [P'] -> Either Text P'
+patBuild :: RecTab -> Text -> [P'] -> Either Text P'
 patBuild tab rest ps = case T.splitOn "@" rest of
     [c, flds] -> do
         let given = if T.null flds then [] else T.splitOn "," flds
         case dups given of
             (d: _) -> Left $ "field `" <> d <> "` is given twice in the same pattern."
             [] -> do
-                order <- ctorFields Nothing tab c
+                (canon, order) <- ctorFields Nothing tab c
                 ps' <- mapM (desugarP tab) ps
                 case [f | f <- given, f `notElem` order] of
                     (f: _) -> Left $ "`" <> f <> "` is not a field of `" <> c <> "`."
-                    [] -> Right $ PCtor c
+                    [] -> Right $ PCtor canon
                         [case [k | (k, g) <- zip [0 :: Int ..] given, g == o] of
                              (k: _) -> ps' !! k
                              []     -> PWild

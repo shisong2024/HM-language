@@ -4,6 +4,7 @@
 import Data.Csv as C;
 import Data.Table as T;
 import Data.Group as DG;
+import Data.Map as M;
 import Effects as E;
 
 def salesPath = "bench/data/sales-big.csv";

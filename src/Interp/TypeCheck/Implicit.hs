@@ -58,6 +58,9 @@ nameGroups groups = snd $ foldl assign (reserved, []) groups
 matchCandidate :: Checker m => TEnv -> Wanted -> Text -> m (Maybe (Text, [Pred]))
 matchCandidate tenv wtd name = case M.lookup name tenv of
     Nothing -> return Nothing
+    -- 先按头构造子粗筛：命中不了就不实例化（每个候选 fresh 一遍很贵，
+    -- 模块视图带着几十个 prelude 候选时尤其明显）。
+    Just (Forall _ _ (TCon a _)) | TCon b _ <- wtdType wtd, a /= b -> return Nothing
     Just (Forall vs ps ty) -> do
         fs <- mapM (const fresh) (S.toList vs)
         let renaming = M.fromList (zip (S.toList vs) fs)

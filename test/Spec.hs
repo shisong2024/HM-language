@@ -62,7 +62,7 @@ runSrcP src = case preludeState of
     Left e -> TypeErr ("prelude: " <> e)
     Right s ->
         -- 先用 prelude 的 fixity 表做「单表达式入口」预检：def 仍应报 Parse error。
-        case runWith (Tabs (prFix s) (prFld s)) (T.stripEnd (maskComments src)) of
+        case runWith (Tabs (prFix s) (prFld s) M.empty M.empty) (T.stripEnd (maskComments src)) of
             Left e -> ParseErr e
             Right _ -> case progRun s (src <> "\n;") of
                 Left e -> TypeErr e
@@ -153,7 +153,7 @@ emptyProg = ProgRes (sTEnv initSession) (sEnv initSession) (sNext initSession) (
 --   语句下标是 0 起的**序号**，不是源码行号 —— 和 programChecker / evalProgram
 --   的索引一致。app/Main.hs 里 printBatch 要打 N: 前缀时得先换算成行号。
 progRun :: ProgRes -> Text -> Either Text ProgRes
-progRun s src = case runProgWith (Tabs (prFix s) (prFld s)) src of
+progRun s src = case runProgWith (Tabs (prFix s) (prFld s) M.empty M.empty) src of
     Left perr -> Left ("Parse error: " <> perr)
     Right (tb, lprs) ->
         -- 与 app/Main.hs 的 execBatch 同构：先展开类型同义词（跨批累积 syns）。
@@ -377,7 +377,7 @@ rendersCaret needle src = case run src of
 loggedEval :: Text -> Either Text (Either Text [(Int, Either Text Text)], Runtime)
 loggedEval source = do
     session <- preludeState
-    (_, linesAndStatements) <- runProgWith (Tabs (prFix session) (prFld session)) source
+    (_, linesAndStatements) <- runProgWith (Tabs (prFix session) (prFld session) M.empty M.empty) source
     let program = map snd linesAndStatements
         -- 同 progRun：programChecker 只收上一批 denv，本批 data 由它内部合并，
         -- 否则 DN-013 的重复声明检查会误报。
@@ -1245,7 +1245,7 @@ spec = do
     it "插入符的列号 == 出错 token 在源码行里的列号" $ do
         let src = "1 + zzz"
             txt = case preludeState of
-                    Right s0 -> case runWith (Tabs (prFix s0) (prFld s0)) src of
+                    Right s0 -> case runWith (Tabs (prFix s0) (prFld s0) M.empty M.empty) src of
                         Right ast -> case runState (runExceptT (runReaderT (typeChecker (prTEnv s0) ast) (prDEnv s0))) (prNext s0) of
                             (Left terr, _) -> prettyTypeErrorWith "" src terr
                             _ -> ""

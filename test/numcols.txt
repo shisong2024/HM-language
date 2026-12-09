@@ -2,6 +2,7 @@
 -- 输出只比对 markers 之间的段落（run-golden.sh）。
 
 import Data.Group as DG;
+import Data.Map as M;
 import Data.Table as T;
 
 putStrLn "===NUMCOLS-BEGIN===";

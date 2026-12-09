@@ -1,6 +1,6 @@
 module Json (
     JSON, Pos, Result, Errors, -- Types
-    runErrors, parseJson, tryParseJson, parseJsonFile,
+    parseJson, tryParseJson, parseJsonFile,
     jsonFormatter, formatJsonFile, formatWriteFile, fwriteJsonIntoFile
 );
 
