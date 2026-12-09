@@ -140,13 +140,42 @@ checkTypesFile base path = do
                                     emitCheckJson content defsList
                                         (symbolsOf s1 (Just checked)) (Just checked) impDiags
 
--- | 带行号的 import 行（与 importLines 同判定，保留行号供诊断定位）。
+-- | 逐条扫 import 语句：返回 (起始行号, 语句文本, 结束行号)。
+-- 支持跨行：括号没配平就继续吃下一行（`import M (a,` / `  b) unqualified`，
+-- 以及跨行的 `hiding (…)`）；遇到下一条 import 或文件末尾就停（写歪了照常报错）。
+importSpans :: Text -> [(Int, Text, Int)]
+importSpans t = go 1 (T.lines (maskComments t))
+  where
+    go _ [] = []
+    go n (l : ls)
+        | isImportLine l =
+            let (acc, rest0, endNo) = gather n [l] (netParens l) ls
+            in (n, T.intercalate "\n" (reverse acc), endNo) : go (endNo + 1) rest0
+        | otherwise = go (n + 1) ls
+    gather n acc b ls
+        | b > 0, l : ls' <- ls, not (isImportLine l) = gather (n + 1) (l : acc) (b + netParens l) ls'
+        | otherwise = (acc, ls, n)
+
+isImportLine :: Text -> Bool
+isImportLine l = case T.stripPrefix "import " (T.stripStart l) of
+    Just _  -> True
+    Nothing -> False
+
+-- | 一行（或一段）里圆括号的净数；字符串字面量里的括号不计数。
+netParens :: Text -> Int
+netParens = go False 0 . T.unpack
+  where
+    go _ k [] = k
+    go st k (c : cs)
+        | c == '"'  = go (not st) k cs
+        | st        = go st k cs
+        | c == '('  = go st (k + 1) cs
+        | c == ')'  = go st (k - 1) cs
+        | otherwise = go st k cs
+
+-- | 带行号的 import 语句（与 importLines 同判定，保留起始行号供诊断定位）。
 importLinesWithNo :: Text -> [(Int, Text)]
-importLinesWithNo t =
-    [ (i, T.strip l)
-    | (i, l) <- zip [1..] (T.lines (maskComments t))
-    , Just _ <- [T.stripPrefix "import " (T.stripStart l)]
-    ]
+importLinesWithNo t = [(s, T.strip txt) | (s, txt, _) <- importSpans t]
 
 -- | 尽力加载 import：失败的收集成诊断（定位到 import 行），成功的照常应用；
 -- 坏一个 import 不再让整文件失去类型信息（B）。
@@ -1151,14 +1180,15 @@ addPreludePrefix ns s = s { sTEnv = add (sTEnv s), sEnv = add (sEnv s) }
         add m = M.union (M.mapKeys ("Prelude." <>) (M.restrictKeys m (S.fromList ns))) m
 
 importLines :: Text -> [Text]
-importLines t = [T.strip l | l <- T.lines (maskComments t), Just _ <- [T.stripPrefix "import " (T.stripStart l)]]
+importLines = map (\(_, txt, _) -> T.strip txt) . importSpans
 
+-- | 把 import 语句整段清空（跨行的连带续行一起清），保留行数与其余正文。
 blanckImportLines :: Text -> Text
-blanckImportLines = T.unlines . map blanck . T.lines
-    where
-        blanck l = case T.stripPrefix "import " (T.stripStart l) of
-            Just _ -> ""
-            Nothing -> l
+blanckImportLines t = T.unlines
+    [ if S.member i blanks then "" else l
+    | (i, l) <- zip [1 ..] (T.lines t) ]
+  where
+    blanks = S.fromList [i | (s, _, e) <- importSpans t, i <- [s .. e]]
 
 dirOf :: FilePath -> FilePath
 dirOf p = let (d, _) = T.breakOnEnd "/" (T.pack (slash p)) in if T.null d then "." else T.unpack (T.dropEnd 1 d)

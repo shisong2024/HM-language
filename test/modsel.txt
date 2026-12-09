@@ -1,5 +1,8 @@
 -- Stage 2 模块导入：选择性 + unqualified 裸名（值/构造子/类型），以及 hiding。
-import "modsel-a.txt" as A (a, T) unqualified;
+import "modsel-a.txt" as A (
+    a,
+    T
+) unqualified;
 import "modsel-b.txt" as H hiding (b);
 
 def withT (T n) = n;

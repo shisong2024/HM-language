@@ -6,11 +6,11 @@
 2: def H.b : Int
 3: data H.T
   H.T : (Int -> H.T)
-5: def withT : (A.T -> Int)
-6: def addA : (Int -> Int)
-8: Type : Int
+8: def withT : (A.T -> Int)
+9: def addA : (Int -> Int)
+11: Type : Int
 Value: 15
-9: Type : Int
+12: Type : Int
 Value: 7
-10: Type : Int
+13: Type : Int
 Value: 10
