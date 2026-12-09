@@ -67,6 +67,18 @@
       "name": "meta.import.interp",
       "patterns": [
         {
+          "begin": "\\(",
+          "end": "\\)",
+          "name": "meta.import.list.interp",
+          "patterns": [
+            { "include": "#comment" },
+            { "include": "#string" },
+            { "include": "#type-name" },
+            { "include": "#variable" },
+            { "include": "#punctuation" }
+          ]
+        },
+        {
           "match": "\\b(as)\\s+([A-Z][A-Za-z0-9_']*)",
           "captures": {
             "1": { "name": "keyword.control.import.alias.interp" },

@@ -121,6 +121,27 @@ async function check(document, force) {
 
 /* ---------------- hover ---------------- */
 
+// 光标是否落在 `--` 行注释里（跳过字符串内的 `--`）。注释里的词不触发名字 hover：
+// 否则注释里提到 `f` 也会弹出 f 的类型；跨多行的表达式 span 也可能把整段注释
+// 行“包住”，光靠 span 包含判断挡不住。
+function inComment(document, position) {
+  const text = document.lineAt(position.line).text;
+  const upto = Math.min(position.character, text.length);
+  let inStr = false;
+  for (let i = 0; i < upto; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (ch === '\\') i++;
+      else if (ch === '"') inStr = false;
+    } else if (ch === '"') {
+      inStr = true;
+    } else if (ch === '-' && text[i + 1] === '-') {
+      return true;
+    }
+  }
+  return false;
+}
+
 function contains(t, line, col) {
   const s = [t.sl, t.sc];
   const e = [t.el, t.ec];
@@ -198,6 +219,7 @@ function symbolSchemeAt(document, data, position) {
 }
 
 async function provideHover(document, position) {
+  if (inComment(document, position)) return null;
   const data = await check(document, false);
   if (!data) return null;
   const sym = symbolSchemeAt(document, data, position);
@@ -238,4 +260,4 @@ function deactivate() {
   DIAG.dispose();
 }
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, inComment };
