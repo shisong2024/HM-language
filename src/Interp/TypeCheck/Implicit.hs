@@ -6,6 +6,7 @@ import Interp.Types
 import Control.Monad.Reader (ask)
 import Control.Monad.Except (throwError)
 import Control.Monad (unless, when, forM, foldM)
+import Control.Monad.State (get)
 
 import Data.Maybe (catMaybes, isJust, isNothing)
 import Data.List (nub)
@@ -54,8 +55,8 @@ nameGroups groups = snd $ foldl assign (reserved, []) groups
             in (S.insert name used, done <> [(AutoImplicit name ty, ws)])
 
 -- | 候选匹配：把候选 scheme 实例化后与目标做**单向**匹配（只有候选那边的变量可绑定）。
--- 命中就返回候选名和它剩下的前提。
-matchCandidate :: Checker m => TEnv -> Wanted -> Text -> m (Maybe (Text, [Pred]))
+-- 命中就返回候选名、它剩下的前提、以及实例化后的头类型（双向统一阶段要用）。
+matchCandidate :: Checker m => TEnv -> Wanted -> Text -> m (Maybe (Text, [Pred], T'))
 matchCandidate tenv wtd name = case M.lookup name tenv of
     Nothing -> return Nothing
     -- 先按头构造子粗筛：命中不了就不实例化（每个候选 fresh 一遍很贵，
@@ -67,7 +68,8 @@ matchCandidate tenv wtd name = case M.lookup name tenv of
             allowed  = S.unions (map ftv fs)
         return $ case matchCandidateType allowed (apply renaming ty) (wtdType wtd) of
             Nothing -> Nothing
-            Just su -> Just (name, map (applyPred su . applyPred renaming) ps)
+            Just su -> Just (name, map (applyPred su . applyPred renaming) ps
+                , apply su (apply renaming ty))
 
 -- | 「无前提 + 实例头唯一匹配」就当场兑现**非闭合**目标 —— 这就是 Haskell 的实例选择
 -- 规则：`Measured v (Node v a)` 含变量，但 `implicit def measuredNode` 不需要任何前提，
@@ -77,7 +79,7 @@ instanceForOpen :: Checker m => TEnv -> Wanted -> m (Maybe Text)
 instanceForOpen tenv wtd = do
     hits <- fmap (concatMap catMaybes) $ forM (wtdScope wtd) $ \frame ->
         mapM (matchCandidate tenv wtd) frame
-    case nub [n | (n, []) <- hits] of
+    case nub [n | (n, [], _) <- hits] of
         [name] -> return (Just name)
         _      -> return Nothing
 
@@ -105,16 +107,36 @@ resolveWanted tenv = resolve []
         resolve path wtd = do
             denv <- ask
             checkAbilityType denv (wtdType wtd)
-            let target = wtdType wtd
+            st0 <- get
+            let target = apply (effTypeSub st0) (wtdType wtd)
                 failAt e = throwError $ Located (wtdSpan wtd) e
-            unless (isClosedType target) $ failAt (AmbiguousImpType target)
             when (target `elem` path) $ failAt (ImpResolutionCycle (reverse (target: path)))
             when (length path >= 64) $ failAt (ImpResolutionDepth (reverse (target: path)))
-            selected <- case wtdSearch wtd of
-                Nothing -> search wtd (wtdScope wtd)
-                Just n -> byName wtd n (wtdScope wtd)
+            let selected = case wtdSearch wtd of
+                    Nothing -> search wtd (wtdScope wtd)
+                    Just n -> byName wtd n (wtdScope wtd)
 
-            let (name, predicates) = selected
+            -- 目标含自由变量时（`Container (FingerTree Int Int) a`），实例头的
+            -- 重复变量能把它钉住（a := Int）：选中候选后补一次双向统一，钉住就
+            -- 继续，钉不住（如 `Show a` 裸变量）仍按原来的歧义错误报。
+            predicates0 <- if isClosedType target
+                then do (name, ps, _) <- selected; return (name, ps)
+                else do
+                    hit <- tryInfer selected
+                    case hit of
+                        Left _ -> failAt (AmbiguousImpType target)
+                        Right (name, ps0, headTy) -> do
+                            ok <- tryInfer $ do
+                                _ <- unify (headTy, target)
+                                st <- get
+                                let rt = apply (effTypeSub st) target
+                                return (S.size (ftv rt) < S.size (ftv target) || isClosedType rt)
+                            case ok of
+                                Right True -> return ()
+                                _          -> failAt (AmbiguousImpType target)
+                            return (name, ps0)
+            st1 <- get
+            let (name, predicates) = (fst predicates0, map (applyPred (effTypeSub st1)) (snd predicates0))
             args <- forM predicates $ \p -> resolve (target: path) wtd
                 { wtdType = predType p, wtdName = predName p, wtdBind = Nothing, wtdSearch = predSearchName p }
             return $ foldl App (Var name) args 
@@ -129,7 +151,7 @@ resolveWanted tenv = resolve []
                     []     -> search wtd outer
                     [name] -> return name
                     many  -> throwError $ Located (wtdSpan wtd)
-                        (AmbiguousImp (wtdType wtd) (map fst many))
+                        (AmbiguousImp (wtdType wtd) [n | (n, _, _) <- many])
 
         byName wtd n = \case
             [] -> search wtd (wtdScope wtd)
@@ -171,7 +193,20 @@ matchCandidateType allowed= go M.empty
         go su (TVar v) act
             | S.member v allowed = case M.lookup v su of
                 Nothing -> Just (M.insert v act su)
-                Just old -> if old == act then Just su else Nothing
+                -- 已定形的候选变量对目标变量：把它已经拿到的钉子原样钉到目标
+                -- 变量上（重复变量头 Container (FingerTree v a) a 对
+                -- Container (FingerTree Int Int) x 里，a 先由 FingerTree 的
+                -- 实参定成 Int，再把 x 钉成 Int）。
+                Just old -> case act of
+                    TVar t
+                        | apply su old == TVar t -> Just su
+                        | otherwise -> case M.lookup t su of
+                            Nothing -> Just (M.insert t (apply su old) su)
+                            Just oldT -> if apply su oldT == apply su old then Just su else Nothing
+                    _ -> let a = apply su old
+                         in if a == apply su act then Just su else Nothing
+        -- 候选侧是实例自己写死的形状/字面构造时，目标变量不让钉：
+        -- `C a` 不会因为存在 `cInt :: C Int` 就被挑走。
         go su (TList a) (TList b) = go su a b
         go su (TTuple as) (TTuple bs) = manyTypes su as bs
         go su (TCon a as) (TCon b bs)

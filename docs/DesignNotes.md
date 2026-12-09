@@ -573,6 +573,23 @@ Haskell 的实例选择本来不看变量定没定：拿目标去匹配实例 **
 
 验收：hspec 5 条（开目标兑现 / 多态递归不再加深约束 / 有前提实例不兑现 / 歧义不猜 / 声明并使用的参数不被顶掉）+ `test/inst-open.txt` 金标 6 行；`388 examples, 0 failures`；其余金标逐字节不变；bench 见上表。
 
+## DN-031：隐藏字典跨道的三层根因——settle 收敛、实例体与普通 scheme 的不动点、实例匹配钉不住变量（2026-12-09）
+
+症状链：`Data.Group.groupBy` 在 pipeline/numcols/parsejson 三份语料里要么报 `Recursive dictionary constraints did not converge within 64 rounds`，要么跑起来后 `Eval Error: Pattern match is not exhaustive: no arm matches (EmptyCtr Data.Map.Leaf <closure m>)` —— `_toList` 拿到的是 `emptyMap` 的 EmptyCtr 字典而不是 Container 字典。三个独立根因依次暴露：
+
+**1. settle 的定点判等不认 α-排列。** 最小 3-def 复现（`groupBy → _mapToGroup empty → toGroup`）的燃烧批是 `TG.groupBy`，每轮 scheme 是同一棵树、类型变量编号整体轮换（`Container (Map a b) (String,Table) => c -> Table -> [Group]` 的 (a,b,c) 每轮换序）。原来的 `next /= applyTEnv su schs` 直接比结构，永远不等。现改成 `alphaSchemeKey`：谓词按出现顺序 + 类型做**首次出现重编号**（按 id 升序不是排列不变的，第一版就栽在这），`AutoImplicit` 的名字抹掉（容器/数字类自动名的序号会漂）。settle 2 轮内收敛，3-def 复现退化为正确的「隐式歧义」错误而不是烧燃料。
+
+**2. 实例体与普通 def 各对着过期的 scheme 展开（运行时字典错位的真凶）。** `programCheckerCore` 原来是三趟：普通 def（得 scheme₁）→ 隐式实例（对着 scheme₁ 展开）→ 普通 def 再查一遍（对着实例方案，得最终 scheme₂）。问题在**实例体停留在 scheme₁ 上**：`containerMap` 的 `fromList' = _fromList` 按 scheme₁ 的 `{Ord, EmptyCtr} => …` 补了**两个**字典洞，而 `_fromList` 末轮前提收敛成 `{Ord}` —— 运行时 `_fromList` 闭包只有一个字典 λ，多出来的 EmptyCtr 实参就顺位喂给了值参数 `l`，`go empty EmptyCtr` 在 `match l with [] | (k,v):rest` 上炸。现在改成不动点：每轮「实例（对上一轮普通 scheme）→ 普通 def（对本轮实例 scheme）」，用 α-等价比较双方 scheme，稳定即停（6 轮上限）。实例体与普通体因此总是配套。
+
+**3. 实例匹配选得中、钉不住（结果变量悬空）。** `toList ft`（含 `show`）里 `Container (FingerTree Int Int) a` 的 `a` 只能由实例头 `Container (FingerTree v a) a` 的**重复变量**钉成 Int。`matchCandidateType` 原来只允许候选侧变量绑定，目标侧的 `a` 永远悬空 → 匹配失败 → 一路 `Show [a]` 歧义。现在：
+   - 单向匹配补一条：候选变量**已定形**且对位是目标变量时，把它的值原样钉到目标变量上（重复变量头就靠这条）；候选侧是实例自己写死的形状/字面构造时**不钉**（否则 `C a` 会被唯一存在的 `cInt :: C Int` 顶掉，DN-028 的四条回归就是这么红的）。
+   - `resolveWanted` 对**非闭合目标**：选中唯一候选后补一次双向 `unify`，只有目标自由变量数确实减少才接受（`Container (FingerTree Int Int) a → … Int`）；钉不住（`Show a` 裸变量）仍报原来的「无法确定隐式参数类型」歧义。`matchCandidate` 因此多返回一个实例化头类型。
+   - 顶层表达式的隐式解析从「按 wants 顺序一次过」改成「失败留到下一轮重试」：`Show [a]` 先试会失败，`Container` 解出钉住 `a=Int` 之后重试即中。
+
+**附带**：`utils/Data/FingerTree.itr` 的 `containerFingerTree` 早就该泛化成 `∀v a. {Monoid v, Measured v a} => Container (FingerTree v a) a`，此前算出来 `sVars=[]`（变量被当成外层拥有）——根因就是第 2 条的 scheme 代际错位，不修不动点，单独改 `closeBinding` 永远对不齐。
+
+验收：`396 examples, 0 failures`；`test/run-golden.sh` 基线全绿（pipeline/numcols/parsejson 三条恢复，parsejson 顺带补回 `import Data.Map as M;`，见 DN-030 末尾的缺口 #2 绕过）；`FingerTree Int Int` 的 `fromList → toList` 端到端打印 `[1,2,3]`（无任何类型标注，`containerFingerTree` 的谓词在调用点自动解出）。`bench/run.sh` 四项全 `ok`。代价：最大模块图（pipeline）类型检查 6801→11044 ms、alloc 24068→33290 MB——多一轮实例/普通不动点 + 顶层隐式重试；后续可只在本轮任一 scheme 漂移时重查受影响的下游 SCC。
+
 ## DN-030：跨模块记录构造可写、导出表校验、隐式实例跨模块可见（2026-12-09）
 
 DN-026 缺口 #1 的修法落地，顺带补上它暴露的两处配套问题。

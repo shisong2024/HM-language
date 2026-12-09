@@ -779,7 +779,10 @@ inferBindingGroupWithNotes annoate impSet outer ienv ds = do
                         , let rn = renOf vs
                         , let g = map fst (nameGroups (groupWanted ws)) ]
                     next = applyTEnv (effTypeSub stD) nextRaw
-                if next /= applyTEnv su schs then settle (fuel - 1) su next ppd types hs sigMap
+                let old = applyTEnv su schs
+                    same = M.keysSet next == M.keysSet old &&
+                           all (\k -> alphaSchemeKey (next M.! k) == alphaSchemeKey (old M.! k)) (M.keys next)
+                if not same then settle (fuel - 1) su next ppd types hs sigMap
                 else finish su next (2 :: Int)
             where
                 -- 最后一轮：用当前 scheme 环境展开全部函数体并 closeBinding。
@@ -895,6 +898,48 @@ litWantFail w e@(Located sp err) = case (wtdLit w, err) of
   where
     litArg (TCon _ [t]) = t
     litArg t = t
+
+-- alphaSchemeKey: structural key for convergence (DN-031).
+-- settle instantiates fresh vars each round; seq comparison re-burns fuel forever.
+-- Auto-generated pred names (container0, ...) are ignored: their index can drift.
+-- Renumber by first occurrence (preds in order, then type): ascending-id order is
+-- not permutation invariant, so a scheme whose var ids rotate each round would
+-- never compare equal (TG.groupBy: pred Map k v + arg var permutes every round).
+alphaSchemeKey :: S' -> ([Pred], T')
+alphaSchemeKey sch = (map (renPred rn) ps, renT rn ty)
+  where
+    ps = sPreds sch
+    ty = sType sch
+    ordered = nub (concatMap inorder (map predType ps <> [ty]))
+    rest = S.toAscList (S.unions (map ftv (ty : map predType ps)))
+    rn = M.fromList (zip (ordered <> [i | i <- rest, i `notElem` ordered]) (map TVar [0 ..]))
+
+    inorder :: T' -> [Int]
+    inorder = \case
+        TVar i -> [i]
+        TList t -> inorder t
+        TTuple ts -> concatMap inorder ts
+        TFunc a e b -> inorder a <> inorderEff e <> inorder b
+        TCon _ ts -> concatMap inorder ts
+        _ -> []
+
+    inorderEff e =
+        concatMap (concatMap (concatMap inorder)) (M.elems (effParams e)) <> S.toAscList (effVars e)
+
+renPred :: TSub -> Pred -> Pred
+renPred rn = \case
+    Implicit t       -> Implicit (renT rn t)
+    NameImplicit n t -> NameImplicit n (renT rn t)
+    AutoImplicit _ t -> AutoImplicit "" (renT rn t)
+
+renT :: TSub -> T' -> T'
+renT rn = \case
+    TVar i -> M.findWithDefault (TVar i) i rn
+    TList t -> TList (renT rn t)
+    TTuple ts -> TTuple (map (renT rn) ts)
+    TFunc a e b -> TFunc (renT rn a) ((applyEff rn e) { effExclusions = M.empty }) (renT rn b)
+    TCon c ts -> TCon c (map (renT rn) ts)
+    t -> t
 
 closeBinding :: Checker m => Bool -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
 closeBinding mono outer ty wanted body now = do

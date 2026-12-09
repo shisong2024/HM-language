@@ -1,4 +1,4 @@
-{-# LANGUAGE LambdaCase, FlexibleContexts, TupleSections, OverloadedStrings, ConstraintKinds #-}
+{-# LANGUAGE LambdaCase, FlexibleContexts, TupleSections, OverloadedStrings, ConstraintKinds, ScopedTypeVariables #-}
 module Interp.TypeCheck 
     ( typeChecker
     , typeOfExprWE
@@ -25,7 +25,6 @@ import Control.Monad.Reader (MonadReader (ask), local)
 
 import Data.Set (Set)
 import Data.Graph (stronglyConnComp)
-import Data.Functor ((<&>))
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -117,12 +116,31 @@ programCheckerCore outerT outerI program = do
     (impBingdings, ordBindings, impT, defRes, failed) <-
         if null implicitDecls then return ([], bs, M.empty, res, fd)
         else do
-            let ordT = M.union (M.fromList [(cName b, cScheme b) | b <- bs]) provT
-            (_, bs2, res2, _) <- sccCheckerElab (M.union ordT outer) (impNames: [outerI]) implicitDecls
-            forM_ bs2 $ \b -> validateCandidate (cName b) (cScheme b)
-            let impT = M.fromList [(cName b, cScheme b) | b <- bs2]
-            (_, bs3, res3, fd3) <- sccCheckerElab (M.union impT outer) (impNames: [outerI]) ordinaryDecls
-            return (bs2, bs3, impT, M.union res2 res3, fd3)
+            -- 实例体与普通 def 互相引用：只跑一轮的话，实例体是对着「上一轮」的
+            -- 普通 scheme 展开的（例如 containerMap 的 fromList' = _fromList 按
+            -- 还带 EmptyCtr 前提的旧 scheme 补了两个字典洞），而普通 def 末轮
+            -- 才把前提收掉 —— 运行时多出来的字典实参就把值参数挤掉
+            -- （_fromList 的 l 吃进 emptyMap 的字典）。两轮收敛后两边
+            -- 用同一份 scheme 展开，才是配套的。
+            let schemeMap bs' = M.fromList [(cName b, cScheme b) | b <- bs']
+                stable a b' =
+                    M.keysSet a == M.keysSet b'
+                    && all (\k -> alphaSchemeKey (a M.! k) == alphaSchemeKey (b' M.! k)) (M.keys a)
+                go :: forall m. Checker m => Int -> M.Map Text S' -> M.Map Text S'
+                   -> m ([CBinding], [CBinding], M.Map Text S', M.Map Text StmtTy, Set Text)
+                go rounds prevOrd prevImp = do
+                    (_, bs2, res2, _) <-
+                        sccCheckerElab (M.union (M.union prevOrd provT) outer)
+                            (impNames: [outerI]) implicitDecls
+                    forM_ bs2 $ \b -> validateCandidate (cName b) (cScheme b)
+                    let impT' = schemeMap bs2
+                    (_, bs3, res3, fd3) <-
+                        sccCheckerElab (M.union impT' outer) (impNames: [outerI]) ordinaryDecls
+                    let ordT' = schemeMap bs3
+                    if rounds <= (1 :: Int) || (stable ordT' prevOrd && stable impT' prevImp)
+                        then return (bs2, bs3, impT', M.union res2 res3, fd3)
+                        else go (rounds - 1) ordT' impT'
+            go (6 :: Int) (schemeMap bs) M.empty
 
     let allBindings = impBingdings <> ordBindings
         newT = M.union impT (M.fromList [(cName b, cScheme b) | b <- ordBindings])
@@ -150,9 +168,25 @@ programCheckerCore outerT outerI program = do
                     let ws = map (applyWanted (effTypeSub stW)) ws0
                         (constWs, ws1) = partition constLitWant ws
                         constSolved = [(wtdHole w, Var "$litConst") | w <- constWs]
-                    solved <- forM ws1 $ \w ->
-                        resolveWanted env w `catchError` (throwError . litWantFail w)
-                            <&> (wtdHole w,)
+                    -- 隐式解析不该受 wants 排列次序影响：有的字典在解出的同时钉住
+                    -- 别的约束的类型变量（先解 Container (FingerTree Int Int) a 把
+                    -- a 定成 Int，Show [a] 才不再是裸变量）。一轮里逐个尝试，
+                    -- 失败的留到下一轮；整轮无进展时再报第一个错误。
+                    let solveAll = goS
+                        goS [] = return []
+                        goS pending = do
+                            (done, failed) <- foldM (attemptS) ([], []) pending
+                            case done of
+                                [] -> case failed of
+                                    (w, err): _ -> throwError (litWantFail w err)
+                                    [] -> return []
+                                _ -> (done <>) <$> goS (map fst failed)
+                        attemptS (done, failed) w = do
+                            r <- tryInfer (resolveWanted env w)
+                            return $ case r of
+                                Right c -> ((wtdHole w, c) : done, failed)
+                                Left err -> (done, failed <> [(w, err)])
+                    solved <- solveAll ws1
                     e' <- case fillHoles (M.fromList (solved <> constSolved)) (irExpr rr) of
                         Left h -> throwError $ Located Nothing $ EscapedImpHole h
                         Right x -> return x
@@ -162,7 +196,7 @@ programCheckerCore outerT outerI program = do
                     _ <- closeBinding True env tyE [] e' (applyEff (irSub rr) (irNow rr))
 
                     get >>= \st -> return
-                        ( freezeType st (apply (irSub rr) (irType rr)), e'
+                        ( freezeType st (apply (effTypeSub st) (apply (irSub rr) (irType rr))), e'
                         , resolveEff st (applyEff (irSub rr) (irNow rr)))
                 return (i, r)
 

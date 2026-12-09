@@ -3,6 +3,7 @@
 -- 用 BEGIN/END 标记把结果圈出来，golden 只比这一段（避开 import 时的定义回显）。
 
 import Json as J;
+import Data.Map as M;
 import Effects as E;
 
 def rt input = match E.runError (lambda u -> J.parseJson input) with

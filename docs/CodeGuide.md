@@ -478,20 +478,19 @@ V'（运行时值） + OutputEvent（Console 输出）
 
 | 函数 | 详解 |
 |------|------|
-| `programChecker`（57） | **总入口**。`withInferRollback`（出错回滚 Counter）包住：先做重复检查（data/eff/operation/def 名字不能重复），用 `buildProgramDEnv p` 建本程序的 DEnv，`mergeDEnv` 合并进已有 DEnv，再 `mergeDEnv (buildFieldAbilities usedFields)` 注入合成的字段 ability（字段多态用），`local (const denv)` 把它设为 Reader 环境，对 `StmtType` 跑 `checkEffTypes`，然后调 `programCheckerCore`。 |
-| `programCheckerCore`（84） | **真正的编排器**，最复杂的函数。流程见下。 |
-| `sccChecker`（39） | 旧版：SCC 分组检查一组 `Binding`，返回 `(TSub, TEnv)`。 |
-| `sccCheckerElab`（179） | 新版：SCC 分组 + **elaboration** + **错误恢复**。返回 `(TSub, [CBinding], Map id StmtTy, 失败名集合)`。 |
-| `candidateHeadsOverlap`（210） | 判断两个隐式候选的类型「头部」是否重叠（`:implicits` 用来提示潜在歧义）。 |
+| `programChecker`（59） | **总入口**。`withInferRollback`（出错回滚 Counter）包住：先做重复检查（data/eff/operation/def 名字不能重复），用 `buildProgramDEnv p` 建本程序的 DEnv，`mergeDEnv` 合并进已有 DEnv，再 `mergeDEnv (buildFieldAbilities usedFields)` 注入合成的字段 ability（字段多态用），`local (const denv)` 把它设为 Reader 环境，对 `StmtType` 跑 `checkEffTypes`，然后调 `programCheckerCore`。 |
+| `programCheckerCore`（92） | **真正的编排器**，最复杂的函数。流程见下。 |
+| `sccChecker`（41） | 旧版：SCC 分组检查一组 `Binding`，返回 `(TSub, TEnv)`。 |
+| `sccCheckerElab`（397） | 新版：SCC 分组 + **elaboration** + **错误恢复**。返回 `(TSub, [CBinding], Map id StmtTy, 失败名集合)`。 |
+| `candidateHeadsOverlap`（429） | 判断两个隐式候选的类型「头部」是否重叠（`:implicits` 用来提示潜在歧义）。 |
 
-**`programCheckerCore`（84）的实现步骤**（务必按此顺序理解）：
+**`programCheckerCore`（92）的实现步骤**（务必按此顺序理解）：
 1. **建三个环境**：`ctorEnv`（构造子的类型方案，`ctorSchemes`）、`oprEnv`（操作方案）、`outer`（外部已有的 TEnv）。
-2. **两趟隐式解析**（这是精髓）：
-   - 第一趟：给所有声明算**临时类型** `provT`（provisional），`sccCheckerElab ordinaryDecls` 检查普通定义。
-   - 第二趟：`sccCheckerElab implicitDecls`，对每个隐式定义 `validateCandidate`（校验它是合法候选，见 Implicit.hs）。
-   - 第三趟：用填好的隐式类型 `impT`，**再检查一遍普通定义** `sccCheckerElab ordinaryDecls`（这次隐式候选已知，洞能解析）。
-   > 为什么要多趟？因为隐式定义的类型可能依赖其它隐式定义，普通定义又依赖隐式定义——需要不动点式的迭代。
-3. **逐表达式终检**：对每条语句的表达式跑 `inferExpr` + `resolveWanted`（解剩余隐式约束）+ `fillHoles`（把洞替换成实际字典）+ `closeBinding`（泛化）。
+2. **隐式定义与普通定义的不动点**（这是精髓）：
+   - 先给所有声明算**临时类型** `provT`（provisional），`sccCheckerElab ordinaryDecls` 检查一遍普通定义。
+   - 然后交替跑：「隐式定义（对着上一轮普通 scheme）→ `validateCandidate` → 普通定义（对着这一轮的隐式 scheme）」，每轮比较两边的 scheme 是否 α-等价；稳定就停（6 轮上限）。
+   > 为什么不能只跑一轮「隐式→普通」？实例体是按**上一轮**普通 scheme 展开的：字典洞的个数/形状由 scheme 的前提决定。普通定义末轮才把某些前提兑掉之后（`_fromList` 的 EmptyCtr 前提被本模块实例兑现），实例体里多出来的洞就在运行时变成实参（`fromList'` 调 `_fromList` 时把 emptyMap 的字典喂给了 `l`）。两轮收敛后，实例体与普通体才用同一份 scheme 展开。见 DN-031。
+3. **逐表达式终检**：对每条语句的表达式跑 `inferExpr` + `resolveWanted`（解剩余隐式约束，失败留到下一轮重试——有的字典解出来才把别的约束的类型变量钉住）+ `fillHoles`（把洞替换成实际字典）+ `closeBinding`（泛化）。
 4. **重建/elaborate 语句**：把 elaborated body 代回语句，替换原始 body。
 5. **组装 `CProgram`** 返回。
 
