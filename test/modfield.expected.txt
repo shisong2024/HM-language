@@ -1,11 +1,11 @@
 1: data A.A
-  A.A {name, av} : (String -> (Int -> A.A))
-2: def A.mkA : (String -> (Int -> A.A))
+  A.A {name, av} : String -> Int -> A
+2: def A.mkA : String -> Int -> A
 1: data B.B
-  B.B {name, bv} : (String -> (Bool -> B.B))
-2: def B.mkB : (String -> (Bool -> B.B))
-3: def a : A.A
-4: def b : B.B
+  B.B {name, bv} : String -> Bool -> B
+2: def B.mkB : String -> Bool -> B
+3: def a : A
+4: def b : B
 5: Type : String
 Value: "ann"
 6: Type : String
@@ -14,7 +14,7 @@ Value: "bob"
 Value: 1
 8: Type : String
 Value: "bob"
-9: def getn : Forall a0 a1. {{name : a1 | a0}} => (a0 -> a1)
+9: def getn : Forall a0 a1. {{name : a1 | a0}} => a0 -> a1
 10: Type : String
 Value: "ann"
 11: Type : String

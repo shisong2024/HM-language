@@ -573,6 +573,23 @@ Haskell 的实例选择本来不看变量定没定：拿目标去匹配实例 **
 
 验收：hspec 5 条（开目标兑现 / 多态递归不再加深约束 / 有前提实例不兑现 / 歧义不猜 / 声明并使用的参数不被顶掉）+ `test/inst-open.txt` 金标 6 行；`388 examples, 0 failures`；其余金标逐字节不变；bench 见上表。
 
+## DN-032：可读性专项——类型显示、错误 positions/note、模式变量 hover（2026-12-10）
+
+用户的原始诉求：错误看不懂、红色波浪线范围怪、hover 类型「太晕」、`(.)` 不可定义。逐项方案与取舍：
+
+**1. 类型显示（`Pretty.printT'`/`prettyS'`/`prettyEff`）。** 全限定名太吵、auto 字典名（`container0 ::`）没信息、`Forall` 后的箭头层层加括号。改成：类型/effect 名只留尾段（`Data.Set.Set` → `Set`，`shortName`；`$` 前缀的内部合成名原样）；右嵌套箭头扁平化（`a -> b -> c`）；`AutoImplicit` 谓词只显示约束本身。**保留 `Forall a0 a1.` 前缀**（用户明确要求），变量仍按首次出现重编号。显式命名槽（`{o :: Ord a}`）不变。`(.)` 被限定名/字段访问语法占用，不改为算子；用户自己在 prelude 加 `(<<)`（`def (<<)` + `infixr 9` 今天就可用，实测 11/13 两例通过）。
+
+**2. 错误提示。** 三类改进，文案保持英文（用户要求 notes 里不要中文）：
+- **导入/重复类**回归可定位：`loadImportsBestEffort` 的诊断范围覆盖整条 import 语句（跨行也罩住）；裸名冲突按别名找到那条 import；`DuplicateDef` 无 span 时由 `secondDefSpan` 指到第二次定义的整行。
+- **span 精确化**：`App`/`DictCall` 的失败挂到实参（`locAt`）并保留 callee note；`if` 条件、比较运算、`match` 分支统一失败挂到具体子表达式并加语境 note（「the condition of `if` must be Bool.」等）；非穷尽 match 挂 scrutinee。
+- **文案**：`NumericLitMismatch` 说明「字面量类型被另一处用法定死」（`f 1 + f "s"` 这类此前会把锅甩给 `1`）；`String` 与 `[a]` 的错配追加「String is an opaque type here, not [Char]」专项 note。
+
+**3. 模式变量 hover。** `P'` 加 `PAt Span`（`Parser.withPatSpan` 包每个模式原子），`inferArm` 把绑定变量的 span→类型记进 `spanTypes`，`--check-types` 的 `types` 数组自然带上，扩展端无需改动；`exhaustive`/`matchP`/`patType`/`qualify`/`prettyP` 等消费方剥壳。构造子名走符号表，本来就能 hover。
+
+**4. 顺手**：`symbolsOf` 过滤 `$`/`#` 开头的内部名（保留用户算子 `$`）；扩展 README 校正「未保存编辑不生效」的过时说法（脏缓冲区写临时副本再查，早已生效）与模式 hover 覆盖。
+
+验收：`396 examples, 0 failures`（Spec 里 53 处显示断言 + 3 处 predicate 机械更新）；`run-golden.sh` 全绿（`--regen` 顺带补上 `modfield`/`print-r3` 两处此前不在 regen 列表里的金标）；`bench/run.sh` 四项 `ok`。
+
 ## DN-031：隐藏字典跨道的三层根因——settle 收敛、实例体与普通 scheme 的不动点、实例匹配钉不住变量（2026-12-09）
 
 症状链：`Data.Group.groupBy` 在 pipeline/numcols/parsejson 三份语料里要么报 `Recursive dictionary constraints did not converge within 64 rounds`，要么跑起来后 `Eval Error: Pattern match is not exhaustive: no arm matches (EmptyCtr Data.Map.Leaf <closure m>)` —— `_toList` 拿到的是 `emptyMap` 的 EmptyCtr 字典而不是 Container 字典。三个独立根因依次暴露：

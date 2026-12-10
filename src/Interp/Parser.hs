@@ -302,7 +302,7 @@ parseDefArg tab
 parsePatternArg :: Tabs -> Parser P'
 parsePatternArg tab = do
     p <- parsePat tab
-    case p of
+    case stripPAt p of
         PVar _ -> fail "variable parameter"
         PWild  -> fail "wildcard parameter"
         _      -> return p
@@ -453,7 +453,7 @@ parseLet tab = withSpan $ do
     e1 <- parseExpr tab
     _ <- symbol "in"
     e2 <- parseExpr tab
-    case p of
+    case stripPAt p of
         PVar n -> return $ Let n e1 e2
         _ -> let tmp = letTmpName sp0 in return $ Let tmp e1 (Match (Var tmp) [(p, e2)])
     where
@@ -850,9 +850,10 @@ equationParts (Def _ ps _ body) = (imps, cols, innerBody)
         Match _ [(pat, b)] | not (null exps) && all isPatternArgName exps ->
             (decompose (length exps) pat, b)
         _ -> (map PVar exps, body)
-    decompose 1 p           = [p]
-    decompose _ (PTuple cs) = cs
-    decompose _ _           = []
+    decompose 1 p = [p]
+    decompose _ p = case stripPAt p of
+        PTuple cs -> cs
+        _         -> []
 
 mergeGroup :: Text -> [Decl] -> Either Text Decl
 mergeGroup name eqDecls = do
@@ -1006,6 +1007,7 @@ sourceStatements = go False False 1 Nothing [] . T.unpack . maskComments
 
 irrefutableP :: P' -> Bool
 irrefutableP = \case
+    PAt _ p  -> irrefutableP p
     PVar _   -> True
     PWild    -> True
     PTuple s -> all irrefutableP s
@@ -1069,6 +1071,13 @@ withSpan p = do
     end   <- getSourcePos
     return $ At (Span start end) expr
 
+withPatSpan :: Parser P' -> Parser P'
+withPatSpan p = do
+    start <- getSourcePos
+    r <- p
+    end <- getSourcePos
+    return $ PAt (Span start end) r
+
 strayTvs :: T' -> [TypeVar]
 strayTvs = \case
     TInt -> []
@@ -1093,10 +1102,12 @@ parsePat tab = do
     return $ case m of Nothing -> h; Just t -> PCons h t
 
 parsePatAtom :: Tabs -> Parser P'
-parsePatAtom tab = parsePatParen tab <|> parsePatList tab <|> parsePatCtor tab <|> parsePatVar <|> parsePatBool <|> parsePatStr <|> parsePatInt
+parsePatAtom tab = withPatSpan $
+    parsePatParen tab <|> parsePatList tab <|> parsePatCtor tab <|> parsePatVar <|> parsePatBool <|> parsePatStr <|> parsePatInt
 
 parsePatArg :: Tabs -> Parser P'
-parsePatArg tab = parsePatParen tab <|> parsePatList tab <|> parsePatVar <|> parsePatBool <|> parsePatStr <|> parsePatInt <|> (PCtor <$> qname <*> pure [])
+parsePatArg tab = withPatSpan $
+    parsePatParen tab <|> parsePatList tab <|> parsePatVar <|> parsePatBool <|> parsePatStr <|> parsePatInt <|> (PCtor <$> qname <*> pure [])
 
 parsePatStr :: Parser P'
 parsePatStr = PStr <$> lexeme strLiteral
@@ -1310,6 +1321,7 @@ badSpan msp msg = case msp of
 
 desugarP :: RecTab -> P' -> Either Text P'
 desugarP tab = \case
+    PAt sp p -> PAt sp <$> desugarP tab p
     PCtor n ps | Just rest <- T.stripPrefix "$pat@" n -> patBuild tab rest ps
     PCtor n ps -> PCtor n <$> mapM (desugarP tab) ps
     PCons u v  -> PCons <$> desugarP tab u <*> desugarP tab v

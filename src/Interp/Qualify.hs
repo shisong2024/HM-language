@@ -96,6 +96,7 @@ qualifyProgram a prs = map (stmt (topsOf prs)) prs
 
         pat :: Tops -> P' -> P'
         pat t = \case
+            PAt sp p -> PAt sp (pat t p)
             PCtor n ps -> PCtor (qual (tCtors t) n) (map (pat t) ps)
             PCons u v  -> PCons (pat t u) (pat t v)
             PTuple ps  -> PTuple (map (pat t) ps)
@@ -188,6 +189,7 @@ renameTypeRefStmt m = stmt
 
         pat :: P' -> P'
         pat = \case
+            PAt sp p -> PAt sp (pat p)
             PCtor n ps -> PCtor (rn n) (map pat ps)
             PCons u v -> PCons (pat u) (pat v)
             PTuple ps -> PTuple (map pat ps)
@@ -280,6 +282,7 @@ resolveAliasStmt am = stmt
 
     pat :: P' -> P'
     pat = \case
+        PAt sp p -> PAt sp (pat p)
         PCtor n ps -> PCtor (rn n) (map pat ps)
         PCons u v -> PCons (pat u) (pat v)
         PTuple ps -> PTuple (map pat ps)

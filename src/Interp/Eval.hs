@@ -258,6 +258,7 @@ patVars = S.fromList . patVarsList
 
 patVarsList :: P' -> [Text]
 patVarsList = \case
+    PAt _ p -> patVarsList p
     PVar x -> [x]
     PCons p q -> patVarsList p ++ patVarsList q
     PTuple ps -> concatMap patVarsList ps
@@ -266,6 +267,7 @@ patVarsList = \case
 
 matchP :: (P', V') -> Maybe [(Text, V')]
 matchP = \case
+    (PAt _ p, v) -> matchP (p, v)
     (PWild, _) -> Just []
     (PVar x, v) -> Just [(x, v)]
 

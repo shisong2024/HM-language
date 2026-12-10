@@ -6,7 +6,7 @@ Value: 6.2
 Value: 8.2
 5: Type : Int
 Value: 7
-6: def f : (Float -> Float)
+6: def f : Float -> Float
 7: Type : Float
 Value: 10.0
 8: Type : Bool
@@ -25,6 +25,7 @@ Value: 2.5
 14 | if 1 then 2 else 3;
    |    ^
 Type mismatch: a numeric literal cannot have type Bool.
+  note: this literal's type was fixed by another use; all uses must agree on one numeric type.
 15: Type Error:
 15 | 1 + (lambda x -> x);
    |   ^

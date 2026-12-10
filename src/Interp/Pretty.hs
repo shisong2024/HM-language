@@ -101,20 +101,39 @@ printT' = go False
             TList tp -> "[" <> go False tp <> "]"
             TTuple tps -> "(" <> T.intercalate ", " (fmap (go False) tps) <> ")"
             TVar i -> "a" <> pack (show i)
-            TFunc t1 eff t2 -> "(" <> T.unwords 
-                (  [go False t1, "->"] <> [prettyEff eff | eff /= emptyEff] <> [go False t2])
-                <> ")"
+            t@TFunc {} -> parenIf needParen (arrowSpine t)
             TCon n x
                 | Just f <- T.stripPrefix "$get_" n, [rho, alpha] <- x ->
                     parenIf needParen ("{" <> f <> " : " <> go False alpha <> " | " <> go False rho <> "}")
                 | Just f <- T.stripPrefix "$set_" n, [rho, alpha] <- x ->
                     parenIf needParen ("{" <> f <> " := " <> go False alpha <> " | " <> go False rho <> "}")
                 | otherwise -> case x of
-                    [] -> n
-                    args -> parenIf needParen (T.unwords (n: fmap (go True) args))
-        
+                    [] -> shortName n
+                    args -> parenIf needParen (T.unwords (shortName n: fmap (go True) args))
+
+        -- 右嵌套箭头链扁平化成 `a -> b -> c`（本文件外的调用全都经过这里）。
+        arrowSpine :: T' -> Text
+        arrowSpine = \case
+            TFunc a e b ->
+                (case a of
+                    t@TFunc {} -> go True t
+                    _          -> go False a)
+                <> " ->"
+                <> (if e == emptyEff then " " else " " <> prettyEff e <> " ")
+                <> arrowSpine b
+            t -> go False t
+
         parenIf :: Bool -> Text -> Text
         parenIf b t = if b then "(" <> t <> ")" else t
+
+-- | 显示层短名：`Data.Set.Set` → `Set`。内部合成名（`$` 前缀）原样保留。
+shortName :: Text -> Text
+shortName n
+    | "$" `T.isPrefixOf` n = n
+    | otherwise = case T.splitOn "." n of
+        []     -> n
+        [_]    -> n
+        segs   -> last segs
                 
 
 prettyT' :: T' -> Text
@@ -125,8 +144,10 @@ prettyTypeError = \case
     UnboundVar t -> T.unwords [t, "is an unbound variable."]
     TypeMismatch t1 t2 -> case normalizeTs [t1, t2] of
         [a, b] -> T.unwords ["Type mismatch: expected", printT' b, "but got", printT' a] <> "."
+            <> stringListNote a b
         _ -> "Type mismatch."
-    NumericLitMismatch t -> "Type mismatch: a numeric literal cannot have type " <> prettyT' t <> "."
+    NumericLitMismatch t -> "Type mismatch: a numeric literal cannot have type " <> prettyT' t
+        <> ".\n  note: this literal's type was fixed by another use; all uses must agree on one numeric type."
     DuplicateDef tx -> "Duplicated definition: " <> tx <> "."
     OccurCheck -> "Occurs check failed."
     DuplicatePatVar x -> "The variable " <> x <> " is bound more than once in the same pattern."
@@ -196,6 +217,17 @@ prettyTypeError = \case
     FieldError msg -> "Field error: " <> msg
 
 
+-- | String 在本语言里是不透明类型（不是 [Char]）。这类错配写代码时很常见，
+-- 单独补一句解释，免得看着像类型系统算错了。
+stringListNote :: T' -> T' -> Text
+stringListNote a b
+    | isStringVsList a b || isStringVsList b a =
+        "\n  note: String is an opaque type here, not [Char]; list functions do not apply to it."
+    | otherwise = ""
+  where
+    isStringVsList TString TList {} = True
+    isStringVsList _ _ = False
+
 prettyS' :: S' -> Text
 prettyS' sch@(Forall vars preds ty) =
     let ordered = dedup (concatMap (varOrder . predType) preds <> varOrder ty)
@@ -222,7 +254,9 @@ prettyS' sch@(Forall vars preds ty) =
                     case p of 
                         Implicit t -> printT' (renumberT ren t)
                         NameImplicit n t -> predText n (renumberT ren t)
-                        AutoImplicit n t -> predText n (renumberT ren t)
+                        -- 自动生成的字典名（container0/num0/…）是实现细节：调用点自动补，
+                        -- 用户也无从引用，显示层不再露名字，只留约束本身。
+                        AutoImplicit _ t -> printT' (renumberT ren t)
                     | p <- predsShown
                     ]
                 <> "} => "
@@ -252,6 +286,7 @@ fieldNames d c = case sortOn (snd . snd)
 
 prettyP :: P' -> Text
 prettyP = \case
+    PAt _ p -> prettyP p
     PVar x -> x
     PWild -> "_"
     PInt n -> pack $ show n
@@ -423,8 +458,8 @@ prettyEff e = "{" <> T.intercalate ", " (concatMap label (S.toAscList (effLabs e
     where
         -- 同名 effect 可以有多个实例（保守 A）：逐条打出来，别只打第一条。
         label n = case M.lookup n (effParams e) of
-            Just (xs@(_: _)) -> [n <> " " <> T.unwords (map printT' ts) | ts <- xs]
-            _ -> [n]
+            Just (xs@(_: _)) -> [shortName n <> " " <> T.unwords (map printT' ts) | ts <- xs]
+            _ -> [shortName n]
         excluded i = case M.lookup i (effExclusions e) of
             Just ns | not (S.null ns) -> " \\ " <> T.intercalate "," (S.toAscList ns)
             _ -> ""

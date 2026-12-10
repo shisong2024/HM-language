@@ -193,10 +193,10 @@ V'（运行时值） + OutputEvent（Console 输出）
 
 | 函数 | 作用 |
 |------|------|
-| `printT'/prettyT'`（82/104） | 打印类型；`printT'` 会先 `normalizeT` 把类型变量重命名成 `a0,a1,...`。 |
-| `prettyEff`（381） | 打印效应行 `{Console, State s}`。 |
-| `prettyS'`（171） | 打印类型方案（含 `forall`、约束、效应）。 |
-| `prettyP`（216） | 打印模式。 |
+| `printT'/prettyT'`（92/139） | 打印类型。显示层：类型名只留尾段（`Data.Set.Set` → `Set`，`shortName`）、右嵌套箭头扁平化（`a -> b -> c`，不再层层加括号）；`prettyT'` 会先 `normalizeT` 把类型变量重命名成 `a0,a1,...`。 |
+| `prettyEff`（455） | 打印效应行 `{Console, State s}`（effect 标签同样走 `shortName`）。 |
+| `prettyS'`（231） | 打印类型方案（`Forall a0 a1. {…} => …`）。自动生成的字典槽（`AutoImplicit`）只显示约束本身、不显示 `container0 ::` 这类容器名；显式命名槽照常显示 `{o :: Ord a}`。 |
+| `prettyP`（287） | 打印模式（`PAt` 只剥掉不打印）。 |
 | `prettyBOpr`（17） | 打印运算符。 |
 | `debugE'`（20） | 打印表达式 AST（调试用）。 |
 | `prettyV'`（43） | 打印运行时值。 |
@@ -452,10 +452,12 @@ V'（运行时值） + OutputEvent（Console 输出）
 |------|------|
 | `checkTypesFile` | 读文件 → 加载 import（**best-effort**，坏 import 只报诊断不放弃）→ `runProgWithAt` 解析 → `checkBareClash`（裸名 vs 本文件定义）→ `renameTypeRefStmt (sBare s1)`（裸名类型/构造子改写）→ `expandProgram` 展开同义词 → `programChecker`。**若检查的就是 prelude 本身**（`sameFile path preludePath`，用 `canonicalPath`/`canonKey` 比较）则从 `initSession`（仅 builtins）起，避免把已加载的 prelude 再编译一遍导致 `Duplicate data`。 |
 | `renderCheckJson` | 输出 `{types, defs, symbols, diagnostics}`：`types` 是每个带 Span 的表达式类型（`sl/sc/el/ec` + 类型串），`defs` 是本文件顶层定义（行号 + 名 + 泛化 scheme），`symbols` 是所有可见名字（Prelude/import/本文件）的泛化 scheme，`diagnostics` 是带 Span 的错误。Span 末端按源码裁掉尾随空白/换行（`trimSpanEnd`）。 |
-| `symbolsOf` | 可见环境 = `cTEnv checked ∪ sTEnv s1`，供 hover 的“定义处泛化类型”。 |
-| `emitCheckJson`/`diagOfLocated` | 统一出口。**整批失败也走 `diagnostics`**（不再只给 `{"error"}`）：语法错从 Megaparsec 错误首行取 `path:line:col:`（`parseErrPos`）定位，程序级类型错用 `Located` 的 Span，import 失败带行号并继续。 |
+| `symbolsOf` | 可见环境 = `cTEnv checked ∪ sTEnv s1`，供 hover 的“定义处泛化类型”。以 `$`/`#` 开头的内部实现名（`$fieldErr`、`#cons`、`$dictHint@…`）不进表；`$` 本身是用户算子，保留。 |
+| `emitCheckJson`/`diagOfLocated` | 统一出口。**整批失败也走 `diagnostics`**（不再只给 `{"error"}`）：语法错从 Megaparsec 错误首行取 `path:line:col:`（`parseErrPos`）定位，程序级类型错用 `Located` 的 Span，import 失败带**覆盖整条语句**的 Span（跨行 import 也罩住）并继续；`DuplicateDef` 无 Span 时用 `secondDefSpan` 指到第二次定义的整行。 |
 
-**Span 类型收集（编译器侧）**：`Types.Counter` 加 `spanTypes :: [(Span,T')]`，`Infer.inferExpr` 在每个 `At sp` 节点记下推断类型；`Types.CProgram` 加 `cSpanTypes`，`TypeCheck.programCheckerCore` 用该批最终替换（`ordSub`；顶层表达式语句各自的 `irSub` 在 `exprRes` 循环就地 `apply`）后 `normalizeT` 归一化并按 Span 去重（保最新）。
+**Span 类型收集（编译器侧）**：`Types.Counter` 加 `spanTypes :: [(Span,T')]`，`Infer.inferExpr` 在每个 `At sp` 节点记下推断类型；**模式绑定变量**也记（`Parser.withPatSpan` 给模式原子包 `PAt`，`Infer.inferArm` 用 `collectPatVars` 把每个变量的 span 与 `patType` 给出的类型并进 `spanTypes`；`exhaustive` 入口先 `stripPAt` 再判穷尽）；`Types.CProgram` 加 `cSpanTypes`，`TypeCheck.programCheckerCore` 用该批最终替换（`ordSub`；顶层表达式语句各自的 `irSub` 在 `exprRes` 循环就地 `apply`）后 `normalizeT` 归一化并按 Span 去重（保最新）。
+
+**类型错误的 Span/语境注记**：`Infer` 的 `locAt` 给未定位错误补最内层 span、`noteAt` 追加英文 note。应用处（`App`/`DictCall`）挂实参 span 再交 `calleeNote`；`if` 条件、比较运算、`match` 分支统一失败分别挂条件/右操作数/分支体并附语境注；`checkNonExhaustive` 挂 scrutinee。`Pretty` 对 `String` 与 `[a]` 的错配加专项 note（String 是不透明类型）。
 
 **运算符 span**：`Parser.parseOpr` 把用户运算符（`tbFix`）构造成 `App (App (At span (Var op)) …)`，hover 才能显示运算符自身的实例化类型；内建 `BOpr` 无独立 span。
 

@@ -21,6 +21,7 @@ import Interp.TypeCheck.Solver
 
 patType :: Checker m => P' -> m (TSub, T', TEnv)
 patType = \case
+    PAt _ p -> patType p
     PWild -> fresh <&> (M.empty, , M.empty)
     PVar x -> fresh >>= \v -> return (M.empty, v, M.singleton x (Forall S.empty [] v))
     PInt _ -> return (M.empty, TInt, M.empty)
@@ -79,6 +80,7 @@ checkDupPatVar p = case fstDuplicate (patVarsList p) of
 
 irrefutable :: P' -> Bool
 irrefutable = \case
+    PAt _ p   -> irrefutable p
     PVar _    -> True
     PWild     -> True
     PTuple ps -> all irrefutable ps
@@ -87,7 +89,7 @@ irrefutable = \case
 
 
 exhaustive :: DEnv -> T' -> [P'] -> Bool
-exhaustive denv t ps = any irrefutable ps || case t of
+exhaustive denv t ps0 = any irrefutable ps || case t of
     TInt -> True
     TFloat -> True
     TString -> True
@@ -113,6 +115,7 @@ exhaustive denv t ps = any irrefutable ps || case t of
         Nothing -> True
         Just ctors -> all (covered act) ctors
     where
+        ps = map stripPAt ps0
         covered :: [T'] -> Text -> Bool
         covered act c =
             any (\case PCtor m qs -> m == c && all irrefutable qs; _ -> False) ps ||

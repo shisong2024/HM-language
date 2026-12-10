@@ -56,7 +56,7 @@ cabal run interp -- example.txt
 - Int 的除法/取模是普通函数 `div`/`mod`（向下取整，底层原语）。
 - `Floating a`：`sqrt`、`exp`、`log`、`**`（字段 `sqrt'/exp'/log'/powF'`）——2026-11-26 起 `**`/`sqrt` 不再是 Float 专用。
 - `Complex`（`utils/Num/Complex.itr`）：`Complex { real, imagine }`，带 `Num`/`Fractional`/`Floating`/`Show` 实例与 `norm`；`sqrt z`、`exp z`、`log z`、`z ** n` 都走通用接口（极坐标实现），`show` 对负虚部输出 `1.0-2.0i` 这类形式。
-`Ord Float`/`Show Float` 已提供；转换与解析用 `toFloat`、`fromFloat`、`readFloat`。隐式字典由调用点自动补齐；实现层 auto 命名的**闭合**字典（如 `{num0 :: Num Int}`）在类型显示中被隐藏，泛型定义仍显示 `{num::Num a}`。
+`Ord Float`/`Show Float` 已提供；转换与解析用 `toFloat`、`fromFloat`、`readFloat`。隐式字典由调用点自动补齐；实现层 **auto 命名**的字典（如 `{num0 :: Num Int}`、`{container0 :: Container (Set a) a}`）一律不在类型显示里露出容器名（2026-12-10 起，`{Num Int}`、`{Container (Set a0) a0}`），只有用户**显式命名**的槽（如 `{o :: Ord a}`）才带名字。
 
 ```text
 def square x = x * x;
@@ -190,8 +190,8 @@ def toDigit l = match l with
 **字段多态。** `def getName r = r.name`（不加标注）对**任何**带 `name` 字段的 record 类型都成立，类型显示为记录行约束：
 
 ```text
-def getName r = r.name;              -- Forall a0 a1. {name : a1 | a0} => (a0 -> a1)
-def setname r x = r { name = x };    -- Forall a0 a1. {name := a1 | a0} => (a0 -> (a1 -> a0))
+def getName r = r.name;              -- Forall a0 a1. {name : a1 | a0} => a0 -> a1
+def setname r x = r { name = x };    -- Forall a0 a1. {name := a1 | a0} => a0 -> a1 -> a0
 getName (Person "Ann" 30);           -- "Ann"
 getName (Cat "Tom");                 -- "Tom"（同一函数，不同 data、不同字段类型）
 ```

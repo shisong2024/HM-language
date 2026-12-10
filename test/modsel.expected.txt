@@ -1,13 +1,13 @@
 1: def A.a : Int
 2: def A.b : Int
 3: data A.T
-  A.T : (Int -> A.T)
+  A.T : Int -> T
 1: def H.a : Int
 2: def H.b : Int
 3: data H.T
-  H.T : (Int -> H.T)
-8: def withT : (A.T -> Int)
-9: def addA : (Int -> Int)
+  H.T : Int -> T
+8: def withT : T -> Int
+9: def addA : Int -> Int
 11: Type : Int
 Value: 15
 12: Type : Int

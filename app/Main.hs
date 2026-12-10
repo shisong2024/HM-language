@@ -101,7 +101,7 @@ checkTypesFile base path = do
             emitCheckJson "" [] [] Nothing
                 [(Just (1, 1, 1, 1), "Cannot read " <> T.pack path <> " : " <> msg)]
         Right content -> do
-            let parsedImps = [(i, parseImportLineText path l) | (i, l) <- importLinesWithNo content]
+            let parsedImps = [(i, l, parseImportLineText path l) | (i, l) <- importLinesWithNo content]
             (s1, impDiags) <- loadImportsBestEffort base0 (dirOf path) parsedImps
             case runProgWithAt path (Tabs (sFixities s1) (sFields s1) (sessionAliasMap s1) (sBare s1)) (stripModuleHeader (blanckImportLines content)) of
                 Left perr ->
@@ -109,9 +109,9 @@ checkTypesFile base path = do
                     in emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
                          ((dspan, "Parse Error:\n" <> perr) : impDiags)
                 Right (_tb, lprs)
-                    | Just msg <- checkBareClash [d | (_, Right d) <- parsedImps] (map snd lprs) ->
+                    | Just (a, msg) <- checkBareClash [d | (_, _, Right d) <- parsedImps] (map snd lprs) ->
                         emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
-                            ((Nothing, msg) : impDiags)
+                            ((importSpanOf parsedImps a, msg) : impDiags)
                 Right (_tb, lprs) ->
                     case expandProgram (sSyns s1)
                             (map (renameTypeRefStmt (sBare s1) . resolveAliasStmt (sessionAliasMap s1) . snd) lprs) of
@@ -125,8 +125,12 @@ checkTypesFile base path = do
                                     (sNext s1)
                             case tcRes of
                                 Left terr ->
-                                    emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
-                                        (diagOfLocated content terr : impDiags)
+                                    let (msp, dmsg) = diagOfLocated content terr
+                                        msp' = case msp of
+                                            Just _  -> msp
+                                            Nothing -> secondDefSpan content lprs terr
+                                    in emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
+                                        ((msp', dmsg) : impDiags)
                                 Right checked -> do
                                     let defsList =
                                             [ (line, n, prettyS' sch)
@@ -179,27 +183,61 @@ importLinesWithNo t = [(s, T.strip txt) | (s, txt, _) <- importSpans t]
 
 -- | 尽力加载 import：失败的收集成诊断（定位到 import 行），成功的照常应用；
 -- 坏一个 import 不再让整文件失去类型信息（B）。
-loadImportsBestEffort :: Session -> FilePath -> [(Int, Either Text ImportDecl)]
+loadImportsBestEffort :: Session -> FilePath -> [(Int, Text, Either Text ImportDecl)]
                       -> IO (Session, [(Maybe (Int, Int, Int, Int), Text)])
 loadImportsBestEffort base dir = go base []
   where
-    atLine i = Just (i, 1, i, 1)
+    -- 诊断范围覆盖整条 import 语句（含跨行），红色波浪线不再缩成一个点。
+    atLine i txt =
+        let ls = T.splitOn "\n" txt
+        in Just (i, 1, i + length ls - 1, T.length (last ls) + 1)
     go s acc [] = return (s, reverse acc)
-    go s acc ((i, Left e) : rest) =
-        go s ((atLine i, "Import Error: " <> e) : acc) rest
-    go s acc ((i, Right d) : rest) = do
+    go s acc ((i, txt, Left e) : rest) =
+        go s ((atLine i txt, "Import Error: " <> e) : acc) rest
+    go s acc ((i, txt, Right d) : rest) = do
         rr <- resolveImportDecl dir d
         case rr of
-            Left err -> go s ((atLine i, "Import Error: " <> err) : acc) rest
+            Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
             Right (disp, resolved) -> case checkImportTarget s (importAlias d) resolved of
-                Left err -> go s ((atLine i, "Import Error: " <> err) : acc) rest
+                Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
                 Right () -> do
                     r <- loadModule False base [] (importAlias d) disp resolved
                     case r of
-                        Left err -> go s ((atLine i, "Import Error: " <> err) : acc) rest
+                        Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
                         Right (ref, view) -> case applyLoaded True d s ref view of
-                            Left err -> go s ((atLine i, "Import Error: " <> err) : acc) rest
+                            Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
                             Right s' -> go s' acc rest
+
+-- | 按导入别名找那条 import 语句的 4 元组范围。
+importSpanOf :: [(Int, Text, Either Text ImportDecl)] -> Text -> Maybe (Int, Int, Int, Int)
+importSpanOf imps a = case [spanOf i txt | (i, txt, d) <- imps, matches d] of
+    s: _ -> Just s
+    []   -> Nothing
+  where
+    matches (Right d) = importAlias d == a
+    matches (Left _)  = False
+    spanOf i txt =
+        let ls = T.splitOn "\n" txt
+        in (i, 1, i + length ls - 1, T.length (last ls) + 1)
+
+-- | 错误没带 span 时的兜底：DuplicateDef 指到同名 def 的第二次定义整行。
+secondDefSpan :: Text -> [(Int, Statement)] -> Located TypeError -> Maybe (Int, Int, Int, Int)
+secondDefSpan content lprs (Located Nothing (DuplicateDef n)) =
+    case [ln | (ln, stmt) <- lprs, stmtDefName stmt == Just n] of
+        (_ : ln : _) -> Just (ln, 1, ln, lineLen ln + 1)
+        _            -> Nothing
+  where
+    lineLen ln = maybe 1 T.length (indexMaybe (ln - 1) (T.lines content))
+    indexMaybe k xs = case drop k xs of
+        x: _ -> Just x
+        []   -> Nothing
+secondDefSpan _ _ _ = Nothing
+
+stmtDefName :: Statement -> Maybe Text
+stmtDefName = \case
+    StmtDef (Def n _ _ _) -> Just n
+    StmtImp (Def n _ _ _) -> Just n
+    _                     -> Nothing
 
 -- | 从 Megaparsec 错误文本首行 @path:line:col:@ 取 (line, col)。
 parseErrPos :: Text -> Maybe (Int, Int)
@@ -218,7 +256,7 @@ emitCheckJson content defsList symbolsList mc extraDiags =
 -- prelude / import 的同名条目，供 hover 显示“定义处泛化类型”。
 symbolsOf :: Session -> Maybe CProgram -> [(Text, Text)]
 symbolsOf s mc =
-    [ (n, prettyS' sch) | (n, sch) <- M.toList env ]
+    [ (n, prettyS' sch) | (n, sch) <- M.toList env, not (internalSym n) ]
     <> [ (mrAlias r <> T.drop (T.length (mrName r)) n, prettyS' sch)
        | (_, r) <- M.toList (sImports s)
        , mrAlias r /= mrName r
@@ -230,6 +268,8 @@ symbolsOf s mc =
     env = case mc of
         Just c  -> M.union (cTEnv c) (sTEnv s)
         Nothing -> sTEnv s
+    -- 内部实现名不进 hover 的符号表（$fieldErr、#cons、$dictHint@… 等）；`$` 是用户算子，保留。
+    internalSym n = n /= "$" && (T.isPrefixOf "$" n || T.isPrefixOf "#" n)
 
 -- | 把 Located TypeError 的 span 转成「裁过尾空白的 4 元组」诊断。
 diagOfLocated :: Text -> Located TypeError -> (Maybe (Int, Int, Int, Int), Text)
@@ -439,7 +479,7 @@ loadScript loud base s0 path = do
                         case runProgWithAt path (Tabs (sFixities s1) (sFields s1) (sessionAliasMap s1) (sBare s1)) body of
                             Left perr -> TIO.putStrLn ("Parse Error:\n" <> perr) >> return (s1, False)
                             Right (_tb, lprs)
-                                | Just msg <- checkBareClash imps (map snd lprs) ->
+                                | Just (_, msg) <- checkBareClash imps (map snd lprs) ->
                                     TIO.putStrLn ("Import Error: " <> msg) >> return (s1, False)
                             Right (tb, lprs) -> do
                                 (s2, ok2) <- execBatch loud
@@ -518,7 +558,7 @@ loadModule loud base stack alias display resolved = do
         in case runProgWithAt disp (Tabs (sFixities env) (sFields env) aliasMap bareMap) body of
             Left perr -> return $ Left perr
             Right (_tb, lprs)
-                | Just msg <- checkBareClash imps (map snd lprs) -> return $ Left msg
+                | Just (_, msg) <- checkBareClash imps (map snd lprs) -> return $ Left msg
             Right (tb, lprs) -> do
                 let unq = resolveAliases aliasMap (map snd lprs)
                     prs = qualifyProgram mname unq
@@ -1008,10 +1048,10 @@ applyImportSel d ref view = case importSel d of
 
 -- 裸名导入 vs 本文件自身定义 → duplicate。import 先于 body 应用，
 -- addBareIfNeeded 看不到本文件后面的 def/data/type，所以在这里按程序文本再查一遍。
-checkBareClash :: [ImportDecl] -> [Statement] -> Maybe Text
+checkBareClash :: [ImportDecl] -> [Statement] -> Maybe (Text, Text)
 checkBareClash imps stmts =
     case [(a, n) | (a, n) <- bare, n `elem` own] of
-        ((a, n) : _) -> Just ("duplicate definition: `" <> n
+        ((a, n) : _) -> Just (a, "duplicate definition: `" <> n
             <> "` (bare import from `" <> a <> "` conflicts with a definition in this file)")
         [] -> Nothing
   where

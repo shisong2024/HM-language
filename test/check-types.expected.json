@@ -2,6 +2,20 @@
   "types": [
     {
       "sl": 2,
+      "sc": 16,
+      "el": 2,
+      "ec": 17,
+      "t": "String"
+    },
+    {
+      "sl": 2,
+      "sc": 18,
+      "el": 2,
+      "ec": 19,
+      "t": "Int"
+    },
+    {
+      "sl": 2,
       "sc": 23,
       "el": 2,
       "ec": 24,
@@ -12,7 +26,7 @@
       "sc": 17,
       "el": 3,
       "ec": 18,
-      "t": "(a0 -> {e0} a0)"
+      "t": "a0 -> {e0} a0"
     },
     {
       "sl": 3,
@@ -33,7 +47,7 @@
       "sc": 20,
       "el": 3,
       "ec": 21,
-      "t": "(a0 -> {e0} a0)"
+      "t": "a0 -> {e0} a0"
     },
     {
       "sl": 3,
@@ -54,7 +68,7 @@
       "sc": 1,
       "el": 4,
       "ec": 8,
-      "t": "(P -> String)"
+      "t": "P -> String"
     },
     {
       "sl": 4,
@@ -75,7 +89,7 @@
       "sc": 10,
       "el": 4,
       "ec": 11,
-      "t": "(String -> (Int -> P))"
+      "t": "String -> Int -> P"
     },
     {
       "sl": 4,
@@ -103,7 +117,7 @@
       "sc": 1,
       "el": 5,
       "ec": 6,
-      "t": "((Int -> {e0} Int) -> (Int -> {e0} Int))"
+      "t": "(Int -> {e0} Int) -> Int -> {e0} Int"
     },
     {
       "sl": 5,
@@ -117,14 +131,14 @@
       "sc": 7,
       "el": 5,
       "ec": 26,
-      "t": "(Int -> Int)"
+      "t": "Int -> Int"
     },
     {
       "sl": 5,
       "sc": 8,
       "el": 5,
       "ec": 25,
-      "t": "(Int -> Int)"
+      "t": "Int -> Int"
     },
     {
       "sl": 5,
@@ -145,7 +159,7 @@
       "sc": 22,
       "el": 5,
       "ec": 23,
-      "t": "(Int -> (Int -> Int))"
+      "t": "Int -> Int -> Int"
     },
     {
       "sl": 5,
@@ -166,12 +180,12 @@
     {
       "line": 2,
       "name": "getName",
-      "t": "(P -> String)"
+      "t": "P -> String"
     },
     {
       "line": 3,
       "name": "twice",
-      "t": "Forall a0 e0. ((a0 -> {e0} a0) -> (a0 -> {e0} a0))"
+      "t": "Forall a0 e0. (a0 -> {e0} a0) -> a0 -> {e0} a0"
     }
   ],
   "diagnostics": []

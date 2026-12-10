@@ -6,7 +6,7 @@ b
 Value: Unit
 2: Type : Unit
 Value: Unit
-3: def greet : (String -> {Console} Unit)
+3: def greet : String -> {Console} Unit
 4: Type : Unit
 Value: Unit
 5: Type : [Unit]

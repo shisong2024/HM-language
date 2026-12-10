@@ -22,7 +22,12 @@ data P'
     | PCons P' P'
     | PTuple [P']
     | PCtor Text [P']
+    | PAt Span P'
     deriving (Show, Eq)
+
+stripPAt :: P' -> P'
+stripPAt (PAt _ p) = stripPAt p
+stripPAt p = p
 
 data E'
     = ILit Integer

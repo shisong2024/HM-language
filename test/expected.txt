@@ -18,7 +18,7 @@ Value: -5
 Value: 6
 10: Type : Int
 Value: -5
-11: Type : (a0 -> a0)
+11: Type : a0 -> a0
 Value: <closure x :: ...>
 12: Type : Int
 Eval Error:
@@ -68,7 +68,7 @@ Value: 10
 zzz is an unbound variable.
 33: Type Error:
 33 | lambda x -> x x;
-   |             ^
+   |               ^
 Occurs check failed.
 34: Type : Int
 Value: 4
@@ -82,7 +82,7 @@ Value: 11
 Value: 5
 39: Type : Int
 Value: 1
-40: Type : (a0 -> a0)
+40: Type : a0 -> a0
 Value: <closure x :: ...>
 41: Type : Int
 Value: 1
@@ -99,11 +99,13 @@ oddx is an unbound variable.
 46: Type Error:
 46 | 1 2;
    | ^
-Type mismatch: a numeric literal cannot have type (Int -> {e0} a0).
+Type mismatch: a numeric literal cannot have type Int -> {e0} a0.
+  note: this literal's type was fixed by another use; all uses must agree on one numeric type.
 47: Type Error:
 47 | (lambda x -> x) 1 2;
    |                 ^
-Type mismatch: a numeric literal cannot have type (Int -> {e0} a0).
+Type mismatch: a numeric literal cannot have type Int -> {e0} a0.
+  note: this literal's type was fixed by another use; all uses must agree on one numeric type.
 48: Type : Bool
 Value: false
 49: Type Error:
@@ -114,30 +116,31 @@ No implicit value of type Num Bool is available.
 50 | if 1 then 2 else 3;
    |    ^
 Type mismatch: a numeric literal cannot have type Bool.
+  note: this literal's type was fixed by another use; all uses must agree on one numeric type.
 51: Type Error:
 51 | 1 + (lambda x -> x);
    |   ^
 Cannot determine the type required by implicit parameter Num (a0 -> a0).
   note: implicit search does not choose ordinary type variables.
-52: def inc : Forall a0. {num0 :: Num a0} => (a0 -> a0)
-53: def twice_inc : Forall a0. {num0 :: Num a0} => (a0 -> a0)
+52: def inc : Forall a0. {Num a0} => a0 -> a0
+53: def twice_inc : Forall a0. {Num a0} => a0 -> a0
 54: Type : Int
 Value: 3
 55: def k : Int
-56: def plus_k : (Int -> Int)
+56: def plus_k : Int -> Int
 57: Type : Int
 Value: 6
-58: def max2 : Forall a0. {ord0 :: Ord a0} => (a0 -> (a0 -> a0))
-59: def max3 : Forall a0. {ord0 :: Ord a0} => (a0 -> (a0 -> (a0 -> a0)))
+58: def max2 : Forall a0. {Ord a0} => a0 -> a0 -> a0
+59: def max3 : Forall a0. {Ord a0} => a0 -> a0 -> a0 -> a0
 60: Type : Int
 Value: 4
-61: def count : Forall a0 a1. {num0 :: Num a0, num1 :: Num a1} => (a0 -> a1)
+61: def count : Forall a0 a1. {Num a0, Num a1} => a0 -> a1
 62: Type : Int
 Value: 0
-63: def fact : Forall a0. {num0 :: Num a0} => (a0 -> a0)
+63: def fact : Forall a0. {Num a0} => a0 -> a0
 64: Type : Int
 Value: 2432902008176640000
-65: def fib : Forall a0. {ord0 :: Ord a0, num0 :: Num a0} => (a0 -> a0)
+65: def fib : Forall a0. {Ord a0, Num a0} => a0 -> a0
 66: Type : Int
 Value: 610
 67: Type : Int
@@ -158,6 +161,7 @@ Value: (1, (2, true))
 74 | [1,true];
    |  ^
 Type mismatch: a numeric literal cannot have type Bool.
+  note: this literal's type was fixed by another use; all uses must agree on one numeric type.
 75: Type Error:
 75 | if true then (1,2) else (1,2,3);
    | ^

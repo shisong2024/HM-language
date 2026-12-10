@@ -124,7 +124,8 @@ if [ "${1:-}" = "--regen" ]; then
                 "test/modsel-clash.txt:test/modsel-clash.expected.txt" \
                 "test/modsel-hidden.txt:test/modsel-hidden.expected.txt" \
                 "test/modsel-hide.txt:test/modsel-hide.expected.txt" \
-                "test/float.txt:test/float.expected.txt"; do
+                "test/float.txt:test/float.expected.txt" \
+                "test/modfield.txt:test/modfield.expected.txt" \n                "test/print-r3.txt:test/print-r3.expected.txt"; do
         corpus=${pair%%:*}; golden=${pair##*:}
         actual "$corpus" > "$golden"
         echo "已重写 $golden（$(wc -l < "$golden") 行，来自 $corpus）"
@@ -513,7 +514,7 @@ repl_check "REPL 的 :t 打印表达式类型"            ':t 1+1\n'            
 repl_check "REPL 的 :t 尾部带分号也收"            ':t 1+1;\n'             'Type: Int'
 # 2026-11-28：`:t 名字` 改为直接回显绑定的方案（方案 A 的默认化会把实例化的
 # 新鲜变量钉成 Int，旧断言 `Int -> Int` 与 def 回显自相矛盾）。
-repl_check "REPL 的 :t 认得会话里的 def"          'def f x = x + 1;\n:t f\n' '{num0 :: Num a0} => (a0 -> a0)'
+repl_check "REPL 的 :t 认得会话里的 def"          'def f x = x + 1;\n:t f\n' '{Num a0} => a0 -> a0'
 repl_check "REPL 解析错误不退出、继续下一行"      '(((\n1+1;\n'           'Value: 2'
 repl_check "REPL 类型变量显示从 a0 起编号"        'lambda a -> a;\nlambda b -> b;\n' 'a0 -> a0'
 # 会话跑很久之后计数器会到 100+，显示层必须把它压回 a0/a1（旧行为会打 a1xx）。
@@ -521,7 +522,7 @@ repl_check "REPL 类型变量显示从 a0 起编号"        'lambda a -> a;\nlam
 #   再 :load（重复加载 prelude 现在会报 "Duplicate data declaration: Unit"，见 DN-013）。
 #   map 的类型现在带效果变量 {e0}（R4 效果跟踪），needle 相应更新。
 repl_check "长会话里 :t 仍从 a0 起编号（不泄漏计数器原值）" \
-    ':t map\n' '((a0 -> {e0} a1) -> ([a0] -> {e0} [a1]))'
+    ':t map\n' '(a0 -> {e0} a1) -> [a0] -> {e0} [a1]'
 
 # 2026-09-23 补：def 体调用另一个 def。
 # 之前缺这条，于是 Eval.hs「闭包只捕获本 SCC 的 knot」的缺陷没被发现 ——

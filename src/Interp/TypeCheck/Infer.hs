@@ -35,6 +35,19 @@ outerSpan = \case
     At sp _ -> Just sp
     _       -> Nothing
 
+-- | 已定位的错误保留原 span；未定位的挂到给定表达式的最内层位置。
+locAt :: E' -> Located TypeError -> Located TypeError
+locAt e (Located sp err) = Located (maybe (topSp e) Just sp) err
+
+-- | 给错误补一句英文语境 note（span 不动，note 追加在错误正文之后）。
+noteAt :: Text -> Located TypeError -> Located TypeError
+noteAt nt (Located sp err) = Located sp (WithNote ("note: " <> nt) err)
+
+topSp :: E' -> Maybe Span
+topSp = \case
+    At sp _ -> Just sp
+    _       -> Nothing
+
 typeChecker :: Checker m => TEnv -> E' -> m (TSub, T')
 typeChecker env e = do
     r <- inferExpr env [] e
@@ -193,6 +206,7 @@ inferExprCore env ienv e = case e of
         case op of
             OCmp _ -> do
                 u <- unify (apply su0 (irType ra), apply su0 (irType rb))
+                    `catchError` (throwError . noteAt "both operands of this comparison must have the same type." . locAt b)
                 let su = compose u su0
                 return $ InferRes su (map (applyWanted su) (irWanted ra <> irWanted rb))
                     TBool (BOpr op (irExpr ra) (irExpr rb))
@@ -229,6 +243,7 @@ inferExprCore env ienv e = case e of
     If c yes no -> do
         rc <- inferExpr env ienv c
         u0 <- unify (irType rc, TBool)
+            `catchError` (throwError . noteAt "the condition of `if` must be Bool." . locAt c)
         let su0 = compose u0 (irSub rc)
         ry <- inferExpr (applyTEnv su0 env) ienv yes
         let su1 = compose (irSub ry) su0
@@ -257,7 +272,7 @@ inferExprCore env ienv e = case e of
             eff <- freshEff
             let su0 = compose (irSub ra) (irSub rf)
             u <- applyFunction (apply su0 (irType rf)) (apply su0 (irType ra)) eff out
-                `catchError` calleeNote (applyTEnv su0 env) f
+                `catchError` \loc -> calleeNote (applyTEnv su0 env) f (locAt arg loc)
             let su = compose u su0
             return $ InferRes su (map (applyWanted su) (irWanted rf <> irWanted ra))
                 (apply su out) (App (irExpr rf) (irExpr ra))
@@ -270,6 +285,7 @@ inferExprCore env ienv e = case e of
             (irSub rs, irWanted rs, Nothing, [], emptyEff) arms
         denv <- ask
         checkNonExhaustive denv (apply su (irType rs)) arms
+            `catchError` (throwError . locAt scrut)
         outTy <- maybe fresh (return . apply su) out
         return $ InferRes su (map (applyWanted su) ws) outTy (Match (irExpr rs) arms')
             (applyEff su (unionEff (irNow rs) armNow))
@@ -534,10 +550,26 @@ inferLet env ienv n rhs body = do
         , irNow    = unionEff initNow (irNow rb)
         }
 
+-- | 模式里每个绑定变量的 (span, 名字)；span 取最近的 PAt 包裹，hover 用。
+collectPatVars :: P' -> [(Span, Text)]
+collectPatVars = go Nothing
+  where
+    go sp = \case
+        PAt s p  -> go (Just s) p
+        PVar n   -> maybe [] (\s -> [(s, n)]) sp
+        PCons a b -> go sp a <> go sp b
+        PTuple ps -> concatMap (go sp) ps
+        PCtor _ ps -> concatMap (go sp) ps
+        _ -> []
+
 inferArm :: Checker m => TEnv -> IEnv -> T' -> (TSub, [Wanted], Maybe T', [(P', E')], Eff) -> (P', E') -> m (TSub, [Wanted], Maybe T', [(P', E')], Eff)
 inferArm env ienv scrutTy (su, ws, oldout, done, now) (pat, body) = do
     checkDupPatVar pat
     (ps, patT, patE) <- patType pat
+    -- 模式绑定变量也记 span→类型：hover 在 `(C n a)` 的 n/a 上能显示类型。
+    forM_ (collectPatVars pat) $ \(sp, v) -> case M.lookup v patE of
+        Just sch -> modify (\s -> s { spanTypes = (sp, sType sch) : spanTypes s })
+        Nothing  -> return ()
     let su0  = compose ps su
         note = case oldout of
             Just _  -> withNote swallowedArmsNote
@@ -551,6 +583,7 @@ inferArm env ienv scrutTy (su, ws, oldout, done, now) (pat, body) = do
         Nothing -> return (su2, irType rb)
         Just t  -> do
             (u, joined) <- joinTypes (apply su2 t) (apply su2 (irType rb))
+                `catchError` (throwError . noteAt "all arms of a `match` must have the same type." . locAt body)
             return (compose u su2, apply u joined)
     return (su3, ws <> irWanted rb, Just out, done <> [(pat, irExpr rb)], unionEff now (irNow rb))
 
@@ -603,7 +636,7 @@ inferDictCall env ienv head0 ordinary dicts = do
             eff <- freshEff
             let su0 = compose (irSub ra) (irSub acc)
             u <- applyFunction (apply su0 (irType acc)) (apply su0 (irType ra)) eff out
-                `catchError` calleeNote (applyTEnv su0 env) head0
+                `catchError` \loc -> calleeNote (applyTEnv su0 env) head0 (locAt arg loc)
             let su = compose u su0
             return $ InferRes
                 { irSub    = su

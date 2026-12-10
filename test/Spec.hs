@@ -428,7 +428,7 @@ spec = do
         parseErr "reserved" "def x = 1"
 
     it "标识符可以带数字、下划线和撇号" $
-        runSrc "lambda x1' -> x1'" `shouldBe` Ok "(a0 -> a0)" "<closure x1' :: ...>"
+        runSrc "lambda x1' -> x1'" `shouldBe` Ok "a0 -> a0" "<closure x1' :: ...>"
 
     it "不带行首空白的普通表达式" $
         runSrc "1 + 2" `shouldBe` Ok "Int" "3"
@@ -502,7 +502,7 @@ spec = do
 
     it "标注 Float 的参数接受整数字面量" $ do
         st <- okProgP "def f (x :: Float) = x * 2.0;\nf 5;"
-        stmtType 0 st `shouldBe` "(Float -> Float)"
+        stmtType 0 st `shouldBe` "Float -> Float"
         stmtVal 1 st `shouldBe` "10.0"
 
     it "Float 的比较与显示" $ do
@@ -520,7 +520,7 @@ spec = do
     -- 方案 A：字面量带 Num 约束并随有参 def 泛化（Haskell 式）；无参 def 仍走 MR。
     it "有参 def 的字面量随参数泛化" $ do
         st <- okProgP "def inc x = x + 1;"
-        stmtType 0 st `shouldBe` "Forall a0. {num0 :: Num a0} => (a0 -> a0)"
+        stmtType 0 st `shouldBe` "Forall a0. {Num a0} => a0 -> a0"
 
     it "泛型 inc 可以作用在 Float 上" $ do
         st <- okProgP "def inc x = x + 1;\ninc 2.5;"
@@ -544,7 +544,7 @@ spec = do
     it "有参 def 的 Fractional 字面量也随参数泛化" $ do
         st <- okProgP "def half x = x / 2;"
         stmtType 0 st `shouldBe`
-            "Forall a0. {fractional0 :: Fractional a0, num0 :: Num a0} => (a0 -> a0)"
+            "Forall a0. {Fractional a0, Num a0} => a0 -> a0"
 
     -- 闭合且本环境无候选的字典不能装成“纯函数”藏起来：类型里要看得见。
     it "闭合且无候选的字典约束显示在 def 类型里" $ do
@@ -563,7 +563,7 @@ spec = do
         st <- okProgP "data Dual a = Dual { primal :: a, tangent :: a };\n\
             \def sq x = let b = x.primal ** x.primal in Dual b b;"
         stmtType 1 st `shouldBe`
-            "Forall a0 a1. {floating0 :: Floating a0, {primal : a0 | a1}} => (a1 -> Dual a0)"
+            "Forall a0 a1. {Floating a0, {primal : a0 | a1}} => a1 -> Dual a0"
 
     it "实例体里的 let 之后仍是泛化实例" $ do
         st <- okProgP "data Dual a = Dual { primal :: a, tangent :: a };\n\
@@ -572,7 +572,7 @@ spec = do
             \, powF' = lambda x y -> let b = x.primal ** y.primal in Dual b b }\
             \ :: Floating (Dual a);"
         stmtType 1 st `shouldBe`
-            "Forall a0. {floating0 :: Floating a0} => Floating (Dual a0)"
+            "Forall a0. {Floating a0} => Floating (Dual a0)"
 
   -------------------------------------------------------------------------
   describe "整数是 Integer，不是机器字" $ do
@@ -647,7 +647,7 @@ spec = do
     it "两个分支都是函数时，类型统一" $
         runSrc "if true then lambda x -> x else lambda y -> y"
             `shouldSatisfy` \o -> case o of
-                Ok t _ -> t == "(a0 -> a0)"   -- 显示层按首次出现重编号
+                Ok t _ -> t == "a0 -> a0"   -- 显示层按首次出现重编号
                 _      -> False
 
   -------------------------------------------------------------------------
@@ -661,7 +661,7 @@ spec = do
             `shouldBe` Ok "Int" "-5"
 
     it "裸 lambda 的类型是 a -> a" $
-        runSrc "lambda x -> x" `shouldBe` Ok "(a0 -> a0)" "<closure x :: ...>"
+        runSrc "lambda x -> x" `shouldBe` Ok "a0 -> a0" "<closure x :: ...>"
 
     it "多参数缩写 lambda x y -> e 等价于柯里化" $
         runSrc "(lambda x y -> x - y) 7 2" `shouldBe` Ok "Int" "5"
@@ -843,7 +843,7 @@ spec = do
 
     it "occurs check 仍然生效（列表里放自己）" $
         runSrc "lambda x -> [x, x]" `shouldSatisfy` \o -> case o of
-            Ok t _ -> T.isPrefixOf "(a" t      -- (aN -> [aN])，不崩即可
+            Ok t _ -> T.isPrefixOf "a" t      -- (aN -> [aN])，不崩即可
             _      -> False
 
     -- 2026-09-25 翻面（原 B12 / TODO/08）：BOpr 不再把两侧钉死成 TInt，
@@ -985,7 +985,7 @@ spec = do
             [ "def null l = match l with [] -> true | (x: xs) -> false;"
             , "null [1,2,3];"
             , "null [];" ]
-        stmtType 0 (at 0 ss) `shouldBe` "Forall a0. ([a0] -> Bool)"
+        stmtType 0 (at 0 ss) `shouldBe` "Forall a0. [a0] -> Bool"
         stmtVal  0 (at 1 ss) `shouldBe` "false"
         stmtVal  0 (at 2 ss) `shouldBe` "true"
 
@@ -995,7 +995,7 @@ spec = do
             [ "def tl2 l = match l with [] -> [] | (y: xs) -> xs;"
             , "tl2 [1,2];"
             , "tl2 [true];" ]
-        stmtType 0 (at 0 ss) `shouldBe` "Forall a0. ([a0] -> [a0])"
+        stmtType 0 (at 0 ss) `shouldBe` "Forall a0. [a0] -> [a0]"
         stmtType 0 (at 1 ss) `shouldBe` "[Int]"
         stmtType 0 (at 2 ss) `shouldBe` "[Bool]"
 
@@ -1051,7 +1051,7 @@ spec = do
         -- 编号由显示层（prettyS'''）按首次出现重排，所以永远是 a0；
         -- 计数器本身仍是会话全局单调的 —— 真正的单调性断言在下面的
         -- 「计数器跨行单调」里（那一条断的是 prNext，与显示无关）。
-        stmtType 0 (at 0 ss) `shouldBe` "Forall a0. (a0 -> a0)"
+        stmtType 0 (at 0 ss) `shouldBe` "Forall a0. a0 -> a0"
 
     it "带参 def 能应用" $ do
         ss <- okSteps ["def f x = x + 1;", "f 10;"]
@@ -1125,7 +1125,7 @@ spec = do
         ss1 <- okSteps ["lambda a -> a;"]
         ss2 <- okSteps ["lambda a -> a;", "lambda b -> b;"]
         -- 显示是 a0（每行独立重编号）；真正的"跨行单调"看 prNext。
-        stmtType 0 (at 1 ss2) `shouldBe` "(a0 -> a0)"
+        stmtType 0 (at 1 ss2) `shouldBe` "a0 -> a0"
         nextId (prNext (at 1 ss2)) `shouldSatisfy` (> nextId (prNext (at 0 ss1)))
 
     it "一行里只要有类型错误，整行不提交（调用方保留旧会话）" $ do
@@ -1168,7 +1168,7 @@ spec = do
             [ "data Color = Red | Green;"
             , "def f c = match c with Red -> 1 | Green -> 2;"
             , "f Green;" ]
-        stmtType 0 (at 1 ss) `shouldBe` "Forall a0. {num0 :: Num a0} => (Color -> a0)"
+        stmtType 0 (at 1 ss) `shouldBe` "Forall a0. {Num a0} => Color -> a0"
         stmtVal  0 (at 2 ss) `shouldBe` "2"
 
     it "ADT 让多态 head 第一次写得出来（这是整件事的收益）" $ do
@@ -1176,12 +1176,12 @@ spec = do
             [ "data MyMaybe a = MyNone | MySome a;"
             , "def headM l = match l with [] -> MyNone | x: xs -> MySome x;"
             , "headM [1];" ]
-        stmtType 0 (at 1 ss) `shouldBe` "Forall a0. ([a0] -> MyMaybe a0)"
+        stmtType 0 (at 1 ss) `shouldBe` "Forall a0. [a0] -> MyMaybe a0"
         stmtType 0 (at 2 ss) `shouldBe` "MyMaybe Int"
 
     it "构造子部分应用：还差参数时不报错，饱和后就是值" $ do
         ss <- okSteps ["data Pair a b = MkPair a b;", "MkPair 1;"]
-        stmtType 0 (at 1 ss) `shouldBe` "(a0 -> Pair Int a0)"
+        stmtType 0 (at 1 ss) `shouldBe` "a0 -> Pair Int a0"
 
     it "构造子模式数量不符要报错" $
         -- 必须写在同一个 progRun 里：跨行的 ctor 靠 prDEnv 传（见上面 progRun 的 mergeDEnv）
@@ -1225,7 +1225,7 @@ spec = do
 
     it "标注 e :: T 的变量是新鲜的：不泄漏到外面" $ do
         ss <- okSteps ["def f x = x :: a;", "f 1;", "f true;"]
-        stmtType 0 (at 0 ss) `shouldBe` "Forall a0. (a0 -> a0)"
+        stmtType 0 (at 0 ss) `shouldBe` "Forall a0. a0 -> a0"
         stmtType 0 (at 1 ss) `shouldBe` "Int"
         stmtType 0 (at 2 ss) `shouldBe` "Bool"
 
@@ -1391,7 +1391,7 @@ spec = do
 
     it "具体字典以命名约束保留在调用接口" $ do
         s <- okProgP (ordInt <> "\ndef use {o :: Ord Int} x = o.cmp' x 0;")
-        stmtType 1 s `shouldBe` "{o :: Ord Int} => (Int -> Ordering)"
+        stmtType 1 s `shouldBe` "{o :: Ord Int} => Int -> Ordering"
 
     it "prelude 的 ordInt 真的能当候选被选中" $ do
         s0 <- okPrelude
@@ -1446,10 +1446,10 @@ spec = do
             Right _ -> return ()
 
     -- 2026-10-30：TODO-38 自动槽命名 —— od 的显式 `o` 未被 body 使用而蒸发，
-    -- 从 ev 传播上来的需求按类型自动命名为 ord0。
-    it "互递归：约束经传播在 od 上自动命名为 ord0" $ do
+    -- 从 ev 传播上来的需求在 scheme 里有自动字典槽；显示层不再露出自动名。
+    it "互递归：约束经传播到 od（自动字典名不在显示层露出）" $ do
         s <- okProgP "def ev {o :: Ord a} x = o.cmp' x x;\ndef od {o :: Ord a} x = ev x;"
-        stmtType 1 s `shouldSatisfy` T.isInfixOf "{ord0 :: Ord a0}"
+        stmtType 1 s `shouldSatisfy` T.isInfixOf "{Ord a0}"
 
     it "一个坏 def 不会阻止同批后面的 def 被检查" $ do
         case progRunP emptyProg "def bad {o :: Ord Foo} x = o.cmp' x x;\n" of
@@ -1833,7 +1833,7 @@ spec = do
     -- （(<) 单独查询仍是 {o :: Ord a0}）。
     it "operator reference retains its propagated dictionary scheme" $ do
         st <- okProgP "def less = (<);"
-        stmtType 0 st `shouldBe` "Forall a0. {ord0 :: Ord a0} => (a0 -> (a0 -> Bool))"
+        stmtType 0 st `shouldBe` "Forall a0. {Ord a0} => a0 -> a0 -> Bool"
     it "fixity rejects multi-digit zero" $
         runProg "infixl 00 <+>;" `shouldSatisfy` (\r -> case r of
             Left e -> "single digit" `T.isInfixOf` e
@@ -1952,7 +1952,7 @@ spec = do
         let src = "effect State s { get :: Unit -> s, set :: s -> Unit };\n\
                   \def useGet u = get Unit;"
         st <- okProgP src
-        stmtType 1 st `shouldBe` "Forall a0 a1. (a0 -> {State a1} a1)"
+        stmtType 1 st `shouldBe` "Forall a0 a1. a0 -> {State a1} a1"
 
     it "处理掉一个 effect 后，另一个 effect 仍留在残余类型里" $ do
         let src = "effect A { a :: Unit -> Int };\n\
@@ -1960,8 +1960,8 @@ spec = do
                   \def comp u = do { x = a Unit; y = b Unit; x + y };\n\
                   \def partial u = handle A in comp Unit with { return x -> x; a uu r -> r 10 };"
         st <- okProgP src
-        stmtType 2 st `shouldBe` "Forall a0. (a0 -> {A, B} Int)"
-        stmtType 3 st `shouldBe` "Forall a0. (a0 -> {B} Int)"
+        stmtType 2 st `shouldBe` "Forall a0. a0 -> {A, B} Int"
+        stmtType 3 st `shouldBe` "Forall a0. a0 -> {B} Int"
 
     it "用户 handler 能拦截内置 Console，吞掉输出" $ do
         let src = "def comp u = do { putStrLn \"hi\"; 42 };\n\
@@ -2031,24 +2031,24 @@ spec = do
     it "两个不同载荷的 raise 在同一名下并存" $ do
         st <- okProgP decls
         stmtType 3 st `shouldBe`
-            "Forall a0. (Int -> {Error E1, Error E2} a0)"
+            "Forall a0. Int -> {Error E1, Error E2} a0"
 
     it "handler 只消化自己的实例，其余留在残差行" $ do
         st <- okProgP (T.append decls
             "def half x = catchE (lambda u -> two x);\n")
-        stmtType 5 st `shouldBe` "Forall a0. (Int -> {Error E2} Either E1 a0)"
+        stmtType 5 st `shouldBe` "Forall a0. Int -> {Error E2} Either E1 a0"
 
     it "两层 handler 把两条实例都处理掉" $ do
         st <- okProgP (T.append decls
             "def both x = catchE (lambda u -> catchE (lambda v -> two x));\n")
-        stmtType 5 st `shouldBe` "Forall a0. (Int -> Either E2 (Either E1 a0))"
+        stmtType 5 st `shouldBe` "Forall a0. Int -> Either E2 (Either E1 a0)"
 
     it "能统一的载荷仍旧并成一条实例（旧行为不变）" $ do
         st <- okProgP ("effect Error e { raise :: e -> a };\n\
                        \data E1 = E1 Int;\n\
                        \def same x = match x with 0 -> raise (E1 1) | _ -> raise (E1 2);\n")
         stmtType 2 st `shouldBe`
-            "Forall a0. (Int -> {Error E1} a0)"
+            "Forall a0. Int -> {Error E1} a0"
 
   -- 2026-10-31：字段多态 Stage 2 —— 抽象 scrutinee 上的 r.x / r{x=v} 通过合成的
   -- getter/setter ability 约束（`$get_x` / `$set_x`，Pretty 里显示成记录行记法
@@ -2062,7 +2062,7 @@ spec = do
 
     it "多态投影的类型带 getter 记录行约束" $ do
         st <- okProgP "data A = A {v :: Int};\ndef getv r = r.v;"
-        stmtType 1 st `shouldBe` "Forall a0 a1. {{v : a1 | a0}} => (a0 -> a1)"
+        stmtType 1 st `shouldBe` "Forall a0 a1. {{v : a1 | a0}} => a0 -> a1"
 
     it "多态更新：r {v = x} 泛型作用，未改字段保留" $ do
         st <- okProgP "data A = A {v :: Int, w :: Bool};\ndef setv r x = r {v = x};\n(setv (A 1 true) 99).v;\n(setv (A 1 true) 99).w;"
@@ -2071,7 +2071,7 @@ spec = do
 
     it "多态更新的类型带 setter 记录行约束" $ do
         st <- okProgP "data A = A {v :: Int};\ndef setv r x = r {v = x};"
-        stmtType 1 st `shouldBe` "Forall a0 a1. {{v := a1 | a0}} => (a0 -> (a1 -> a0))"
+        stmtType 1 st `shouldBe` "Forall a0 a1. {{v := a1 | a0}} => a0 -> a1 -> a0"
 
     it "多态投影可高阶传递：twice inc 把 n 加两次" $ do
         st <- okProgP "data P = P {n :: Int};\ndef inc p = P {n = p.n + 1};\ndef twice f x = f (f x);\n(twice inc (P 1)).n;"
@@ -2079,7 +2079,7 @@ spec = do
 
     it "链式读改：(p{v=..}).v 同时留下 getter 和 setter 约束" $ do
         st <- okProgP "data A = A {v :: Int};\ndef both r x = (r {v = x}).v;\nboth (A 1) 42;"
-        stmtType 1 st `shouldBe` "Forall a0 a1 a2. {{v := a1 | a0}, {v : a2 | a0}} => (a0 -> (a1 -> a2))"
+        stmtType 1 st `shouldBe` "Forall a0 a1 a2. {{v := a1 | a0}, {v : a2 | a0}} => a0 -> a1 -> a2"
         stmtVal 2 st `shouldBe` "42"
 
     it "多态投影到没有该字段的具体 data 报错" $ do
@@ -2097,7 +2097,7 @@ spec = do
   describe "显式参数类型标注 (x :: T)" $ do
     it "标注把字段访问钉成单态：def getNameP (r :: Person) = r.name" $ do
         st <- okProgP "data Person = Person {name :: String};\ndef getNameP (r :: Person) = r.name;\ngetNameP (Person \"Ann\");"
-        stmtType 1 st `shouldBe` "(Person -> String)"
+        stmtType 1 st `shouldBe` "Person -> String"
         stmtVal 2 st `shouldBe` "\"Ann\""
 
     it "标注后拒绝其它同名字段的类型（Cat 不是 Person）" $ do
@@ -2107,7 +2107,7 @@ spec = do
 
     it "标注基本类型 (x :: Int)" $ do
         st <- okProgP "def addOne (x :: Int) = x + 1;\naddOne 5;"
-        stmtType 0 st `shouldBe` "(Int -> Int)"
+        stmtType 0 st `shouldBe` "Int -> Int"
         stmtVal 1 st `shouldBe` "6"
 
     it "标注里的未知类型报错" $ do
@@ -2117,11 +2117,11 @@ spec = do
 
     it "标注含类型变量时照常泛化 (o :: Ord a)" $ do
         st <- okProgP "def poly (o :: Ord a) x = o.cmp' x x;"
-        stmtType 0 st `shouldBe` "Forall a0. (Ord a0 -> (a0 -> Ordering))"
+        stmtType 0 st `shouldBe` "Forall a0. Ord a0 -> a0 -> Ordering"
 
     it "对照：不标注时同一函数是多态的（带记录行约束）" $ do
         st <- okProgP "data Person = Person {name :: String};\ndef getv r = r.name;"
-        stmtType 1 st `shouldBe` "Forall a0 a1. {{name : a1 | a0}} => (a0 -> a1)"
+        stmtType 1 st `shouldBe` "Forall a0 a1. {{name : a1 | a0}} => a0 -> a1"
 
   -- 2026-12-08：def 的类型签名 `def f (x :: a) :: T = ...`（DN-027）。
   -- 复用已有的 `::` 注解语法：签名里的小写名隐式量化，约束和 effect 行仍由推断给出。
@@ -2130,7 +2130,7 @@ spec = do
   describe "def 类型签名" $ do
     it "签名只钉类型：def idy (x :: a) :: a = x" $ do
         st <- okProgP "def idy (x :: a) :: a = x;\nidy \"hi\";"
-        stmtType 0 st `shouldBe` "Forall a0. (a0 -> a0)"
+        stmtType 0 st `shouldBe` "Forall a0. a0 -> a0"
         stmtVal 1 st `shouldBe` "\"hi\""
 
     it "多态递归：递归点的类型参数变复杂，HM 推不出、签名能给出" $ do
@@ -2141,7 +2141,7 @@ spec = do
                   \def mk x = NNode x (NNode (Just x) NEmpty);\n\
                   \depth (mk 1);"
         st <- okProgP src
-        stmtType 1 st `shouldBe` "Forall a0. (Nested a0 -> Int)"
+        stmtType 1 st `shouldBe` "Forall a0. Nested a0 -> Int"
         stmtVal 3 st `shouldBe` "2"
 
     it "对照：同一个函数不写签名就倒在场展开上（Occurs check）" $ do
@@ -2152,7 +2152,7 @@ spec = do
 
     it "签名的箭头不要求纯：没写 effect 行就是开放行" $ do
         st <- okProgP "def logit (s :: String) :: Unit = putStrLn s;\nlogit \"x\";"
-        stmtType 0 st `shouldBe` "(String -> {Console} Unit)"
+        stmtType 0 st `shouldBe` "String -> {Console} Unit"
 
     it "写出 effect 行就是上界：{FileIO} 挡不住 Console" $ do
         let src = "def risky (s :: String) :: String -> {FileIO} Unit = putStrLn;"
@@ -2161,7 +2161,7 @@ spec = do
 
     it "没标注的参数不算声明过的：钉成 Int 也不报签名过宽" $ do
         st <- okProgP "def g x :: Int = x + 1;\ng 2;"
-        stmtType 0 st `shouldBe` "(Int -> Int)"
+        stmtType 0 st `shouldBe` "Int -> Int"
         stmtVal 1 st `shouldBe` "3"
 
     it "签名过宽（变量被函数体钉死）定向报错" $ do
@@ -2203,7 +2203,7 @@ spec = do
                   \def sz2 (NN _ xs) = 1 + sz2 xs;\n\
                   \sz2 (NN 1 (NN 2 NE));"
         st <- okProgP src
-        stmtType 1 st `shouldBe` "Forall a0. (NE a0 -> Int)"
+        stmtType 1 st `shouldBe` "Forall a0. NE a0 -> Int"
         stmtVal 2 st `shouldBe` "2"
 
     it "两条方程写出不一致的签名：定向报错" $ do
@@ -2225,7 +2225,7 @@ spec = do
         let src = cdef <> "implicit def cList = C { cv = lambda xs -> 7 } :: C [a];\n\
                           \def useList (xs :: [a]) :: Int = cvOf xs;\nuseList [1, 2];"
         st <- okProgP src
-        stmtType 3 st `shouldBe` "Forall a0. ([a0] -> Int)"
+        stmtType 3 st `shouldBe` "Forall a0. [a0] -> Int"
         stmtVal 4 st `shouldBe` "7"
 
     it "多态递归的约束不再逐层加深（以前会烧光 64 轮燃料）" $ do
@@ -2237,21 +2237,21 @@ spec = do
                           \    | NNode x xs -> cvOf x + go xs;\n\
                           \go (NNode 1 (NNode (Just 2) NEmpty));"
         st <- okProgP src
-        stmtType 5 st `shouldBe` "Forall a0. {c0 :: C a0} => (N a0 -> Int)"
+        stmtType 5 st `shouldBe` "Forall a0. {C a0} => N a0 -> Int"
         stmtVal 6 st `shouldBe` "2"
 
     it "有前提的实例不兑现：C (a, Int) 仍需调用方提供" $ do
         let src = cdef <> "implicit def cPair { d :: C a } = C { cv = lambda p -> d.cv (fst p) } :: C (a, Int);\n\
                           \def usePair (p :: (a, Int)) :: Int = cvOf p;"
         st <- okProgP src
-        stmtType 3 st `shouldBe` "Forall a0. {c0 :: C (a0, Int)} => ((a0, Int) -> Int)"
+        stmtType 3 st `shouldBe` "Forall a0. {C (a0, Int)} => (a0, Int) -> Int"
 
     it "候选歧义时不猜：两条同头无前提实例共存，约束原样保留" $ do
         let src = cdef <> "implicit def cL1 = C { cv = lambda xs -> 1 } :: C [a];\n\
                           \implicit def cL2 = C { cv = lambda xs -> 2 } :: C [a];\n\
                           \def useAmb (xs :: [a]) :: Int = cvOf xs;"
         st <- okProgP src
-        stmtType 4 st `shouldBe` "Forall a0. {c0 :: C [a0]} => ([a0] -> Int)"
+        stmtType 4 st `shouldBe` "Forall a0. {C [a0]} => [a0] -> Int"
 
     it "用户点名声明并使用的隐式参数不被实例顶掉" $ do
         let src = cdef <> "implicit def cList = C { cv = lambda xs -> 7 } :: C [a];\n\
@@ -2266,7 +2266,7 @@ spec = do
         let src = "data Digit a = One a | Two a a;\n\
                   \def toDigit l = match l with [a] -> One a | [a, b] -> Two a b | _ -> impossible;"
         st <- okProgP src
-        stmtType 1 st `shouldBe` "Forall a0. ([a0] -> Digit a0)"
+        stmtType 1 st `shouldBe` "Forall a0. [a0] -> Digit a0"
 
     it "对照：同一个位置用 raise 收场就会带上 Error 效果" $ do
         let src = "effect Error e { raise :: e -> a };\ndata Digit a = One a | Two a a;\n\
@@ -2286,12 +2286,12 @@ spec = do
         let src = "def h (b :: Bool) :: (Int, String) = if b then (1, \"a\") else impossible;\n\
                   \h true;"
         st <- okProgP src
-        stmtType 0 st `shouldBe` "(Bool -> (Int, String))"
+        stmtType 0 st `shouldBe` "Bool -> (Int, String)"
         stmtVal 1 st `shouldBe` "(1, \"a\")"
 
     it "底可以出现在任何类型位置：函数返回类型也能量化成 a" $ do
         st <- okProgP "def boom (x :: Unit) :: a = impossible;"
-        stmtType 0 st `shouldBe` "Forall a0. (Unit -> a0)"
+        stmtType 0 st `shouldBe` "Forall a0. Unit -> a0"
 
     it "没有削弱穷尽检查：漏臂照样报" $ do
         let src = "data D = D1 | D2;\ndef f d = match d with D1 -> 1;"
@@ -2330,7 +2330,7 @@ spec = do
 
     it "条件强制为 Bool：guard { n -> .. } 使 n :: Bool" $ do
         st <- okProgP "def f n = guard { n -> 1; else -> 2 };"
-        stmtType 0 st `shouldBe` "Forall a0. {num0 :: Num a0} => (Bool -> a0)"
+        stmtType 0 st `shouldBe` "Forall a0. {Num a0} => Bool -> a0"
 
     it "缺 else 兜底被拒绝" $
         progParseErr "guard must end with an" "def f n = guard { n < 0 -> 1 };"
@@ -2354,24 +2354,24 @@ spec = do
   describe "模式函数方程（A1）" $ do
     it "Stage1 构造子模式参数：与手写 match 等价" $ do
         st <- okProgP "data Person = Person { name :: String, age :: Int };\ndef getName (Person n a) = n;\ndef getNameOld p = match p with Person n a -> n;\ngetName (Person \"Ann\" 30);\ngetNameOld (Person \"Ann\" 30);"
-        stmtType 1 st `shouldBe` "(Person -> String)"
-        stmtType 2 st `shouldBe` "(Person -> String)"
+        stmtType 1 st `shouldBe` "Person -> String"
+        stmtType 2 st `shouldBe` "Person -> String"
         stmtVal 3 st `shouldBe` "\"Ann\""
         stmtVal 4 st `shouldBe` "\"Ann\""
 
     it "Stage1 record 模式参数：def getAge (Person { age = a }) = a" $ do
         st <- okProgP "data Person = Person { name :: String, age :: Int };\ndef getAge (Person { age = a }) = a;\ngetAge (Person \"Ann\" 30);"
-        stmtType 1 st `shouldBe` "(Person -> Int)"
+        stmtType 1 st `shouldBe` "Person -> Int"
         stmtVal 2 st `shouldBe` "30"
 
     it "Stage1 tuple 模式参数：def sum2 (x, y) = x + y" $ do
         st <- okProgP "def sum2 (x, y) = x + y;\nsum2 (3, 4);"
-        stmtType 0 st `shouldBe` "Forall a0. {num0 :: Num a0} => ((a0, a0) -> a0)"
+        stmtType 0 st `shouldBe` "Forall a0. {Num a0} => (a0, a0) -> a0"
         stmtVal 1 st `shouldBe` "7"
 
     it "Stage1 标注与模式混合：(x :: Int) 仍钉住类型" $ do
         st <- okProgP "data Person = Person { name :: String, age :: Int };\ndef f (x :: Int) (Person n a) = x + a;\nf 5 (Person \"Ann\" 30);"
-        stmtType 1 st `shouldBe` "(Int -> (Person -> Int))"
+        stmtType 1 st `shouldBe` "Int -> Person -> Int"
         stmtVal 2 st `shouldBe` "35"
 
     it "Stage1 单方程非穷尽（多构造子只覆盖一个）被 match 现有检查拒绝" $ do
@@ -2381,13 +2381,13 @@ spec = do
 
     it "Stage2 多方程覆盖多构造子后穷尽" $ do
         st <- okProgP "data Shape = Circle Int | Rect Int Int;\ndef area (Circle r) = r * r;\ndef area (Rect w h) = w * h;\narea (Circle 5);\narea (Rect 3 4);"
-        stmtType 1 st `shouldBe` "(Shape -> Int)"
+        stmtType 1 st `shouldBe` "Shape -> Int"
         stmtVal 2 st `shouldBe` "25"
         stmtVal 3 st `shouldBe` "12"
 
     it "Stage2 递归多方程（cons）" $ do
         st <- okProgP "def len [] = 0;\ndef len (x : xs) = 1 + len xs;\nlen [1, 2, 3];"
-        stmtType 0 st `shouldBe` "Forall a0 a1. {num0 :: Num a0} => ([a1] -> a0)"
+        stmtType 0 st `shouldBe` "Forall a0 a1. {Num a0} => [a1] -> a0"
         stmtVal 1 st `shouldBe` "3"
 
     it "Stage2 首个匹配优先：后面的死方程不取" $ do
@@ -2397,20 +2397,20 @@ spec = do
 
     it "Stage2 字面量方程 + catch-all 兜底" $ do
         st <- okProgP "def f 0 = \"zero\";\ndef f 1 = \"one\";\ndef f n = \"many\";\nf 0;\nf 1;\nf 42;"
-        stmtType 0 st `shouldBe` "(Int -> String)"
+        stmtType 0 st `shouldBe` "Int -> String"
         stmtVal 1 st `shouldBe` "\"zero\""
         stmtVal 2 st `shouldBe` "\"one\""
         stmtVal 3 st `shouldBe` "\"many\""
 
     it "Stage2 互递归的多方程" $ do
         st <- okProgP "def isEven [] = true;\ndef isEven (x : xs) = isOdd xs;\ndef isOdd [] = false;\ndef isOdd (x : xs) = isEven xs;\nisEven [1, 2, 3, 4];\nisOdd [1, 2, 3, 4];"
-        stmtType 0 st `shouldBe` "Forall a0. ([a0] -> Bool)"
+        stmtType 0 st `shouldBe` "Forall a0. [a0] -> Bool"
         stmtVal 2 st `shouldBe` "true"
         stmtVal 3 st `shouldBe` "false"
 
     it "Stage2 算子也能多方程（列表拼接，递归）" $ do
         st <- okProgP "def (<+>) [] ys = ys;\ndef (<+>) (x : xs) ys = x : (xs <+> ys);\n[1, 2] <+> [3, 4];"
-        stmtType 0 st `shouldBe` "Forall a0. ([a0] -> ([a0] -> [a0]))"
+        stmtType 0 st `shouldBe` "Forall a0. [a0] -> [a0] -> [a0]"
         stmtVal 1 st `shouldBe` "[1, 2, 3, 4]"
 
     it "Stage2 与 guard 组合" $ do
@@ -2451,6 +2451,6 @@ spec = do
   describe "编译器回归：deps 扣参数" $ do
     it "参数名与顶层 def 同名不造成假 SCC / 单态化" $ do
         st <- okProgP "def depH depTop = depTop;\ndef depTop = depH (lambda x -> x + 1) 1;\ndef depOther = depH (lambda x -> not x) true;\ndepTop;\ndepOther;"
-        stmtType 0 st `shouldBe` "Forall a0. (a0 -> a0)"
+        stmtType 0 st `shouldBe` "Forall a0. a0 -> a0"
         stmtVal 3 st `shouldBe` "2"
         stmtVal 4 st `shouldBe` "false"
