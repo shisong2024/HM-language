@@ -70,29 +70,95 @@ function exePath(root) {
 
 let tmpSeq = 0;
 
-// text + dirty: when the buffer is unsaved, write a temp sibling so the check
-// reflects the buffer (and relative imports still resolve from the same dir).
-function runCheck(filePath, text, dirty) {
-  return new Promise((resolve) => {
-    const root = findRoot(filePath);
-    const exe = exePath(root);
-    let target = filePath;
-    let tmp = null;
-    if (dirty && typeof text === 'string') {
-      const name = '.interp-check-' + process.pid + '-' + (tmpSeq++) + '.itr';
-      tmp = path.join(path.dirname(filePath), name);
-      try { fs.writeFileSync(tmp, text, 'utf8'); target = tmp; }
-      catch (e) { tmp = null; target = filePath; }
+// 常驻检查进程（interp --check-server）：stdin 每行一个路径，stdout 每个请求一行 JSON。
+// 进程内复用 prelude 与模块缓存（模块按 mtime 失效），保存后的温启动只查目标文件。
+// 进程死掉或超时就回退到单次 --check-types。
+let server = null; // { proc, root, buf, pending: [{resolve, timer}] }
+
+function killServer() {
+  if (!server) return;
+  const st = server;
+  server = null;
+  st.pending.splice(0).forEach((p) => { clearTimeout(p.timer); p.resolve(null); });
+  try { st.proc.stdin.end(); } catch (e) { /* ignore */ }
+  try { st.proc.kill(); } catch (e) { /* ignore */ }
+}
+
+function serverFor(root) {
+  if (server && server.root === root && server.proc && server.proc.exitCode === null) return server;
+  killServer();
+  const st = {
+    proc: cp.spawn(exePath(root), ['--check-server'], { cwd: root, windowsHide: true }),
+    root, buf: '', pending: []
+  };
+  st.proc.stdout.on('data', (d) => {
+    st.buf += d.toString('utf8');
+    let i;
+    while ((i = st.buf.indexOf('\n')) >= 0) {
+      const line = st.buf.slice(0, i);
+      st.buf = st.buf.slice(i + 1);
+      if (!line.trim().startsWith('{')) continue; // 跳过启动告警等杂音
+      const p = st.pending.shift();
+      if (p) { clearTimeout(p.timer); p.resolve(line); }
     }
-    cp.execFile(exe, ['--check-types', target],
+  });
+  st.proc.on('exit', () => {
+    if (server === st) server = null;
+    st.pending.splice(0).forEach((p) => { clearTimeout(p.timer); p.resolve(null); });
+  });
+  st.proc.on('error', () => { /* exit 会跟着触发，pending 在 exit 里收尾 */ });
+  server = st;
+  return st;
+}
+
+function oneShot(root, target) {
+  return new Promise((resolve) => {
+    cp.execFile(exePath(root), ['--check-types', target],
       { cwd: root, windowsHide: true, maxBuffer: 16 << 20 },
       (err, stdout) => {
-        if (tmp) { try { fs.unlinkSync(tmp); } catch (e) { /* ignore */ } }
         const lines = String(stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
         const jsonLine = lines.filter((l) => l.startsWith('{')).pop();
         if (!jsonLine) return resolve(null);
         try { resolve(JSON.parse(jsonLine)); } catch (e) { resolve(null); }
       });
+  });
+}
+
+// 优先常驻进程；超时/进程死掉就回退单次检查。
+function serverCheck(root, target) {
+  return new Promise((resolve) => {
+    const st = serverFor(root);
+    const entry = { resolve: null, timer: null };
+    entry.timer = setTimeout(() => {
+      const i = st.pending.indexOf(entry);
+      if (i >= 0) st.pending.splice(i, 1);
+      killServer();
+      resolve(null);
+    }, 60000);
+    entry.resolve = (line) => resolve(line);
+    st.pending.push(entry);
+    try { st.proc.stdin.write(target + '\n'); } catch (e) { resolve(null); }
+  }).then((line) => {
+    if (line == null) return oneShot(root, target);
+    try { return JSON.parse(line); } catch (e) { return oneShot(root, target); }
+  });
+}
+
+// text + dirty: when the buffer is unsaved, write a temp sibling so the check
+// reflects the buffer (and relative imports still resolve from the same dir).
+function runCheck(filePath, text, dirty) {
+  const root = findRoot(filePath);
+  let target = filePath;
+  let tmp = null;
+  if (dirty && typeof text === 'string') {
+    const name = '.interp-check-' + process.pid + '-' + (tmpSeq++) + '.itr';
+    tmp = path.join(path.dirname(filePath), name);
+    try { fs.writeFileSync(tmp, text, 'utf8'); target = tmp; }
+    catch (e) { tmp = null; target = filePath; }
+  }
+  return serverCheck(root, target).then((data) => {
+    if (tmp) { try { fs.unlinkSync(tmp); } catch (e) { /* ignore */ } }
+    return data;
   });
 }
 
@@ -246,7 +312,12 @@ function activate(context) {
     vscode.languages.registerHoverProvider('interp', { provideHover })
   );
   context.subscriptions.push(
-    vscode.workspace.onDidSaveTextDocument((doc) => check(doc, true)),
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      // 任一 .itr 保存都可能改变别的文件的 import 结果：整体丢弃结果缓存。
+      // 服务端进程内模块缓存按 mtime 失效，不会拿到旧模块。
+      if (doc.languageId === 'interp') cache.clear();
+      check(doc, true);
+    }),
     vscode.workspace.onDidOpenTextDocument((doc) => check(doc, false)),
     vscode.workspace.onDidCloseTextDocument((doc) => {
       cache.delete(doc.uri.toString());
@@ -257,6 +328,7 @@ function activate(context) {
 }
 
 function deactivate() {
+  killServer();
   DIAG.dispose();
 }
 

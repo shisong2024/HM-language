@@ -594,7 +594,9 @@ imports       11.2s   ├─ FingerTree 自身 ~5.8s（依赖 Effects/Group/Abil
 
 **效果**（同机）：UDGraph 检查 15.1s→11.1s（-26%）；`--check-types` pipeline 4.8s、numcols 3.8s；bench：fib 7.1→6.0s、pipeline 14.1→11.0s、float-sum 2.1→1.7s、list-ops 2.5→2.1s（全 `ok`）。验收：`398 examples, 0 failures`、`run-golden.sh` 全绿。
 
-**剩余结构（诚实账）**：FingerTree 自身 ~5s 是它 40+ 个 def × 每个 def 2 轮（settle 0-1 轮 + finish 收尾）× 每轮的环境规模（prelude 139 def + Group/Effects/Abilities 候选）决定的；prelude 每次进程启动还要 1.5s。**下一步候选（未实施）**：把 `--check-types` 做成常驻进程（stdin 逐行收文件路径、复用 prelude 与 `moduleMemo`、模块文件按 mtime 失效），编辑器保存时的温启动延迟可降到「目标文件自身」≈2.4s（UDGraph）/1-2s（普通脚本）；扩展端需改为长连接协议。另一个方向是给 prelude/module scheme 落盘缓存，但 Session 结构序列化成本高、收益上限只有 1.5s。
+**剩余结构（诚实账）**：FingerTree 自身 ~5s 是它 40+ 个 def × 每个 def 2 轮（settle 0-1 轮 + finish 收尾）× 每轮的环境规模（prelude 139 def + Group/Effects/Abilities 候选）决定的；prelude 每次进程启动还要 1.5s。**下一步（当日已实施，见下方追加）**：把 `--check-types` 做成常驻进程（stdin 逐行收文件路径、复用 prelude 与 `moduleMemo`、模块文件按 mtime 失效），编辑器保存时的温启动延迟可降到「目标文件自身」≈2.4s（UDGraph）/1-2s（普通脚本）；扩展端需改为长连接协议。另一个方向是给 prelude/module scheme 落盘缓存，但 Session 结构序列化成本高、收益上限只有 1.5s。
+
+DN-034 追加（2026-12-10）：**常驻检查进程落地**。解释器新增 `interp --check-server`：stdin 每行一个路径，每个请求输出一行 JSON；进程内复用 prelude 与模块缓存。模块缓存条目升级为 `(mtime, size, 直接依赖规范路径列表, ModuleRef, 视图)`，命中时递归校验直接依赖的 stamp（依赖改了就整条失效），实测：编辑被 import 的模块文件后，**不重启进程**的下一次请求立即看到新类型（`Int` → `String`）。单个请求异常只回一条错误诊断、不退出。扩展（0.2.3）改为懒启动常驻子进程（按 workspace root 复用；60s 超时或进程退出自动回退单次 `--check-types`）；任一 `.itr` 保存会清空扩展侧结果缓存（模块变化可能影响其它文件），模块级失效交给服务端 mtime 校验；`deactivate` 时杀进程。实测（冷/温同一会话）：UDGraph `--check-server` 首请求 16.1s（含进程内 prelude），第二请求 **3.1s**；pipeline 温请求 **79ms**。`run-golden.sh` 新增「--check-server 两个请求两行合法 JSON」检查。全部：`398 examples, 0 failures`、金标全绿。
 
 ## DN-033：实例改进——开放字典确定下来的变量要钉住（2026-12-10）
 

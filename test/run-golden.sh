@@ -449,6 +449,20 @@ else
     echo "· 跳过 --check-types 结构化输出（无 node 或缺 fixture/金标）"
 fi
 
+# --check-server 常驻检查：一个会话两个请求，各回一行合法 JSON（编辑器走这条路）。
+if command -v node >/dev/null 2>&1 && [ -f test/check-types.itr ]; then
+    srv_lines=$( { printf 'test/check-types.itr\ntest/check-types.itr\n' | timeout 60 "$EXE" --check-server || true; } \
+        | tr -d '\r' | grep -c '^{' || true)
+    srv_ok=$( { printf 'test/check-types.itr\ntest/check-types.itr\n' | timeout 60 "$EXE" --check-server || true; } \
+        | tr -d '\r' | grep '^{' | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const ls=s.split(/\n/).filter(Boolean);let ok=0;for(const l of ls){try{JSON.parse(l);ok++;}catch(e){}}console.log(ok);})" )
+    if [ "$srv_lines" = "2" ] && [ "$srv_ok" = "2" ]; then
+        echo "✓ --check-server 常驻检查（两个请求两行 JSON）"
+    else
+        echo "✗ --check-server 常驻检查 —— 期望 2 行合法 JSON，实际 $srv_lines 行 / 合法 $srv_ok"
+        fail=1
+    fi
+fi
+
 # ---------------------------------------------------------------------------
 # 已知缺陷：这里的"失败"是预期的
 # ---------------------------------------------------------------------------

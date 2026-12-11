@@ -451,6 +451,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | 函数 | 作用 |
 |------|------|
 | `checkTypesFile` | 读文件 → 加载 import（**best-effort**，坏 import 只报诊断不放弃）→ `runProgWithAt` 解析 → `checkBareClash`（裸名 vs 本文件定义）→ `renameTypeRefStmt (sBare s1)`（裸名类型/构造子改写）→ `expandProgram` 展开同义词 → `programChecker`。**若检查的就是 prelude 本身**（`sameFile path preludePath`，用 `canonicalPath`/`canonKey` 比较）则从 `initSession`（仅 builtins）起，避免把已加载的 prelude 再编译一遍导致 `Duplicate data`。 |
+| `checkServer` | `--check-server` 常驻检查（编辑器用）：stdin 每行一个路径、每个请求输出一行 JSON；复用进程内 prelude 与模块缓存（`moduleMemo`，mtime+size 含直接依赖递归校验，DN-034）。请求异常只回一条错误诊断，不退出。 |
 | `renderCheckJson` | 输出 `{types, defs, symbols, diagnostics}`：`types` 是每个带 Span 的表达式类型（`sl/sc/el/ec` + 类型串），`defs` 是本文件顶层定义（行号 + 名 + 泛化 scheme），`symbols` 是所有可见名字（Prelude/import/本文件）的泛化 scheme，`diagnostics` 是带 Span 的错误。Span 末端按源码裁掉尾随空白/换行（`trimSpanEnd`）。 |
 | `symbolsOf` | 可见环境 = `cTEnv checked ∪ sTEnv s1`，供 hover 的“定义处泛化类型”。以 `$`/`#` 开头的内部实现名（`$fieldErr`、`#cons`、`$dictHint@…`）不进表；`$` 本身是用户算子，保留。 |
 | `emitCheckJson`/`diagOfLocated` | 统一出口。**整批失败也走 `diagnostics`**（不再只给 `{"error"}`）：语法错从 Megaparsec 错误首行取 `path:line:col:`（`parseErrPos`）定位，程序级类型错用 `Located` 的 Span，import 失败带**覆盖整条语句**的 Span（跨行 import 也罩住）并继续；`DuplicateDef` 无 Span 时用 `secondDefSpan` 指到第二次定义的整行。 |

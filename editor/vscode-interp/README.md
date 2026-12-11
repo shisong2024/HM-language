@@ -43,9 +43,9 @@ bash editor/vscode-interp/update.sh
 不想每次跑 `update.sh`，可让扩展目录**直接指向源码**（PowerShell，先删掉拷贝安装的目录）：
 
 ```powershell
-Remove-Item -Recurse -Force "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.2"
+Remove-Item -Recurse -Force "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.3"
 New-Item -ItemType Junction `
-  -Path   "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.2" `
+  -Path   "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.3" `
   -Target "E:\_love\interepter\editor\vscode-interp"
 ```
 
@@ -57,8 +57,8 @@ New-Item -ItemType Junction `
 
 ```bash
 cd editor/vscode-interp
-npx --yes @vscode/vsce package        # 生成 interp-lang-0.2.2.vsix
-code --install-extension interp-lang-0.2.2.vsix
+npx --yes @vscode/vsce package        # 生成 interp-lang-0.2.3.vsix
+code --install-extension interp-lang-0.2.3.vsix
 ```
 
 > VSIX 覆盖安装前，记得把 `package.json` 的 `version` 加一，否则同版本可能被跳过。
@@ -91,7 +91,8 @@ code --install-extension interp-lang-0.2.2.vsix
 
 - 把鼠标停在任意表达式（变量、字面量、函数应用、`r.name`…）上，显示它在**该处**的类型；取包含光标的**最内层** span。
 - `--` 注释里的词**不弹** hover（注释里提到函数名也不会误触）。
-- 打开/保存文件时会跑一次 `interp --check-types`，把带 span 的类型与错误缓存下来；**hover 读缓存**，不会每次悬停都起进程。
+- 打开/保存文件时会跑一次检查，把带 span 的类型与错误缓存下来；**hover 读缓存**，不会每次悬停都起进程。
+- 检查走**常驻进程** `interp --check-server`（stdin 每行一个路径、每个请求回一行 JSON）：进程内复用 prelude 与已检查模块（按文件 mtime 失效），保存后的温启动只重查目标文件——UDGraph 这类重依赖文件从 ~11s 降到 ~3s，普通脚本几十到几百 ms。进程异常退出/超时会自动回退单次 `--check-types`。
 - **未保存的编辑也会反映**：扩展把脏缓冲区写到同目录临时文件再检查（import 解析不受影响），hover 用的就是这份临时内容；波浪线在打开/保存/下一次检查时刷新。
 - 出错时显示红色波浪线（来自同一份 JSON 的 `diagnostics`）。**语法错误、程序级类型错误、导入失败**也会以诊断形式出现（带位置）；其中**导入失败不再让整文件失去类型**——失败的 import 报诊断，其余代码照常检查、仍可 hover。
 

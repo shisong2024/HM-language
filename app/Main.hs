@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings, LambdaCase #-}
-{-# LANGUAGE FlexibleContexts #-}
+{-# LANGUAGE FlexibleContexts, ScopedTypeVariables #-}
 module Main where
 
 import Interp.Eval
@@ -24,14 +24,15 @@ import Control.Monad (forM_, unless, when, foldM)
 import Control.Monad.Reader (runReaderT)
 import Control.Monad.Except (runExceptT)
 import Control.Monad.State (runState, StateT (runStateT))
-import Control.Exception (try, IOException)
+import Control.Exception (try, IOException, SomeException, catch)
 
-import System.IO (stdout, hFlush, isEOF)
+import System.IO (stdout, hFlush, isEOF, hSetBuffering, BufferMode (LineBuffering))
 import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
 import System.IO.Unsafe (unsafePerformIO)
+import Data.Time.Clock (UTCTime)
 import System.Environment (getArgs)
 import System.Exit (exitWith, ExitCode (ExitFailure))
-import System.Directory (canonicalizePath, doesFileExist)
+import System.Directory (canonicalizePath, doesFileExist, getModificationTime, getFileSize)
 import System.FilePath (takeDirectory, normalise, isAbsolute, (</>))
 import System.Info (os)
 import GHC.IO.Encoding (setLocaleEncoding, utf8)
@@ -50,6 +51,7 @@ main = do
         ["--check-types", path] -> do
             writeIORef moduleMemoOn True
             checkTypesFile base path
+        ["--check-server"] -> checkServer base
         ["--check-json",  path] -> checkTypesFile base path
         [path] -> runFile base path
         []     -> do
@@ -93,12 +95,66 @@ runFile base path = do
 -- 只做解析 + 导入 + 类型检查（不求值、无副作用），把每个带 span 的表达式类型
 -- 输出成一行 JSON，供 VS Code 扩展做“悬停显示类型”。见 docs/DesignNotes.md DN-009。
 -- ============================================================
--- 单次 --check-types 进程内的模块缓存：同一次检查里同一个模块被多个 import
--- 经过时不再重复解析/类型检查（Map 在 UDGraph 的依赖链里会被查两遍）。
--- REPL/运行模式下禁用，避免编辑模块文件后拿到过期视图。
+-- 检查模式进程内的模块缓存：同一个模块被多个 import 经过时不重复解析/类型检查
+-- （Map 在 UDGraph 的依赖链里会被查两遍）。--check-server 常驻进程里跨请求复用，
+-- 用文件 mtime+大小（含直接依赖的递归校验）做失效。REPL/运行模式禁用，
+-- 避免编辑模块文件后拿到过期视图。
+data MemoEntry = MemoEntry
+    { meStamp :: UTCTime
+    , meSize  :: Integer
+    , meDeps  :: [FilePath]          -- 直接依赖的规范路径（递归校验）
+    , meRef   :: ModuleRef
+    , meView  :: Session
+    }
+
 {-# NOINLINE moduleMemo #-}
-moduleMemo :: IORef (M.Map FilePath (ModuleRef, Session))
+moduleMemo :: IORef (M.Map FilePath MemoEntry)
 moduleMemo = unsafePerformIO (newIORef M.empty)
+
+-- | 文件当前 (mtime, size)；读不到就 Nothing。
+fileStamp :: FilePath -> IO (Maybe (UTCTime, Integer))
+fileStamp p = do
+    mt <- try (getModificationTime p) :: IO (Either IOException UTCTime)
+    case mt of
+        Left _   -> return Nothing
+        Right t  -> do
+            sz <- try (getFileSize p) :: IO (Either IOException Integer)
+            return (either (const Nothing) (\s -> Just (t, s)) sz)
+
+-- | 缓存条目是否仍有效：自身 stamp 一致，且直接依赖递归有效。
+memoValid :: M.Map FilePath MemoEntry -> S.Set FilePath -> FilePath -> IO Bool
+memoValid memo seen k
+    | S.member k seen = return False
+    | otherwise = case M.lookup k memo of
+        Nothing -> return False
+        Just e -> do
+            st <- fileStamp k
+            case st of
+                Just (t, sz) | t == meStamp e && sz == meSize e ->
+                    and <$> mapM (memoValid memo (S.insert k seen)) (meDeps e)
+                _ -> return False
+
+-- | 常驻检查进程：stdin 每行一个文件路径，每个请求输出一行 JSON。
+-- 复用进程内的 prelude 与模块缓存（模块按 mtime 失效），保存后的温启动只查目标文件。
+checkServer :: Session -> IO ()
+checkServer base = do
+    writeIORef moduleMemoOn True
+    hSetBuffering stdout LineBuffering
+    go
+  where
+    go = do
+        done <- isEOF
+        if done then return ()
+        else do
+            line <- TIO.getLine
+            let path = T.unpack (T.strip line)
+            if null path then go else do
+                checkTypesFile base path
+                    `catch` \(e :: SomeException) ->
+                        emitCheckJson "" [] [] Nothing
+                            [(Nothing, "check-server: " <> T.pack (show e))]
+                hFlush stdout
+                go
 
 {-# NOINLINE moduleMemoOn #-}
 moduleMemoOn :: IORef Bool
@@ -552,10 +608,17 @@ loadScript loud base s0 path = do
 loadModule :: Bool -> Session -> [FilePath] -> Text -> FilePath -> FilePath -> IO (Either Text (ModuleRef, Session))
 loadModule loud base stack alias display resolved = do
     on <- readIORef moduleMemoOn
-    memo <- if on then Just . M.lookup key <$> readIORef moduleMemo else return Nothing
-    case memo of
-        Just (Just hit) -> return (Right hit)
-        _ ->
+    hit <- if on then do
+                memo <- readIORef moduleMemo
+                case M.lookup key memo of
+                    Nothing -> return Nothing
+                    Just e  -> do
+                        ok <- memoValid memo S.empty key
+                        return (if ok then Just e else Nothing)
+           else return Nothing
+    case hit of
+        Just e -> return (Right (meRef e, meView e))
+        Nothing ->
          if key `elem` stack
           then return $ Left $ "cyclic import: " <> T.intercalate " -> " (map T.pack (reverse (key : stack)))
           else do
@@ -625,10 +688,16 @@ loadModule loud base stack alias display resolved = do
                         case exR of
                             Left msg -> return (Left msg)
                             Right ex -> do
-                                let ref = ModuleRef a mname (canonKey rp) disp ex Nothing
+                                let ref = ModuleRef a mname key disp ex Nothing
                                     vw = restrictSession ex modS
                                 on2 <- readIORef moduleMemoOn
-                                when on2 $ modifyIORef' moduleMemo (M.insert (canonKey rp) (ref, vw))
+                                when on2 $ do
+                                    st <- fileStamp key
+                                    case st of
+                                        Nothing -> return ()
+                                        Just (t, sz) -> modifyIORef' moduleMemo
+                                            (M.insert key (MemoEntry t sz
+                                                [mrCanonical r0 | (r0, _) <- views] ref vw))
                                 return $ Right (ref, vw)
     -- 同一个规范名被两个不同文件声明：合并视图会静默串味，直接报错。
     canonClashes views =
