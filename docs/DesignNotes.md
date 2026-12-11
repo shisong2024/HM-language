@@ -590,6 +590,8 @@ Haskell 的实例选择本来不看变量定没定：拿目标去匹配实例 **
 
 验收：`396 examples, 0 failures`（Spec 里 53 处显示断言 + 3 处 predicate 机械更新）；`run-golden.sh` 全绿（`--regen` 顺带补上 `modfield`/`print-r3` 两处此前不在 regen 列表里的金标）；`bench/run.sh` 四项 `ok`。
 
+DN-032 追加（2026-12-10）：**记录脱糖错误补位置**。`implicit def containerA = Container { toList' = … }` 漏 `fromList'` 时，错误只有 `` `Container` still needs field `fromList'`. ``、`badSpan` 拿不到 span（marker 是裸 `Var`，位置在外层 `At`），VS Code 的波浪线落在文件开头的 `module` 行。修法：`desugarE/desugarP` 把最近一层 `At`/`PAt` 的 span 往下带（`pend`），`recBuild/patBuild/ctorFields` 用它；`badSpan` 首行改成 `sl:sc:el:ec:` 四元组，`Main.parseErrSpan` 认得（兼容 Megaparsec 的 `path:line:col:`），`stripOwnPos` 把 JSON 诊断里的定位行去掉。现在 `--check-types` 给出 `sl:5,sc:27,el:5,ec:66` 正好罩住那个 `Container { … }` 字面量；记录**模式**里的「字段不对/重复」同样定位。回归：Spec 新增「记录构造缺字段：错误带行:列定位」。
+
 ## DN-031：隐藏字典跨道的三层根因——settle 收敛、实例体与普通 scheme 的不动点、实例匹配钉不住变量（2026-12-09）
 
 症状链：`Data.Group.groupBy` 在 pipeline/numcols/parsejson 三份语料里要么报 `Recursive dictionary constraints did not converge within 64 rounds`，要么跑起来后 `Eval Error: Pattern match is not exhaustive: no arm matches (EmptyCtr Data.Map.Leaf <closure m>)` —— `_toList` 拿到的是 `emptyMap` 的 EmptyCtr 字典而不是 Container 字典。三个独立根因依次暴露：

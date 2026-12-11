@@ -105,9 +105,9 @@ checkTypesFile base path = do
             (s1, impDiags) <- loadImportsBestEffort base0 (dirOf path) parsedImps
             case runProgWithAt path (Tabs (sFixities s1) (sFields s1) (sessionAliasMap s1) (sBare s1)) (stripModuleHeader (blanckImportLines content)) of
                 Left perr ->
-                    let dspan = fmap (\(ln, col) -> (ln, col, ln, col + 1)) (parseErrPos perr)
+                    let dspan = parseErrSpan perr
                     in emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
-                         ((dspan, "Parse Error:\n" <> perr) : impDiags)
+                         ((dspan, "Parse Error:\n" <> stripOwnPos perr) : impDiags)
                 Right (_tb, lprs)
                     | Just (a, msg) <- checkBareClash [d | (_, _, Right d) <- parsedImps] (map snd lprs) ->
                         emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
@@ -239,13 +239,39 @@ stmtDefName = \case
     StmtImp (Def n _ _ _) -> Just n
     _                     -> Nothing
 
--- | 从 Megaparsec 错误文本首行 @path:line:col:@ 取 (line, col)。
-parseErrPos :: Text -> Maybe (Int, Int)
-parseErrPos msg = case T.lines msg of
-    (l0 : _) -> case reverse (T.splitOn ":" l0) of
-        (_ : c : ln : _) -> (,) <$> readMaybe (T.unpack ln) <*> readMaybe (T.unpack c)
-        _                -> Nothing
+-- | 解析错误的第一行定位：Megaparsec 的 @path:line:col:@ 取 (line, col, line, col+1)；
+-- 脱糖期错误（badSpan）自带四元组 @sl:sc:el:ec:@，直接整段返回。
+parseErrSpan :: Text -> Maybe (Int, Int, Int, Int)
+parseErrSpan msg = case T.lines msg of
+    (l0 : _) -> case ownPos l0 of
+        Just s4 -> Just s4
+        Nothing -> case reverse (T.splitOn ":" l0) of
+            ("" : col : ln : _) ->
+                (\n c -> (n, c, n, c + 1)) <$> rd ln <*> rd col
+            (_ : col : ln : _) ->
+                (\n c -> (n, c, n, c + 1)) <$> rd ln <*> rd col
+            _ -> Nothing
     _ -> Nothing
+  where
+    rd :: Text -> Maybe Int
+    rd = readMaybe . T.unpack
+
+-- | 脱糖期错误（Parser.badSpan）自带 @sl:sc:el:ec:@ 前缀行；JSON 诊断已把
+-- 位置放进 sl/sc/el/ec，消息正文里去掉这行；CLI 文本模式保留。
+ownPos :: Text -> Maybe (Int, Int, Int, Int)
+ownPos l0 = case reverse (T.splitOn ":" l0) of
+    ("" : ec : el : sc : sl : _)
+        | Just e <- rd ec, Just d <- rd el, Just c <- rd sc, Just b <- rd sl
+        -> Just (b, c, d, e)
+    _ -> Nothing
+  where
+    rd :: Text -> Maybe Int
+    rd = readMaybe . T.unpack
+
+stripOwnPos :: Text -> Text
+stripOwnPos msg = case T.lines msg of
+    (l0 : rest) | Just _ <- ownPos l0 -> T.unlines rest
+    _ -> msg
 
 emitCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, Text)] -> Maybe CProgram
               -> [(Maybe (Int, Int, Int, Int), Text)] -> IO ()

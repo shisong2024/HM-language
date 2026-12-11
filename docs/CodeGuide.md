@@ -172,10 +172,10 @@ V'（运行时值） + OutputEvent（Console 输出）
 |------|------|
 | `recProgram`（998） | 遍历程序，收集字段表 `FieldTab`（`addField` 现允许跨 data 同名，一名多格）并脱糖记录**构造/模式**。 |
 | `mergePatternDefs/isCanonicalDef/equationParts/mergeGroup`（808/826/834/846） | **模式函数方程合并 pass**：在 `runProgWithAt` 里紧接 `recProgram` 之后、**SCC 分组之前**运行。把同一 parse 单元内同名、且至少一条为规范形（`$arg<j>` 参数 + 单臂 `Match`）的多条 `def` 合并成一个多方程 `Match`；校验元数/隐式参数一致，签名取首条写出的那条、不一致则定向报错（DN-027）。见 §2.6。 |
-| `recStmt/desugarE/desugarP`（1031/1041/1114） | 语句/表达式/模式里的记录脱糖。`desugarE` 的 `App` 分支现在**只**脱糖记录构造 `$rec@`；字段访问 `$fld@`、更新 `$upd@` 保留为 marker，交给类型检查期解析（见 §10.8 `inferFieldAccess`）。 |
-| `recBuild`（1086） | `Ctor{ f = v }` 构造翻译成位置构造子应用（按构造子名过滤字段，无歧义）。 |
+| `recStmt/desugarE/desugarP`（1031/1041/1114） | 语句/表达式/模式里的记录脱糖。`desugarE` 的 `App` 分支现在**只**脱糖记录构造 `$rec@`；字段访问 `$fld@`、更新 `$upd@` 保留为 marker，交给类型检查期解析（见 §10.8 `inferFieldAccess`）。两者都把**最近一层 `At`/`PAt` 的 span 往下带**（`pend`）：记录字面量/模式的 marker 是裸 Var/PCtor，span 挂在外层节点上，「缺字段 / 不是该构造子的字段」这类脱糖错误要靠它定位到字面量本身。 |
+| `recBuild`（1086） | `Ctor{ f = v }` 构造翻译成位置构造子应用（按构造子名过滤字段，无歧义）；错误带 `pend` span。 |
 | `ctorFields/zipFields`（1080/1098） | 按构造子名取字段列表（`ctorFields` 遍历列表值表过滤 `fiCtor`）、构造参数配对。 |
-| `spanOf/badSpan`（1073/1109） | 位置信息与报错辅助。（原 `fieldGet/recUpdate/lookupField/recUse/isMarker/oldTmp` 已随字段解析迁移到 Infer 而删除。） |
+| `spanOf/badSpan`（1073/1109） | 位置信息与报错辅助。`badSpan` 在有 span 时把首行写成 `sl:sc:el:ec:`（`Main.parseErrSpan` 认这个四元组、`stripOwnPos` 在 JSON 诊断里去掉该行）；没有 span 才退回无位置文本。 |
 | `dataDeclsOf`（1023） | 从程序里抽出所有 `DataDecl`（Qualify/Main 也用它）。 |
 
 ### 2.6 模式函数方程脱糖（A1，纯 Parser，不碰 TypeCheck/Eval）

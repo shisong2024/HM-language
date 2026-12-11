@@ -1208,40 +1208,47 @@ recStmt tab = \case
         recDecl t (Def n ps sg body) = Def n ps sg <$> desugarE t body
 
 desugarE :: RecTab -> E' -> Either Text E'
-desugarE tab = \case
-    Impossible m    -> Right (Impossible m)
-    ImpHole i       -> Right (ImpHole i)
-    ILit i          -> Right (ILit i)
-    FLit d n den    -> Right (FLit d n den)
-    NLit sc i       -> Right (NLit sc i)
-    RLit sc d n den -> Right (RLit sc d n den)
-    BLit b          -> Right (BLit b)
-    SLit s          -> Right (SLit s)
-    Var n           -> Right (Var n)
-    ListLit es      -> ListLit <$> mapM (desugarE tab) es
-    TupleLit es     -> TupleLit <$> mapM (desugarE tab) es
-    Let n u v       -> Let n <$> desugarE tab u <*> desugarE tab v
-    StrictLet n u v -> StrictLet n <$> desugarE tab u <*> desugarE tab v
-    DictCall h a ds -> DictCall <$> desugarE tab h <*> mapM (desugarE tab) a
-        <*> mapM (\d -> desugarE tab (daExpr d) >>= \e -> return d { daExpr = e }) ds
-    If b u v        -> If <$> desugarE tab b <*> desugarE tab u <*> desugarE tab v
-    BOpr o u v      -> BOpr o <$> desugarE tab u <*> desugarE tab v
-    Lambda n b      -> Lambda n <$> desugarE tab b
-    AnnT e t        -> AnnT <$> desugarE tab e <*> pure t
-    At sp e         -> At sp <$> desugarE tab e
-    Match e as      -> Match <$> desugarE tab e
-        <*> mapM (\(p, b) -> (,) <$> desugarP tab p <*> desugarE tab b) as
-    App f a         -> do
-        f' <- desugarE tab f
-        a' <- desugarE tab a
-        case spanOf f' of
-            -- 只有记录构造 `C { f = v }` 在解析期脱糖（构造子名已写明，无歧义）。
-            -- 字段访问 `$fld@`、更新 `$upd@` 保留为 marker，交给类型检查期按 scrutinee
-            -- 的具体类型解析（Infer.inferFieldAccess / inferFieldUpdate）。
-            (sp, Var n) | Just r <- T.stripPrefix "$rec@" n -> recBuild sp tab r a'
-            _                        -> Right (App f' a')
-    Handle b n ts r rb os -> Handle <$> desugarE tab b <*> pure n <*> pure ts <*> pure r
-        <*> desugarE tab rb <*> mapM (\(o,x,k,e) -> (o,x,k,) <$> desugarE tab e) os
+desugarE tab = go Nothing
+  where
+    -- pend：最近一层 At 的 span。记录字面量 `C { … }` 的 marker 是裸 Var（span 在
+    -- 外层 At 上），「缺字段」这类错误要靠它定位到字面量本身而不是文件开头。
+    go pend = \case
+        Impossible m    -> Right (Impossible m)
+        ImpHole i       -> Right (ImpHole i)
+        ILit i          -> Right (ILit i)
+        FLit d n den    -> Right (FLit d n den)
+        NLit sc i       -> Right (NLit sc i)
+        RLit sc d n den -> Right (RLit sc d n den)
+        BLit b          -> Right (BLit b)
+        SLit s          -> Right (SLit s)
+        Var n           -> Right (Var n)
+        ListLit es      -> ListLit <$> mapM (go pend) es
+        TupleLit es     -> TupleLit <$> mapM (go pend) es
+        Let n u v       -> Let n <$> go pend u <*> go pend v
+        StrictLet n u v -> StrictLet n <$> go pend u <*> go pend v
+        DictCall h a ds -> DictCall <$> go pend h <*> mapM (go pend) a
+            <*> mapM (\d -> go pend (daExpr d) >>= \e -> return d { daExpr = e }) ds
+        If b u v        -> If <$> go pend b <*> go pend u <*> go pend v
+        BOpr o u v      -> BOpr o <$> go pend u <*> go pend v
+        Lambda n b      -> Lambda n <$> go pend b
+        AnnT e t        -> AnnT <$> go pend e <*> pure t
+        At sp e         -> At sp <$> go (Just sp) e
+        Match e as      -> Match <$> go pend e
+            <*> mapM (\(p, b) -> (,) <$> desugarP tab p <*> go pend b) as
+        App f a         -> do
+            f' <- go pend f
+            a' <- go pend a
+            case spanOf f' of
+                -- 只有记录构造 `C { f = v }` 在解析期脱糖（构造子名已写明，无歧义）。
+                -- 字段访问 `$fld@`、更新 `$upd@` 保留为 marker，交给类型检查期按 scrutinee
+                -- 的具体类型解析（Infer.inferFieldAccess / inferFieldUpdate）。
+                (sp, Var n) | Just r <- T.stripPrefix "$rec@" n -> recBuild (pick sp pend) tab r a'
+                _                        -> Right (App f' a')
+        Handle b n ts r rb os -> Handle <$> go pend b <*> pure n <*> pure ts <*> pure r
+            <*> go pend rb <*> mapM (\(o,x,k,e) -> (o,x,k,) <$> go pend e) os
+
+    pick (Just s) _ = Just s
+    pick Nothing q  = q
 
 spanOf :: E' -> (Maybe Span, E')
 spanOf = \case
@@ -1314,34 +1321,43 @@ zipFields sp c flds a = case a of
         malformed :: Text -> Text
         malformed n = "malformed record for `" <> n <> "`."
 
+-- | 脱糖期错误的定位前缀：`sl:sc:el:ec:` 一行（Main 的 parseErrPos 认得四元组），
+-- 便于 VS Code 把波浪线画在出问题的字面量上而不是文件开头。
 badSpan :: Maybe Span -> Text -> Text
 badSpan msp msg = case msp of
-    Just (Span st _) -> T.unlines [pack (show (unPos (sourceLine st))) <> ":", msg]
-    Nothing          -> msg
+    Just (Span st en) ->
+        let col sp = (unPos (sourceLine sp), unPos (sourceColumn sp))
+            (sl, sc) = col st
+            (el, ec) = col en
+        in T.unlines
+            [ T.intercalate ":" (map (pack . show) [sl, sc, el, ec]) <> ":", msg]
+    Nothing -> msg
 
 desugarP :: RecTab -> P' -> Either Text P'
-desugarP tab = \case
-    PAt sp p -> PAt sp <$> desugarP tab p
-    PCtor n ps | Just rest <- T.stripPrefix "$pat@" n -> patBuild tab rest ps
-    PCtor n ps -> PCtor n <$> mapM (desugarP tab) ps
-    PCons u v  -> PCons <$> desugarP tab u <*> desugarP tab v
-    PTuple ps  -> PTuple <$> mapM (desugarP tab) ps
-    p          -> Right p
+desugarP tab = go Nothing
+  where
+    go pend = \case
+        PAt sp p -> PAt sp <$> go (Just sp) p
+        PCtor n ps | Just rest <- T.stripPrefix "$pat@" n -> patBuild pend tab rest ps
+        PCtor n ps -> PCtor n <$> mapM (go pend) ps
+        PCons u v  -> PCons <$> go pend u <*> go pend v
+        PTuple ps  -> PTuple <$> mapM (go pend) ps
+        p          -> Right p
 
-patBuild :: RecTab -> Text -> [P'] -> Either Text P'
-patBuild tab rest ps = case T.splitOn "@" rest of
+patBuild :: Maybe Span -> RecTab -> Text -> [P'] -> Either Text P'
+patBuild sp tab rest ps = case T.splitOn "@" rest of
     [c, flds] -> do
         let given = if T.null flds then [] else T.splitOn "," flds
         case dups given of
-            (d: _) -> Left $ "field `" <> d <> "` is given twice in the same pattern."
+            (d: _) -> Left $ badSpan sp ("field `" <> d <> "` is given twice in the same pattern.")
             [] -> do
-                (canon, order) <- ctorFields Nothing tab c
+                (canon, order) <- ctorFields sp tab c
                 ps' <- mapM (desugarP tab) ps
                 case [f | f <- given, f `notElem` order] of
-                    (f: _) -> Left $ "`" <> f <> "` is not a field of `" <> c <> "`."
+                    (f: _) -> Left $ badSpan sp ("`" <> f <> "` is not a field of `" <> c <> "`.")
                     [] -> Right $ PCtor canon
                         [case [k | (k, g) <- zip [0 :: Int ..] given, g == o] of
                              (k: _) -> ps' !! k
                              []     -> PWild
                         | o <- order]
-    _ -> Left "malformed record pattern."
+    _ -> Left $ badSpan sp "malformed record pattern."

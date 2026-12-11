@@ -1757,6 +1757,14 @@ spec = do
     it "具体类型的记录更新 r { f = v } 保留未更新字段" $ do
         st <- okProgP "data P = P {x :: Int, y :: Int};\ndef p = P {x = 1, y = 2};\n(p {x = 10}).x;\n(p {x = 10}).y;"
         [prettyV' v | (_, Right v) <- M.toAscList (prVals st)] `shouldBe` ["10", "2"]
+    it "记录构造缺字段：错误带行:列定位（不再指向文件开头）" $ do
+        let src = "ability Box c = Box { a :: c, b :: c };\nimplicit def broken = Box { a = 1 } :: Box Int;"
+        case progRunP emptyProg src of
+            Left msg -> do
+                msg `shouldSatisfy` T.isInfixOf "still needs field"
+                -- 定位前缀指向第二条语句里记录字面量的起止（不被外层前缀吞掉）
+                msg `shouldSatisfy` T.isInfixOf "2:23:2:37:"
+            Right _ -> expectationFailure "缺字段的构造应当被拒绝"
     it "访问不属于该 data 的字段被拒绝" $ do
         let src = "data A = A {v :: Int};\ndata B = B {w :: Int};\n(A 1).w;"
         case progRunP emptyProg src of
