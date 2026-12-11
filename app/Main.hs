@@ -27,6 +27,8 @@ import Control.Monad.State (runState, StateT (runStateT))
 import Control.Exception (try, IOException)
 
 import System.IO (stdout, hFlush, isEOF)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
+import System.IO.Unsafe (unsafePerformIO)
 import System.Environment (getArgs)
 import System.Exit (exitWith, ExitCode (ExitFailure))
 import System.Directory (canonicalizePath, doesFileExist)
@@ -45,7 +47,9 @@ main = do
     args <- getArgs
     base <- withPrelude initSession
     case args of
-        ["--check-types", path] -> checkTypesFile base path
+        ["--check-types", path] -> do
+            writeIORef moduleMemoOn True
+            checkTypesFile base path
         ["--check-json",  path] -> checkTypesFile base path
         [path] -> runFile base path
         []     -> do
@@ -89,6 +93,17 @@ runFile base path = do
 -- 只做解析 + 导入 + 类型检查（不求值、无副作用），把每个带 span 的表达式类型
 -- 输出成一行 JSON，供 VS Code 扩展做“悬停显示类型”。见 docs/DesignNotes.md DN-009。
 -- ============================================================
+-- 单次 --check-types 进程内的模块缓存：同一次检查里同一个模块被多个 import
+-- 经过时不再重复解析/类型检查（Map 在 UDGraph 的依赖链里会被查两遍）。
+-- REPL/运行模式下禁用，避免编辑模块文件后拿到过期视图。
+{-# NOINLINE moduleMemo #-}
+moduleMemo :: IORef (M.Map FilePath (ModuleRef, Session))
+moduleMemo = unsafePerformIO (newIORef M.empty)
+
+{-# NOINLINE moduleMemoOn #-}
+moduleMemoOn :: IORef Bool
+moduleMemoOn = unsafePerformIO (newIORef False)
+
 checkTypesFile :: Session -> FilePath -> IO ()
 checkTypesFile base path = do
     -- 若检查的就是 prelude 文件本身，不能再叠一层“已加载的 prelude”，
@@ -536,9 +551,14 @@ loadScript loud base s0 path = do
 -- 返回 (模块引用, 只含导出的会话视图)。
 loadModule :: Bool -> Session -> [FilePath] -> Text -> FilePath -> FilePath -> IO (Either Text (ModuleRef, Session))
 loadModule loud base stack alias display resolved = do
-    if key `elem` stack
-        then return $ Left $ "cyclic import: " <> T.intercalate " -> " (map T.pack (reverse (key : stack)))
-        else do
+    on <- readIORef moduleMemoOn
+    memo <- if on then Just . M.lookup key <$> readIORef moduleMemo else return Nothing
+    case memo of
+        Just (Just hit) -> return (Right hit)
+        _ ->
+         if key `elem` stack
+          then return $ Left $ "cyclic import: " <> T.intercalate " -> " (map T.pack (reverse (key : stack)))
+          else do
             src <- readFileSafe resolved
             case src of
                 Left msg -> return $ Left ("cannot read " <> T.pack display <> ": " <> msg)
@@ -607,6 +627,8 @@ loadModule loud base stack alias display resolved = do
                             Right ex -> do
                                 let ref = ModuleRef a mname (canonKey rp) disp ex Nothing
                                     vw = restrictSession ex modS
+                                on2 <- readIORef moduleMemoOn
+                                when on2 $ modifyIORef' moduleMemo (M.insert (canonKey rp) (ref, vw))
                                 return $ Right (ref, vw)
     -- 同一个规范名被两个不同文件声明：合并视图会静默串味，直接报错。
     canonClashes views =

@@ -126,9 +126,9 @@ programCheckerCore outerT outerI program = do
                 stable a b' =
                     M.keysSet a == M.keysSet b'
                     && all (\k -> alphaSchemeKey (a M.! k) == alphaSchemeKey (b' M.! k)) (M.keys a)
-                go :: forall m. Checker m => Int -> M.Map Text S' -> M.Map Text S'
+                go :: forall m. Checker m => Int -> M.Map Text S'
                    -> m ([CBinding], [CBinding], M.Map Text S', M.Map Text StmtTy, Set Text)
-                go rounds prevOrd prevImp = do
+                go rounds prevOrd = do
                     (_, bs2, res2, _) <-
                         sccCheckerElab (M.union (M.union prevOrd provT) outer)
                             (impNames: [outerI]) implicitDecls
@@ -137,10 +137,14 @@ programCheckerCore outerT outerI program = do
                     (_, bs3, res3, fd3) <-
                         sccCheckerElab (M.union impT' outer) (impNames: [outerI]) ordinaryDecls
                     let ordT' = schemeMap bs3
-                    if rounds <= (1 :: Int) || (stable ordT' prevOrd && stable impT' prevImp)
+                    -- 收敛条件：只有「普通定义对着旧 ordinary scheme 再查一遍不变」才算稳定。
+                    -- 实例体用的是本轮 env 里的 prevOrd，稳定后与最终 ordinary scheme 一致；
+                    -- 普通体用的是本轮现算的 impT'，天然配套。不再比较上一轮 impT'
+                    -- （那份比较永远在首轮失败，白跑一整轮实例+普通定义）。
+                    if rounds <= (1 :: Int) || stable ordT' prevOrd
                         then return (bs2, bs3, impT', M.union res2 res3, fd3)
-                        else go (rounds - 1) ordT' impT'
-            go (6 :: Int) (schemeMap bs) M.empty
+                        else go (rounds - 1) ordT'
+            go (6 :: Int) (schemeMap bs)
 
     let allBindings = impBingdings <> ordBindings
         newT = M.union impT (M.fromList [(cName b, cScheme b) | b <- ordBindings])

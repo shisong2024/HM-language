@@ -395,7 +395,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | 函数 | 详解 |
 |------|------|
 | `loadFile`（182）/`loadScript`（185） | 加载一个脚本文件进 session。`loadScript` 分批 `execBatch`。 |
-| `loadModule`（433） | **隔离编译**一个模块：独立环境编译，带循环导入检测（`[FilePath]` 是导入栈）。规范名取模块头声明的名字（无头路径导入回退别名）；先用模块自己的 import 别名表跑 `resolveAliases`，再用规范名 `qualifyProgram`；检测「同一规范名被多个文件声明」。返回 `ModuleRef`（含 `mrName` 规范名）。 |
+| `loadModule`（433） | **隔离编译**一个模块：独立环境编译，带循环导入检测（`[FilePath]` 是导入栈）。`--check-types` 进程内按规范路径**缓存已编译模块**（`moduleMemo`，仅该模式开启；REPL 关闭避免编辑模块后拿到过期视图，DN-034）。规范名取模块头声明的名字（无头路径导入回退别名）；先用模块自己的 import 别名表跑 `resolveAliases`，再用规范名 `qualifyProgram`；检测「同一规范名被多个文件声明」。返回 `ModuleRef`（含 `mrName` 规范名）。 |
 | `moduleExports`（493） | 计算模块的**导出闭包**：哪些类型/构造子/值应该对外可见（用 `closeTypes`/`ctorClosure` 递归收集被引用到的名字）。 |
 | `restrictSession`（547） | 把 session 限制到只保留导出的名字（作用域隔离）；模块视图的 `sBare` 清空（内部裸名不外泄）。 |
 | `applyView`（572） | 把模块视图合并进当前 session，做冲突检查；合并 `sBare`。 |
@@ -490,7 +490,8 @@ V'（运行时值） + OutputEvent（Console 输出）
 1. **建三个环境**：`ctorEnv`（构造子的类型方案，`ctorSchemes`）、`oprEnv`（操作方案）、`outer`（外部已有的 TEnv）。
 2. **隐式定义与普通定义的不动点**（这是精髓）：
    - 先给所有声明算**临时类型** `provT`（provisional），`sccCheckerElab ordinaryDecls` 检查一遍普通定义。
-   - 然后交替跑：「隐式定义（对着上一轮普通 scheme）→ `validateCandidate` → 普通定义（对着这一轮的隐式 scheme）」，每轮比较两边的 scheme 是否 α-等价；稳定就停（6 轮上限）。
+   - 然后交替跑：「隐式定义（对着上一轮普通 scheme）→ `validateCandidate` → 普通定义（对着这一轮的隐式 scheme）」，只需比较**普通 scheme 是否 α-等价**；稳定就停（6 轮上限，DN-034）。
+   - 为什么这个条件够：实例体用的是本轮 env 里的「上一轮普通 scheme」，稳定后与最终 ordinary scheme 一致；普通体用的是本轮现算的 `impT'`，天然配套。`impT` 的跨轮比较永远在首轮失败，白白多跑一整轮。
    > 为什么不能只跑一轮「隐式→普通」？实例体是按**上一轮**普通 scheme 展开的：字典洞的个数/形状由 scheme 的前提决定。普通定义末轮才把某些前提兑掉之后（`_fromList` 的 EmptyCtr 前提被本模块实例兑现），实例体里多出来的洞就在运行时变成实参（`fromList'` 调 `_fromList` 时把 emptyMap 的字典喂给了 `l`）。两轮收敛后，实例体与普通体才用同一份 scheme 展开。见 DN-031。
 3. **逐表达式终检**：对每条语句的表达式跑 `inferExpr` + `resolveWanted`（解剩余隐式约束，失败留到下一轮重试——有的字典解出来才把别的约束的类型变量钉住）+ `fillHoles`（把洞替换成实际字典）+ `closeBinding`（泛化）。
 4. **重建/elaborate 语句**：把 elaborated body 代回语句，替换原始 body。

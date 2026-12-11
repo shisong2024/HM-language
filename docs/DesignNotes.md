@@ -573,6 +573,29 @@ Haskell 的实例选择本来不看变量定没定：拿目标去匹配实例 **
 
 验收：hspec 5 条（开目标兑现 / 多态递归不再加深约束 / 有前提实例不兑现 / 歧义不猜 / 声明并使用的参数不被顶掉）+ `test/inst-open.txt` 金标 6 行；`388 examples, 0 failures`；其余金标逐字节不变；bench 见上表。
 
+## DN-034：编辑器检查耗时剖析与流程清理（2026-12-10）
+
+用户反馈：保存后要等很久才出类型提示。给 `--check-types` 加阶段计时（prelude / read / imports / 目标文件）与两处轮数探针后，在 `utils/Data/Graph/UDGraph.itr` 上的原始分布：
+
+```text
+prelude        1.5s
+imports       11.2s   ├─ FingerTree 自身 ~5.8s（依赖 Effects/Group/Abilities 之上）
+                      ├─ Map 被**完整检查两遍** 1.9s+2.3s（UDGraph 与 Set 各导一次）
+                      └─ Seq 自身 ~0.9s、Set 自身 ~0.2s、Abilities ×6（各 ~15ms）
+目标文件       2.4s
+合计          15.1s
+```
+
+两个轮数探针的结论：**settle 不是瓶颈**（1278 次收敛里 588 次 0 轮、684 次 1 轮、仅 6 次 2 轮）；大头是**模块级重复**——每个模块的 programChecker 外层不动点至少跑 2 轮（部分 3 轮），且同一模块在一次检查里被重复编译。据此做两项清理：
+
+**1. 单次检查内的模块缓存（`moduleMemo`）。** `loadModule` 以规范路径为键缓存 `(ModuleRef, 视图 Session)`，**只在 `--check-types` 模式启用**（进程一次性、文件不变，天然无失效问题；REPL/运行模式关闭，避免编辑模块文件后拿到过期视图）。UDGraph 的 imports 11.2s→8.9s（Map 第二遍 2.3s→0ms）。
+
+**2. 外层不动点的收敛条件收紧。** 原条件 `ordStable && impStable` 里的 `impStable` 是拿本轮 `impT'` 与上一轮比——**首轮必然失败**（初始为空），等于强制每个带实例的模块多跑一整轮（实例 pass + 普通 pass）。而正确性只需 `ordStable`：实例体用的是本轮 env 里上一轮普通 scheme，稳定后即最终 ordinary scheme；普通体用的是本轮现算的 `impT'`，天然配套。普通定义稳定即停（6 轮上限保留）。之前的 3 轮模块（左=4）全部降为 2 轮。
+
+**效果**（同机）：UDGraph 检查 15.1s→11.1s（-26%）；`--check-types` pipeline 4.8s、numcols 3.8s；bench：fib 7.1→6.0s、pipeline 14.1→11.0s、float-sum 2.1→1.7s、list-ops 2.5→2.1s（全 `ok`）。验收：`398 examples, 0 failures`、`run-golden.sh` 全绿。
+
+**剩余结构（诚实账）**：FingerTree 自身 ~5s 是它 40+ 个 def × 每个 def 2 轮（settle 0-1 轮 + finish 收尾）× 每轮的环境规模（prelude 139 def + Group/Effects/Abilities 候选）决定的；prelude 每次进程启动还要 1.5s。**下一步候选（未实施）**：把 `--check-types` 做成常驻进程（stdin 逐行收文件路径、复用 prelude 与 `moduleMemo`、模块文件按 mtime 失效），编辑器保存时的温启动延迟可降到「目标文件自身」≈2.4s（UDGraph）/1-2s（普通脚本）；扩展端需改为长连接协议。另一个方向是给 prelude/module scheme 落盘缓存，但 Session 结构序列化成本高、收益上限只有 1.5s。
+
 ## DN-033：实例改进——开放字典确定下来的变量要钉住（2026-12-10）
 
 用户报告：`Data.Graph.UDGraph.topologySort` 的 scheme 里莫名多一个 `a1`（`Container (Map a0 Int) (a1, Int)`、`Container (Seq a0) a1`），且去掉 do 里两处类型标注也仍在。复现缩到最小：
