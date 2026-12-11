@@ -92,14 +92,64 @@ instanceForOpen tenv wtd = do
 dischargeOpen :: Checker m => TEnv -> [Wanted] -> m ([(HoleId, E')], [Wanted])
 dischargeOpen tenv ws = do
     hits <- forM ws $ \w ->
-        if eligible w then instanceForOpen tenv w else return Nothing
-    return ( [(wtdHole w, Var n) | (w, Just n) <- zip ws hits]
-           , [w | (w, Nothing) <- zip ws hits] )
+        if eligibleIn ws w then candidateHits tenv w else return []
+    return ( [(wtdHole w, Var n) | (w, hs) <- zip ws hits, Just n <- [predlessName hs]]
+           , [w | (w, hs) <- zip ws hits, isNothing (predlessName hs)] )
+
+-- | 边界定稿用的合并版：一次扫描同时做「无前提兑现」和「实例改进」（DN-033），
+-- 避免对每个 want 把同一批候选实例化两遍（bench 上 fib 6.6s→12s 的教训）。
+dischargeAndRefine :: Checker m => TEnv -> [Wanted] -> m ([(HoleId, E')], [Wanted])
+dischargeAndRefine tenv ws = do
+    hits <- forM ws $ \w ->
+        if eligibleIn ws w then candidateHits tenv w else return []
+    let solved = [(wtdHole w, Var n) | (w, hs) <- zip ws hits, Just n <- [predlessName hs]]
+    kept <- forM [(w, hs) | (w, hs) <- zip ws hits, isNothing (predlessName hs)] $ \(w, hs) ->
+        if eligibleIn ws w then refineFrom w hs else return w
+    st <- get
+    return (solved, map (applyWanted (effTypeSub st)) kept)
+
+-- | 把 want 在作用域里的候选实例化一遍。调用方按 need 决定扫描结果怎么用。
+candidateHits :: Checker m => TEnv -> Wanted -> m [(Text, [Pred], T')]
+candidateHits tenv w =
+    fmap (concatMap catMaybes) $ forM (wtdScope w) $ \frame ->
+        mapM (matchCandidate tenv w) frame
+
+-- | 无前提且唯一匹配的候选名（DN-028 的即时兑现条件）。
+predlessName :: [(Text, [Pred], T')] -> Maybe Text
+predlessName hs = case nub [n | (n, [], _) <- hs] of
+    [n] -> Just n
+    _   -> Nothing
+
+eligibleIn :: [Wanted] -> Wanted -> Bool
+eligibleIn ws w = not (wtdLit w) && isNothing (wtdBind w)
+    && not (S.member (wtdType w) declared)
+    && not (isClosedType (wtdType w))
   where
-    declared = S.fromList [wtdType w | w <- ws, isJust (wtdBind w)]
-    eligible w = not (wtdLit w) && isNothing (wtdBind w)
-        && not (S.member (wtdType w) declared)
-        && not (isClosedType (wtdType w))
+    declared = S.fromList [wtdType w' | w' <- ws, isJust (wtdBind w')]
+
+-- | 实例改进（DN-033）：开放目标的字典仍要调用方提供，但**唯一候选头**往往能
+-- 确定它的一部分变量（`Container (Seq a0) a1` 对上 `Container (Seq x) x`，
+-- 重复变量把 a1 钉成 a0）。提交这类绑定只收紧类型、不接线：
+--   * 目标自由变量数必须**严格减少**，且不引入候选自己的新鲜变量；
+--   * 裸变量头（`C a`）、多候选、字面量 want 一律不动 —— 不猜。
+refineFrom :: Checker m => Wanted -> [(Text, [Pred], T')] -> m Wanted
+refineFrom wtd hs = case nub [n | (n, _, _) <- hs] of
+    [n] -> do
+        st0 <- get
+        let target = apply (effTypeSub st0) (wtdType wtd)
+            before = ftv target
+            headTy = head [ty | (m, _, ty) <- hs, m == n]
+        ok <- tryInfer $ do
+            _ <- unify (headTy, target)
+            st <- get
+            let rt = apply (effTypeSub st) target
+            return (S.size (ftv rt) < S.size before && ftv rt `S.isSubsetOf` before)
+        case ok of
+            Right True -> do
+                st <- get
+                return wtd { wtdType = apply (effTypeSub st) (wtdType wtd) }
+            _ -> return wtd
+    _ -> return wtd
 
 resolveWanted :: Checker m => TEnv -> Wanted -> m E'
 resolveWanted tenv = resolve []

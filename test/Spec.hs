@@ -1393,6 +1393,17 @@ spec = do
         s <- okProgP (ordInt <> "\ndef use {o :: Ord Int} x = o.cmp' x 0;")
         stmtType 1 s `shouldBe` "{o :: Ord Int} => Int -> Ordering"
 
+    -- DN-033：开放字典留给调用方，但唯一候选头的重复变量能确定的绑定要提交，
+    -- 否则可推的负载变量会被泛化出去（topologySort 的 a1 就是这么来的）。
+    it "开放字典的实例改进：负载变量被重复变量头钉回元素类型" $ do
+        let src = "ability Box c a = Box { pick' :: c -> a, wrap' :: a -> c };\n\
+                  \implicit def boxList {o :: Ord a} = Box { pick' = lambda l -> match l with [] -> impossible | x: _ -> x, wrap' = lambda a -> if o.cmp' a a == EQ then [a] else [a] } :: Box [a] a;\n\
+                  \def pick {b :: Box c a} = b.pick';\n\
+                  \def wrap {b :: Box c a} = b.wrap';\n\
+                  \def h (s :: [v]) = wrap (pick s) :: [v];"
+        s <- okProgP src
+        stmtType 4 s `shouldBe` "Forall a0. {Box [a0] a0} => [a0] -> [a0]"
+
     it "prelude 的 ordInt 真的能当候选被选中" $ do
         s0 <- okPrelude
         case progRun s0 "def use {o :: Ord Int} x = o.cmp' x 0;\nuse 1;" of

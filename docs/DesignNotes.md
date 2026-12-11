@@ -573,6 +573,29 @@ Haskell 的实例选择本来不看变量定没定：拿目标去匹配实例 **
 
 验收：hspec 5 条（开目标兑现 / 多态递归不再加深约束 / 有前提实例不兑现 / 歧义不猜 / 声明并使用的参数不被顶掉）+ `test/inst-open.txt` 金标 6 行；`388 examples, 0 failures`；其余金标逐字节不变；bench 见上表。
 
+## DN-033：实例改进——开放字典确定下来的变量要钉住（2026-12-10）
+
+用户报告：`Data.Graph.UDGraph.topologySort` 的 scheme 里莫名多一个 `a1`（`Container (Map a0 Int) (a1, Int)`、`Container (Seq a0) a1`），且去掉 do 里两处类型标注也仍在。复现缩到最小：
+
+```
+def h (s :: Seq v) = fromList (toList s) :: Seq v
+-- 修复前：{Container (Seq a0) a1} => Seq a0 -> Seq a0
+-- 修复后：{Container (Seq a0) a0} => Seq a0 -> Seq a0
+```
+
+**根因**：`Container c a` 没有 fundep，`fromList` 的结果变量 `c` 与元素 `a` 只通过实例头 `Container (Seq x) x` 的**重复变量**发生关系。当这条约束在本边界是 open 目标时字典解不掉（`containerSeq` 等没有前提、但它们的目标里带变量；`containerMap` 有 `Ord k` 前提），DN-028 的即时兑现不管它，于是 `a` 一直悬空、被泛化成新变量。do 注解是另一条引信（表达式标注的变量是标注内局部量化的），但删掉它只是换了个来源。
+
+**修法（实例改进）**：`dischargeOpen` 的候选扫描结果顺带做一步——唯一候选（按名字去重）命中后，补一次双向 `unify (实例头, 目标)`，**只提交变量绑定、不接字典**。守卫与 DN-031 的 pin 规则一致，宁可不猜：
+- 目标自由变量数必须**严格减少**且不引入候选自己的新鲜变量（`Container (Seq a0) a1 → Container (Seq a0) a0` ✓；`Show a0`、`Measured v (Node v a)` 不减少 ✗）；
+- 裸变量头（`C a`）不匹配任何刚体候选头，`C a` 不会被唯一的 `C Int` 顶掉；
+- 字面量 want、用户声明并使用的隐式参数不动。
+
+放在 `closeBindingWithOpen`（settle 的循环不跑改进，避免被批内临时 scheme 定死）：新函数 `dischargeAndRefine` 与原本的兑现**共用一次候选扫描**——分开跑两遍会把每个 want 的候选实例化翻倍，fib 实测 6.6s→12s；合并后 fib 7.1s、pipeline 14.1s（DN-028 之后 10.6s，剩余增量来自唯一命中时的 unify，`bench` 仍全 `ok`）。返回的 kept wants 一律重新 `apply (effTypeSub)`。
+
+**已知边界**：改进只收紧类型，不新增/消去约束本身；目标头部是裸变量（`Container a0 a1` 的 carrier 未知）时无法改进——这是诚实的（字典确实由调用方定）。`topologySort` 最终 scheme：`{Ord a0, Container (Map a0 Int) (a0, Int), Container (Set a0) a0, Container (Map a0 (Set a0)) (a0, Set a0), Container (Seq a0) a0, Sized (Map a0 (Set a0))} => UDG a0 -> Maybe [a0]`，单变量。
+
+验收：`398 examples, 0 failures`（新增「开放字典的实例改进」回归：带 `Ord` 前提的实例保持约束、负载变量钉回）；`run-golden.sh` 全绿、无金标 diff；`bench/run.sh` 全 `ok`。
+
 ## DN-032：可读性专项——类型显示、错误 positions/note、模式变量 hover（2026-12-10）
 
 用户的原始诉求：错误看不懂、红色波浪线范围怪、hover 类型「太晕」、`(.)` 不可定义。逐项方案与取舍：

@@ -25,7 +25,7 @@ import Interp.TypeCheck.Elaboration
 import Interp.TypeCheck.Pattern (patType, checkDupPatVar, exhaustive)
 import Interp.TypeCheck.Solver
 import Interp.TypeCheck.Common
-import Interp.TypeCheck.Implicit (groupWanted, nameGroups, deferWanted, resolveWanted, isClosedType, dischargeOpen)
+import Interp.TypeCheck.Implicit (groupWanted, nameGroups, deferWanted, resolveWanted, isClosedType, dischargeOpen, dischargeAndRefine)
 import Interp.Pretty (tick)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Set (Set)
@@ -1102,14 +1102,17 @@ closeBindingWithOpen mono resolveClosed open inherited outer ty0 wantedRaw body 
     -- DN-028：到这里统一已经完成，能被无前提实例兑现的约束就地解掉（`measure x` 的
     -- 目标要等结果变量与本边界类型合上才显出 `Measured v (Node v a)` 的形状）。
     -- 解掉的洞直接填成候选引用，剩下的才进泛化/延迟分组。
-    (instSolved, wanted1) <- dischargeOpen outer wanted1raw
-    let ty = freezeType st ty0
-        callNow = resolveEff st now
+    -- DN-028 + DN-033：一次候选扫描，既兑现无前提唯一实例，也提交开放目标的
+    -- 实例改进绑定（`Container (Seq a0) a1` ⇒ a1=a0），别让可推变量被泛化出去。
+    (instSolved, wanted1) <- dischargeAndRefine outer wanted1raw
+    stI <- get
+    let ty = freezeType stI ty0
+        callNow = resolveEff stI now
         seedVars = S.unions [ftv ty, ftvEff callNow, S.unions (map (ftv . wtdType) wanted1)]
             `S.difference` ownedC
-        genVars = relationClosure st seedVars `S.difference` ownedC
+        genVars = relationClosure stI seedVars `S.difference` ownedC
         flexExcl = if mono
-            then numFlex st `S.union` fracFlex st `S.union` flexRootsOf st
+            then numFlex stI `S.union` fracFlex stI `S.union` flexRootsOf stI
             else S.empty
 
         concrete = if resolveClosed then isClosedType . wtdType else not . deferWanted
@@ -1166,7 +1169,7 @@ closeBindingWithOpen mono resolveClosed open inherited outer ty0 wantedRaw body 
     let bodyB = foldr (\(n, c) b -> App (Lambda n b) c) body' captured
         aliasOne (_, pri, aliases, _) b = foldr (\x acc -> Let x (Var pri) acc) b aliases
         body'' = foldr (Lambda . (\(_, n, _, _) -> n)) (foldr aliasOne bodyB hidden) hidden
-        relations = relevantRelations st genVars
+        relations = relevantRelations stI genVars
         needed = S.unions [ftv ty, ftvPreds predicates, ftvEff callNow,
             S.unions [ftvEff a `S.union` ftvEff b | (a, b) <- relations]]
             `S.difference` (ownedC `S.union` flexExcl)
