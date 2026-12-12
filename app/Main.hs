@@ -180,9 +180,9 @@ checkTypesFile base path = do
                     in emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
                          ((dspan, "Parse Error:\n" <> stripOwnPos perr) : impDiags)
                 Right (_tb, lprs)
-                    | Just (a, msg) <- checkBareClash [d | (_, _, Right d) <- parsedImps] (map snd lprs) ->
+                    | Just (d0, msg) <- checkBareClash [d | (_, _, Right d) <- parsedImps] (map snd lprs) ->
                         emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
-                            ((importSpanOf parsedImps a, msg) : impDiags)
+                            ((importSpanOfDecl parsedImps d0, msg) : impDiags)
                 Right (_tb, lprs) ->
                     case expandProgram (sSyns s1)
                             (map (renameTypeRefStmt (sBare s1) . resolveAliasStmt (sessionAliasMap s1) . snd) lprs) of
@@ -279,14 +279,13 @@ loadImportsBestEffort base dir = go base []
                             Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
                             Right s' -> go s' acc rest
 
--- | 按导入别名找那条 import 语句的 4 元组范围。
-importSpanOf :: [(Int, Text, Either Text ImportDecl)] -> Text -> Maybe (Int, Int, Int, Int)
-importSpanOf imps a = case [spanOf i txt | (i, txt, d) <- imps, matches d] of
+-- | 按具体的 import 声明找那段语句的 4 元组范围。不能按别名找：DN-035 之后
+-- 两个模块可以共享同一个默认别名，按别名匹配会落到错的那条 import 上。
+importSpanOfDecl :: [(Int, Text, Either Text ImportDecl)] -> ImportDecl -> Maybe (Int, Int, Int, Int)
+importSpanOfDecl imps d0 = case [spanOf i txt | (i, txt, Right d) <- imps, d == d0] of
     s: _ -> Just s
     []   -> Nothing
   where
-    matches (Right d) = importAlias d == a
-    matches (Left _)  = False
     spanOf i txt =
         let ls = T.splitOn "\n" txt
         in (i, 1, i + length ls - 1, T.length (last ls) + 1)
@@ -1188,16 +1187,17 @@ applyImportSel d ref view = case importSel d of
 
 -- 裸名导入 vs 本文件自身定义 → duplicate。import 先于 body 应用，
 -- addBareIfNeeded 看不到本文件后面的 def/data/type，所以在这里按程序文本再查一遍。
-checkBareClash :: [ImportDecl] -> [Statement] -> Maybe (Text, Text)
+checkBareClash :: [ImportDecl] -> [Statement] -> Maybe (ImportDecl, Text)
 checkBareClash imps stmts =
-    case [(a, n) | (a, n) <- bare, n `elem` own] of
-        ((a, n) : _) -> Just (a, "duplicate definition: `" <> n
-            <> "` (bare import from `" <> a <> "` conflicts with a definition in this file)")
+    case [(d, n) | (d, n) <- bare, n `elem` own] of
+        ((d, n) : _) -> Just (d, "duplicate definition: `" <> n
+            <> "` (bare import from `" <> dispOf d <> "` conflicts with a definition in this file)")
         [] -> Nothing
   where
-    bare = [(importAlias d, n)
+    bare = [(d, n)
            | d <- imps, importUnqualified d, n <- maybe [] id (importSel d)
            , not (isOpName n)]
+    dispOf d = maybe (T.pack (importPath d)) id (importName d)
     own = concat
         [ case st of
             StmtDef (Def n _ _ _) -> [n]

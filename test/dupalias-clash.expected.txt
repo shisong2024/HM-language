@@ -1,0 +1,1 @@
+4:1-4:40 duplicate definition: `countG` (bare import from `Data.Group` conflicts with a definition in this file)

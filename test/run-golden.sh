@@ -59,6 +59,20 @@ process.stdin.on("data", d => s += d).on("end", () => {
 });'
 }
 
+# 第一条诊断的「位置 + 单行消息」：用于锁定红色波浪线落在哪一行。
+diag_first () {
+    "$EXE" --check-types "$1" 2>/dev/null | node -e '
+let s = "";
+process.stdin.on("data", d => s += d).on("end", () => {
+  const lines = s.split(/\r?\n/).map(l => l.trim()).filter(l => l.startsWith("{"));
+  if (!lines.length) { console.log("<no json>"); return; }
+  const j = JSON.parse(lines[lines.length - 1]);
+  const d = (j.diagnostics || [])[0] || {};
+  const msg = String(d.msg || "").trim().split(/\r?\n/).join(" ");
+  console.log(`${d.sl}:${d.sc}-${d.el}:${d.ec} ${msg}`);
+});'
+}
+
 # ---------------------------------------------------------------------------
 # 体检：先确认解释器不会在 REPL 里死循环
 #
@@ -133,6 +147,9 @@ if [ "${1:-}" = "--regen" ]; then
     # csv-m1 只固化 BEGIN/END 之间的段落（与 check 的过滤方式一致）
     actual test/csv-m1.txt | sed -n '/===CSV-BEGIN===/,/===CSV-END===/p' > test/csv-m1.expected.txt
     echo "已重写 test/csv-m1.expected.txt（$(wc -l < test/csv-m1.expected.txt) 行，来自 test/csv-m1.txt）"
+    # 同尾别名下裸名冲突的诊断位置（第一条诊断）。
+    diag_first test/dupalias-clash.txt > test/dupalias-clash.expected.txt
+    echo "已重写 test/dupalias-clash.expected.txt（来自 test/dupalias-clash.txt）"
     # 同尾默认别名的 unqualified 导入（只固化 BEGIN/END 段落）。
     actual test/dupalias.txt | tr -d '\r' | sed -n '/===DUPALIAS-BEGIN===/,/===DUPALIAS-END===/p' > test/dupalias.expected.txt
     echo "已重写 test/dupalias.expected.txt（$(wc -l < test/dupalias.expected.txt) 行，来自 test/dupalias.txt）"
@@ -435,6 +452,17 @@ if [ -f test/dupalias.txt ] && [ -f test/dupalias.expected.txt ]; then
         diff -u test/dupalias.expected.txt \
             <( { timeout 30 "$EXE" test/dupalias.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
                | sed -n '/===DUPALIAS-BEGIN===/,/===DUPALIAS-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
+# 同尾别名下裸名冲突：红色波浪线必须落在真正引入该名字的第二条 import 上。
+if command -v node >/dev/null 2>&1 && [ -f test/dupalias-clash.txt ] && [ -f test/dupalias-clash.expected.txt ]; then
+    if diag_first test/dupalias-clash.txt | diff -u test/dupalias-clash.expected.txt - >/dev/null; then
+        echo "✓ 同尾别名下裸名冲突的诊断定位（test/dupalias-clash.txt）"
+    else
+        echo "✗ 同尾别名下裸名冲突的诊断定位 —— 与 test/dupalias-clash.expected.txt 不一致："
+        diag_first test/dupalias-clash.txt | diff -u test/dupalias-clash.expected.txt - | sed 's/^/    /'
         fail=1
     fi
 fi

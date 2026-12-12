@@ -1,0 +1,7 @@
+-- 同尾别名 + 裸名与本文件定义冲突：定位必须落在真正引入该名字的第二条 import 上
+-- （不能按别名匹配到第一条同别名导入）。
+import Group (Monoid) unqualified;
+import Data.Group (countG) unqualified;
+
+def countG = 1;
+putStrLn "never";

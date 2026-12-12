@@ -575,6 +575,8 @@ Haskell 的实例选择本来不看变量定没定：拿目标去匹配实例 **
 
 ## DN-035：同尾默认别名的 unqualified 导入不再报错（2026-12-10）
 
+DN-035 追加（2026-12-10）：**裸名冲突的诊断定位改按 ImportDecl**。用户反馈 WDG.itr 的红线落错行：`weightedEdges` 是第二段 import（`Data.Graph.Abilities`，第 5–9 行）带进来的，但诊断按**别名** `Abilities` 找到了第一条同别名导入（`Data.Abilities`，第 4 行）。现在 `checkBareClash` 返回具体的 `ImportDecl`，`importSpanOfDecl` 按声明相等定位（同名别名的两条不再混淆），消息里的来源也从别名换成模块名/路径（`bare import from `Data.Graph.Abilities``）。新增金标 `test/dupalias-clash.txt`（`Group` / `Data.Group` 同尾别名 + 本文件定义 `countG`）锁定「诊断必须落在第二条 import」。
+
 用户写 `import Data.Abilities (…) unqualified; import Data.Graph.Abilities (…) unqualified;` 报 `module alias 'Abilities' is already used for Data/Abilities.itr`。根因不是裸名冲突，而是**默认别名**：名字导入不写 `as` 时别名取模块名最后一段，两个模块都叫 `Abilities`，`checkImportTarget` 直接拒绝——即使两个导入都不需要别名做限定引用。
 
 规则调整：**后出现的同别名导入只要带 `unqualified` 就允许**（`unqualified` 导入只用裸名选择，不占用别名）；视图照常合并、裸名照常注入，但 `sImports/sModAlias` 里的别名登记**保持第一个导入**，所以限定引用 `Abilities.x` 仍归首个模块。后出现的同别名导入若**不带** `unqualified`，仍报错，提示改成 `as <Alias>`（原提示是 REPL 口吻的 `:unimport`，一并改掉）。模块体内的同名别名导入由新的 `dupAliasError` 按同一规则检查；模块自己的 `aliasMap` 用 `M.fromListWith (keep first)` 保留首个导入做限定改写（此前 `M.fromList` 会让后者静默覆盖）。

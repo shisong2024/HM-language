@@ -403,7 +403,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `resolveImportDecl`（833）/`resolveModule`（845） | 路径导入 ⇒ 相对导入文件目录解析；名字导入 ⇒ 在 `[".", "utils"]` 按 `Data/Map.itr` 查找并校验模块头名字。 |
 | `restrictExportsByList`（873） | 模块头导出列表裁剪：列出类型连带构造子、列出 effect 连带操作，值/算子按限定名取交集。 |
 | `applyImportSel`（889） | 选择性 `(…)` / `hiding (…)`：按**规范名前缀**收窄值的可见集合，`hiding` 同时过滤隐式候选。 |
-| `checkBareClash`（909） | 裸名导入 vs 本文件 `def/data/type` 定义 → duplicate 诊断（imports 先于正文应用，需按文本补查）。 |
+| `checkBareClash`（909） | 裸名导入 vs 本文件 `def/data/type` 定义 → duplicate 诊断（imports 先于正文应用，需按文本补查）。返回**具体的 ImportDecl**而不是别名：DN-035 允许同尾默认别名后，按别名找位置会落到错的那条 import 上。 |
 | `addBareIfNeeded`（933） | `unqualified`：把选中的值以裸名注入 `sTEnv/sEnv`，并把裸名 → **规范名**记进 `sBare`；重复裸名报 duplicate。 |
 | `checkSelNames`（962） | 选择/hiding 里的名字必须真由该模块导出，否则报错（防拼写错误被静默忽略）。 |
 | `applyLoaded`（977） | 加载后的统一收尾：`checkSelNames` → 选择性/`hiding` → `applyView` → 裸名注入。四个导入入口（文件、`:load`、REPL、模块体）共用。 |

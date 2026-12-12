@@ -2,4 +2,4 @@
 2: def A.b : Int
 3: data A.T
   A.T : Int -> T
-Import Error: duplicate definition: `a` (bare import from `A` conflicts with a definition in this file)
+Import Error: duplicate definition: `a` (bare import from `modsel-a.txt` conflicts with a definition in this file)
