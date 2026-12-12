@@ -398,8 +398,8 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `loadModule`（433） | **隔离编译**一个模块：独立环境编译，带循环导入检测（`[FilePath]` 是导入栈）。`--check-types` 进程内按规范路径**缓存已编译模块**（`moduleMemo`，仅该模式开启；REPL 关闭避免编辑模块后拿到过期视图，DN-034）。规范名取模块头声明的名字（无头路径导入回退别名）；先用模块自己的 import 别名表跑 `resolveAliases`，再用规范名 `qualifyProgram`；检测「同一规范名被多个文件声明」。返回 `ModuleRef`（含 `mrName` 规范名）。 |
 | `moduleExports`（493） | 计算模块的**导出闭包**：哪些类型/构造子/值应该对外可见（用 `closeTypes`/`ctorClosure` 递归收集被引用到的名字）。 |
 | `restrictSession`（547） | 把 session 限制到只保留导出的名字（作用域隔离）；模块视图的 `sBare` 清空（内部裸名不外泄）。 |
-| `applyView`（572） | 把模块视图合并进当前 session，做冲突检查；合并 `sBare`。 |
-| `checkImportTarget`（634） | 校验导入目标合法性。 |
+| `applyView`（572） | 把模块视图合并进当前 session，做冲突检查；合并 `sBare`。同默认别名的后到模块若为 `unqualified`，视图照常合并但**不覆盖** `sImports/sModAlias` 的别名登记（DN-035）。 |
+| `checkImportTarget`（634） | 校验导入目标合法性。同别名撞车只在后到的导入**不带** `unqualified` 时报错（提示加 `as`）；模块体内的重复别名由 `dupAliasError` 按同一规则检查，`aliasMap` 保留首个导入做限定引用。 |
 | `resolveImportDecl`（833）/`resolveModule`（845） | 路径导入 ⇒ 相对导入文件目录解析；名字导入 ⇒ 在 `[".", "utils"]` 按 `Data/Map.itr` 查找并校验模块头名字。 |
 | `restrictExportsByList`（873） | 模块头导出列表裁剪：列出类型连带构造子、列出 effect 连带操作，值/算子按限定名取交集。 |
 | `applyImportSel`（889） | 选择性 `(…)` / `hiding (…)`：按**规范名前缀**收窄值的可见集合，`hiding` 同时过滤隐式候选。 |

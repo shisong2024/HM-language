@@ -573,6 +573,14 @@ Haskell 的实例选择本来不看变量定没定：拿目标去匹配实例 **
 
 验收：hspec 5 条（开目标兑现 / 多态递归不再加深约束 / 有前提实例不兑现 / 歧义不猜 / 声明并使用的参数不被顶掉）+ `test/inst-open.txt` 金标 6 行；`388 examples, 0 failures`；其余金标逐字节不变；bench 见上表。
 
+## DN-035：同尾默认别名的 unqualified 导入不再报错（2026-12-10）
+
+用户写 `import Data.Abilities (…) unqualified; import Data.Graph.Abilities (…) unqualified;` 报 `module alias 'Abilities' is already used for Data/Abilities.itr`。根因不是裸名冲突，而是**默认别名**：名字导入不写 `as` 时别名取模块名最后一段，两个模块都叫 `Abilities`，`checkImportTarget` 直接拒绝——即使两个导入都不需要别名做限定引用。
+
+规则调整：**后出现的同别名导入只要带 `unqualified` 就允许**（`unqualified` 导入只用裸名选择，不占用别名）；视图照常合并、裸名照常注入，但 `sImports/sModAlias` 里的别名登记**保持第一个导入**，所以限定引用 `Abilities.x` 仍归首个模块。后出现的同别名导入若**不带** `unqualified`，仍报错，提示改成 `as <Alias>`（原提示是 REPL 口吻的 `:unimport`，一并改掉）。模块体内的同名别名导入由新的 `dupAliasError` 按同一规则检查；模块自己的 `aliasMap` 用 `M.fromListWith (keep first)` 保留首个导入做限定改写（此前 `M.fromList` 会让后者静默覆盖）。
+
+两处容易踩的边都验证过：`import Group (Monoid) unqualified; import Data.Group (Group) unqualified;` 可用（`tests/dupalias.txt` 金标，裸名 `mappend` 与类型 `Group` 同时工作）；把第二个导入改成限定形式仍按预期报错并提示 `as`。裸名本身的选择冲突不受影响（两个 unqualified 选中同名值仍报 duplicate）。验收：`398 examples, 0 failures`、`run-golden.sh` 全绿（新增同尾别名语料）。
+
 ## DN-034：编辑器检查耗时剖析与流程清理（2026-12-10）
 
 用户反馈：保存后要等很久才出类型提示。给 `--check-types` 加阶段计时（prelude / read / imports / 目标文件）与两处轮数探针后，在 `utils/Data/Graph/UDGraph.itr` 上的原始分布：

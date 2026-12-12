@@ -1,0 +1,11 @@
+-- 回归：默认别名同尾（Group / Data.Group）的两个模块一起 unqualified 导入。
+-- 第二个导入不占用别名：裸名照常生效，限定引用仍归第一个模块。
+import Group (Monoid, mappend) unqualified;
+import Data.Group (Group) unqualified;
+
+def combine {m :: Monoid a} x y = mappend x y;
+def keyOf (g :: Group) = g.key;
+
+putStrLn "===DUPALIAS-BEGIN===";
+putStrLn (combine "a" "b");
+putStrLn "===DUPALIAS-END===";

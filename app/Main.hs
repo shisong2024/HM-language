@@ -269,7 +269,7 @@ loadImportsBestEffort base dir = go base []
         rr <- resolveImportDecl dir d
         case rr of
             Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
-            Right (disp, resolved) -> case checkImportTarget s (importAlias d) resolved of
+            Right (disp, resolved) -> case checkImportTarget s d resolved of
                 Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
                 Right () -> do
                     r <- loadModule False base [] (importAlias d) disp resolved
@@ -589,7 +589,7 @@ loadScript loud base s0 path = do
         rr <- resolveImportDecl dir d
         case rr of
             Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
-            Right (disp, resolved) -> case checkImportTarget s (importAlias d) resolved of
+            Right (disp, resolved) -> case checkImportTarget s d resolved of
                 Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
                 Right () -> do
                     r <- loadModule loud base [] (importAlias d) disp resolved
@@ -632,9 +632,8 @@ loadModule loud base stack alias display resolved = do
     key = canonKey resolved
     loadBody mh content = case traverse (parseImportLineText resolved) (importLines content) of
         Left err -> return (Left err)
-        Right imps -> case firstDup (map importAlias imps) of
-            Just a -> return $ Left ("module " <> T.pack display
-                <> ": import alias `" <> a <> "` appears twice")
+        Right imps -> case dupAliasError imps of
+            Just msg -> return $ Left ("module " <> T.pack display <> ": " <> msg)
             Nothing -> do
                 let dir = takeDirectory resolved
                     mname = maybe alias fst mh   -- 规范名：模块头声明的名字；无头（仅路径导入）回退到别名
@@ -659,7 +658,9 @@ loadModule loud base stack alias display resolved = do
                                 Right compileEnv -> compileModule mh mname alias display resolved compileEnv content imps views
     compileModule mh mname a disp rp env content imps views =
         let body = stripModuleHeader (blanckImportLines content)
-            aliasMap = M.fromList [(importAlias d, mrName r) | (d, (r, _)) <- zip imps views]
+            -- 同默认别名的模块只允许后者 unqualified：限定引用始终归第一个导入。
+            aliasMap = M.fromListWith (\_new old -> old)
+                [(importAlias d, mrName r) | (d, (r, _)) <- zip imps views]
             -- 记录构造的拼写表必须按**本模块自己**的导入算：这里 register=False，
             -- env 的 sImports 不会含本模块的别名（DN-030）。
             bareMap = sBare (foldl step initSession (zip imps views))
@@ -803,8 +804,8 @@ restrictSession ex s = s
     rk = M.restrictKeys
     keepField fi = fiCtor fi `S.member` meCtors ex || fiData fi `S.member` meTypes ex
 
-applyView :: Bool -> Session -> ModuleRef -> Session -> Either Text Session
-applyView register target ref view = do
+applyView :: Bool -> Bool -> Session -> ModuleRef -> Session -> Either Text Session
+applyView register allowDupAlias target ref view = do
     when register (checkAlias target ref)
     when register (checkCanonName target ref)
     checkConflicts target ref view
@@ -827,7 +828,10 @@ applyView register target ref view = do
             , sResume   = mergeResume (sResume target) (sResume view)
             , sBare     = M.union (sBare view) (sBare target)
             }
-    return $ if register
+    let dupAlias = register && case M.lookup (mrAlias ref) (sImports target) of
+            Just old -> mrCanonical old /= mrCanonical ref
+            Nothing  -> False
+    return $ if register && not dupAlias
         then merged { sImports  = M.insert (mrAlias ref) ref (sImports target)
                     , sModAlias = M.insert (mrCanonical ref) (mrAlias ref) (sModAlias target) }
         else merged
@@ -837,9 +841,9 @@ applyView register target ref view = do
 
     checkAlias t r = do
         case M.lookup (mrAlias r) (sImports t) of
-            Just old | mrCanonical old /= mrCanonical r ->
+            Just old | mrCanonical old /= mrCanonical r && not allowDupAlias ->
                 Left ("module alias `" <> mrAlias r <> "` is already used for "
-                    <> T.pack (mrPath old) <> "; use `:unimport " <> mrAlias r <> "` first")
+                    <> T.pack (mrPath old) <> "; add `as <Alias>` to rename one of the imports")
             _ -> return ()
         case M.lookup (mrCanonical r) (sModAlias t) of
             Just other | other /= mrAlias r ->
@@ -874,12 +878,31 @@ applyView register target ref view = do
                  , M.member n (sTEnv t)]
 
 -- | 在加载（编译）模块之前检查别名与身份冲突，避免失败时仍打印模块定义。
-checkImportTarget :: Session -> Text -> FilePath -> Either Text ()
-checkImportTarget t alias resolved = do
+-- | 模块体内 import 别名的重复检查：后来的同别名导入只有 unqualified 才允许
+-- （它不占用别名做限定引用）；再限定导入请写 `as`。
+dupAliasError :: [ImportDecl] -> Maybe Text
+dupAliasError = go S.empty
+  where
+    go _ [] = Nothing
+    go seen (d : rest)
+        | S.member (importAlias d) seen && not (importUnqualified d) =
+            Just ("import alias `" <> importAlias d
+                <> "` appears twice; add `as <Alias>` to rename one of the imports")
+        | otherwise = go (S.insert (importAlias d) seen) rest
+
+checkImportTarget :: Session -> ImportDecl -> FilePath -> Either Text ()
+checkImportTarget t d resolved = do
+    let alias = importAlias d
     case M.lookup alias (sImports t) of
         Just old | mrCanonical old /= canonKey resolved ->
-            Left ("module alias `" <> alias <> "` is already used for "
-                <> T.pack (mrPath old) <> "; use `:unimport " <> alias <> "` first")
+            -- `unqualified` 导入不占用别名做限定引用（只要它的裸名选择不和已有名字
+            -- 冲突），于是 `Data.Abilities` 与 `Data.Graph.Abilities` 这种默认别名
+            -- 同尾的模块可以一起 unqualified 导入；限定引用仍归第一个导入。
+            if importUnqualified d
+                then return ()
+                else Left ("module alias `" <> alias <> "` is already used for "
+                    <> T.pack (mrPath old)
+                    <> "; add `as <Alias>` to rename one of the imports")
         _ -> return ()
     case M.lookup (canonKey resolved) (sModAlias t) of
         Just other | other /= alias ->
@@ -955,7 +978,7 @@ doImport base s t = case parseImportLineText "<repl>" t of
   where
     importInto b target d disp rp = do
         let al = importAlias d
-        case checkImportTarget target al rp of
+        case checkImportTarget target d rp of
             Left err -> TIO.putStrLn ("Import Error: " <> err) >> return target
             Right () -> do
                 r <- loadModule False b [] al disp rp
@@ -975,7 +998,7 @@ reloadAll base s = do
         r <- loadModule False base [] a (mrPath ref) (mrCanonical ref)
         case r of
             Left err -> TIO.putStrLn ("Reload Error: " <> err) >> return acc
-            Right (ref', view) -> case applyView True acc ref' view of
+            Right (ref', view) -> case applyView True False acc ref' view of
                 Left err -> TIO.putStrLn ("Reload Error: " <> err) >> return acc
                 Right s' -> return s'
 
@@ -1238,7 +1261,7 @@ checkSelNames d ref =
 applyLoaded :: Bool -> ImportDecl -> Session -> ModuleRef -> Session -> Either Text Session
 applyLoaded register d target ref view = do
     checkSelNames d ref
-    s' <- applyView register target ref (applyImportSel d ref view)
+    s' <- applyView register (importUnqualified d) target ref (applyImportSel d ref view)
     addBareIfNeeded d ref s'
 
 -- | 顶层导入的别名 → 规范模块名。批处理前用它把源码里的 `T.foo` 解析成 `Data.Table.foo`，

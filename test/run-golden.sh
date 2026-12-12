@@ -133,6 +133,9 @@ if [ "${1:-}" = "--regen" ]; then
     # csv-m1 只固化 BEGIN/END 之间的段落（与 check 的过滤方式一致）
     actual test/csv-m1.txt | sed -n '/===CSV-BEGIN===/,/===CSV-END===/p' > test/csv-m1.expected.txt
     echo "已重写 test/csv-m1.expected.txt（$(wc -l < test/csv-m1.expected.txt) 行，来自 test/csv-m1.txt）"
+    # 同尾默认别名的 unqualified 导入（只固化 BEGIN/END 段落）。
+    actual test/dupalias.txt | tr -d '\r' | sed -n '/===DUPALIAS-BEGIN===/,/===DUPALIAS-END===/p' > test/dupalias.expected.txt
+    echo "已重写 test/dupalias.expected.txt（$(wc -l < test/dupalias.expected.txt) 行，来自 test/dupalias.txt）"
     # pipeline 同样只固化标记区间
     actual test/pipeline.txt | sed -n '/===PIPE-BEGIN===/,/===PIPE-END===/p' > test/pipeline.expected.txt
     echo "已重写 test/pipeline.expected.txt（$(wc -l < test/pipeline.expected.txt) 行，来自 test/pipeline.txt）"
@@ -417,6 +420,21 @@ if [ -f test/alias-id.txt ] && [ -f test/alias-id.expected.txt ]; then
         diff -u test/alias-id.expected.txt \
             <( { timeout 30 "$EXE" test/alias-id.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
                | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
+# 默认别名同尾的两个模块一起 unqualified 导入（第二个不占别名）。
+if [ -f test/dupalias.txt ] && [ -f test/dupalias.expected.txt ]; then
+    if diff -u test/dupalias.expected.txt \
+        <( { timeout 30 "$EXE" test/dupalias.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+           | sed -n '/===DUPALIAS-BEGIN===/,/===DUPALIAS-END===/p' ) >/dev/null; then
+        echo "✓ 同尾默认别名的 unqualified 导入（test/dupalias.txt）"
+    else
+        echo "✗ 同尾默认别名的 unqualified 导入 —— 与 test/dupalias.expected.txt 不一致："
+        diff -u test/dupalias.expected.txt \
+            <( { timeout 30 "$EXE" test/dupalias.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
+               | sed -n '/===DUPALIAS-BEGIN===/,/===DUPALIAS-END===/p' ) | sed 's/^/    /'
         fail=1
     fi
 fi
