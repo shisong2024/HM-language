@@ -1,4 +1,4 @@
-module Data.Map (
+module Container.Map (
     Map, emptyMap, containerMap, sizedMap,
     singleton, height, node, null, keys, values, 
     minView, maxView, minViewWithKey, maxViewWithKey,
@@ -7,9 +7,9 @@ module Data.Map (
     union, intersection, difference
 );
 
--- utils/Data/Map.itr
+-- utils/Container/Map.itr
 
-import Data.Abilities (
+import Container.Abilities (
     Container, toList, fromList,
     Sized, size
 ) unqualified;

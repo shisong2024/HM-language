@@ -1,19 +1,19 @@
-module Data.Graph.UDG
+module Container.Graph.UDG
 
 -- unweighted directed graph
 
-import Data.Map as M;
-import Data.Set as S;
-import Data.Seq as Seq;
-import Data.Abilities (
+import Container.Map as M;
+import Container.Set as S;
+import Container.Seq as Seq;
+import Container.Abilities (
     Container, toList, fromList, 
     Sized, size
 ) unqualified;
-import Data.Graph.Abilities (
+import Container.Graph.Abilities (
     Graph, vertices, edges, neighbors, 
     DirectedGraph, transpose, inNeighbors
 ) unqualified;
-
+ 
 data UDG v = UDG { adj :: M.Map v (S.Set v) };
 
 -- Abilities

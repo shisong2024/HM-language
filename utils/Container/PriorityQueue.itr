@@ -1,7 +1,7 @@
-module Data.PriorityQueue
+module Container.PriorityQueue
 
-import Data.Abilities (Container, toList, fromList) unqualified;
-import Data.FingerTree as FT;
+import Container.Abilities (Container, toList, fromList) unqualified;
+import Container.FingerTree as FT;
 import Group as G;
 
 data Priority p = Infinite | Finite p;

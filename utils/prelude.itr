@@ -6,12 +6,8 @@ data Either a b = Left a | Right b;
 
 data Ordering = LT | EQ | GT;
 
-ability Ord a = Ord { cmp' :: a -> a -> Ordering };
-ability Show a = Show { show' :: a -> String };
-
-def show { s :: Show a } = s.show';
-def cmp { o :: Ord a } = o.cmp';
-
+ability Ord a = Ord { cmp' :: a -> a -> Ordering } derived;
+ability Show a = Show { show' :: a -> String } derived;
 
 -- -- functions of Unit
 
@@ -217,9 +213,7 @@ def _showList l =
 
 implicit def showList = Show { show' = _showList } :: Show [a];
 
-ability EmptyCtr e = EmptyCtr { empty' :: e, isEmpty' :: e -> Bool };
-def empty { e :: EmptyCtr a } = e.empty';
-def isEmpty { e :: EmptyCtr a } = e.isEmpty';
+ability EmptyCtr e = EmptyCtr { empty' :: e, isEmpty' :: e -> Bool } derived;
 
 implicit def emptyList = EmptyCtr { empty' = [], isEmpty' = lambda l -> match l with [] -> true | _ -> false } :: EmptyCtr [a];
 

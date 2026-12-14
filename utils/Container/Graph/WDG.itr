@@ -1,11 +1,11 @@
-module Data.Graph.WDG
+module Container.Graph.WDG
 
-import Data.Map as M;
-import Data.Set as S;
-import Data.PriorityQueue as PQ;
-import Data.Heap.Leftist as LH;
-import Data.Abilities (Container, toList, fromList) unqualified;
-import Data.Graph.Abilities (
+import Container.Map as M;
+import Container.Set as S;
+import Container.PriorityQueue as PQ;
+import Container.Heap.Leftist as LH;
+import Container.Abilities (Container, toList, fromList) unqualified;
+import Container.Graph.Abilities (
     Graph, vertices, edges, neighbors,
     DirectedGraph, transpose, inNeighbors,
     WeightedGraph, weight, weightedEdges, weightedNeighbors

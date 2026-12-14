@@ -1,0 +1,18 @@
+module Container.Graph.Abilities
+
+ability Graph g v = Graph {
+    edges' :: g -> [(v, v)],
+    vertices' :: g -> [v],
+    neighbors' :: v -> g -> [v]
+} derived;
+
+ability DirectedGraph g v = DirectedGraph {
+    transpose' :: g -> g,
+    inNeighbors' :: v -> g -> [v]
+} derived;
+
+ability WeightedGraph g v w = WeightedGraph {
+    weight' :: v -> v -> g -> Maybe w,
+    weightedNeighbors' :: v -> g -> [(v, w)],
+    weightedEdges' :: g -> [(v, v, w)]
+} derived;

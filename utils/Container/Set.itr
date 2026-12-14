@@ -1,7 +1,7 @@
-module Data.Set
+module Container.Set
 
-import Data.Map as M;
-import Data.Abilities (
+import Container.Map as M;
+import Container.Abilities (
     Container, toList, fromList,
     Sized, size
 ) unqualified;

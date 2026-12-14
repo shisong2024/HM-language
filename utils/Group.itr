@@ -2,10 +2,7 @@ module Group;
 
 ------ Monoid ------
 
-ability Monoid m = Monoid { mempty' :: m, mappend' :: m -> m -> m };
-
-def mempty { monoid :: Monoid m } = monoid.mempty';
-def mappend { monoid :: Monoid m } = monoid.mappend';
+ability Monoid m = Monoid { mempty' :: m, mappend' :: m -> m -> m } derived;
 def (<>) = mappend;
 infixr 6 <>;
 
@@ -30,10 +27,9 @@ implicit def monoidMaybe = Monoid
 
 ------ Invertible ------
 
-ability Invertible m = Invertible { _inverse :: m -> m };
-def inverse { i :: Invertible m } = i._inverse;
+ability Invertible m = Invertible { inverse' :: m -> m } derived;
 
-implicit def invertibleIntPlus = Invertible { _inverse = lambda n -> -n } :: Invertible Int;
+implicit def invertibleIntPlus = Invertible { inverse' = lambda n -> -n } :: Invertible Int;
 implicit def invertibleTuple2 = Invertible
-    { _inverse = lambda x -> match x with (a, b) -> (inverse a, inverse b) };
-implicit def invertibleBool = Invertible { _inverse = not } :: Invertible Bool;
+    { inverse' = lambda x -> match x with (a, b) -> (inverse a, inverse b) };
+implicit def invertibleBool = Invertible { inverse' = not } :: Invertible Bool;

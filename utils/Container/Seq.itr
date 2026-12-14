@@ -1,8 +1,8 @@
-module Data.Seq
+module Container.Seq
 
 import Group (Monoid) unqualified;
-import Data.FingerTree as FT;
-import Data.Abilities (
+import Container.FingerTree as FT;
+import Container.Abilities (
     Container, toList, fromList, Sized, size
 ) unqualified;
  

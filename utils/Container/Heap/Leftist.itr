@@ -1,7 +1,7 @@
-module Data.Heap.Leftist
+module Container.Heap.Leftist
 
 
-import Data.Abilities (
+import Container.Abilities (
     Container, toList, fromList
 ) unqualified;
 

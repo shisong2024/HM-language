@@ -1,7 +1,7 @@
-module Data.DSU
+module Container.DSU
 
-import Data.Map as M;
-import Data.Abilities (Container, toList, fromList) unqualified;
+import Container.Map as M;
+import Container.Abilities (Container, toList, fromList) unqualified;
 
 data DSU a = DSU {
     parent :: M.Map a a,

@@ -1,0 +1,6 @@
+module Container.Abilities
+
+ability Container c a = Container { toList' :: c -> [a], fromList' :: [a] -> c } derived;
+ability Sized c = Sized { size' :: c -> Int } derived; 
+
+implicit def sizedList = Sized { size' = length } :: Sized [a];

@@ -1,4 +1,4 @@
-module Data.FingerTree (
+module Container.FingerTree (
     FingerTree, Measured, measure, emptyFingerTree, containerFingerTree,
     singleton, node2, node3, deep, _mTree, cons, snoc, viewL, viewR, append,
     Split, split, _splitTree, search
@@ -6,7 +6,7 @@ module Data.FingerTree (
 
 import Group as G;
 import Effects as E;
-import Data.Abilities (
+import Container.Abilities (
     Container, toList, fromList, Sized, size
 ) unqualified;
 
