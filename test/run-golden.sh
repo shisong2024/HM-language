@@ -150,6 +150,9 @@ if [ "${1:-}" = "--regen" ]; then
     # 同尾别名下裸名冲突的诊断位置（第一条诊断）。
     diag_first test/dupalias-clash.txt > test/dupalias-clash.expected.txt
     echo "已重写 test/dupalias-clash.expected.txt（来自 test/dupalias-clash.txt）"
+    # ability derived 自动访问器（只固化 BEGIN/END 段落）。
+    actual test/derived.txt | tr -d '' | sed -n '/===DERIVED-BEGIN===/,/===DERIVED-END===/p' > test/derived.expected.txt
+    echo "已重写 test/derived.expected.txt（$(wc -l < test/derived.expected.txt) 行，来自 test/derived.txt）"
     # 同尾默认别名的 unqualified 导入（只固化 BEGIN/END 段落）。
     actual test/dupalias.txt | tr -d '\r' | sed -n '/===DUPALIAS-BEGIN===/,/===DUPALIAS-END===/p' > test/dupalias.expected.txt
     echo "已重写 test/dupalias.expected.txt（$(wc -l < test/dupalias.expected.txt) 行，来自 test/dupalias.txt）"
@@ -437,6 +440,17 @@ if [ -f test/alias-id.txt ] && [ -f test/alias-id.expected.txt ]; then
         diff -u test/alias-id.expected.txt \
             <( { timeout 30 "$EXE" test/alias-id.txt < /dev/null 2>&1 || true; } | tr -d '\r' \
                | sed -n '/===ALIAS-BEGIN===/,/===ALIAS-END===/p' ) | sed 's/^/    /'
+        fail=1
+    fi
+fi
+
+# ability derived：尾撇字段自动生成访问器（导出列表 + 裸名导入）。
+if [ -f test/derived.txt ] && [ -f test/derived.expected.txt ]; then
+    if diff -u test/derived.expected.txt         <( { timeout 30 "$EXE" test/derived.txt < /dev/null 2>&1 || true; } | tr -d ''            | sed -n '/===DERIVED-BEGIN===/,/===DERIVED-END===/p' ) >/dev/null; then
+        echo "✓ ability derived 自动访问器（test/derived.txt）"
+    else
+        echo "✗ ability derived 自动访问器 —— 与 test/derived.expected.txt 不一致："
+        diff -u test/derived.expected.txt             <( { timeout 30 "$EXE" test/derived.txt < /dev/null 2>&1 || true; } | tr -d ''                | sed -n '/===DERIVED-BEGIN===/,/===DERIVED-END===/p' ) | sed 's/^/    /'
         fail=1
     fi
 fi

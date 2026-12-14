@@ -154,7 +154,7 @@ buildFieldAbilities xs = (buildDEnv decls)
     decls = concat [[getterDecl x, setterDecl x] | x <- xs]
     getterDecl x = DataDecl (getterAbility x) ["r", "a"]
         [(getterAbility x, [TFunc (TVar 0) emptyEff (TVar 1)])]
-        (M.fromList [("fldGet", (getterAbility x, 0))])
+        (M.fromList [("fldGet", (getterAbility x, 0))]) False
     setterDecl x = DataDecl (setterAbility x) ["r", "a"]
         [(setterAbility x, [TFunc (TVar 1) emptyEff (TFunc (TVar 0) emptyEff (TVar 0))])]
-        (M.fromList [("fldSet", (setterAbility x, 0))])
+        (M.fromList [("fldSet", (setterAbility x, 0))]) False

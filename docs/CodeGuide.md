@@ -170,6 +170,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 ### 2.5 脱糖（parse 之后立即做）
 | 函数 | 作用 |
 |------|------|
+| `deriveAbilityAccessors`（1168） | `ability … } derived;` 的派生 pass（DN-036）：在 `recProgram` 之后、`mergePatternDefs` 之前，为每个尾撇字段生成 `def f { s :: A p… } = s.f';`（body 是 `$fld@f'` 标记应用到字典参数，与手写访问器同一路径）。生成物留在原语句行号旁。 |
 | `recProgram`（998） | 遍历程序，收集字段表 `FieldTab`（`addField` 现允许跨 data 同名，一名多格）并脱糖记录**构造/模式**。 |
 | `mergePatternDefs/isCanonicalDef/equationParts/mergeGroup`（808/826/834/846） | **模式函数方程合并 pass**：在 `runProgWithAt` 里紧接 `recProgram` 之后、**SCC 分组之前**运行。把同一 parse 单元内同名、且至少一条为规范形（`$arg<j>` 参数 + 单臂 `Match`）的多条 `def` 合并成一个多方程 `Match`；校验元数/隐式参数一致，签名取首条写出的那条、不一致则定向报错（DN-027）。见 §2.6。 |
 | `recStmt/desugarE/desugarP`（1031/1041/1114） | 语句/表达式/模式里的记录脱糖。`desugarE` 的 `App` 分支现在**只**脱糖记录构造 `$rec@`；字段访问 `$fld@`、更新 `$upd@` 保留为 marker，交给类型检查期解析（见 §10.8 `inferFieldAccess`）。两者都把**最近一层 `At`/`PAt` 的 span 往下带**（`pend`）：记录字面量/模式的 marker 是裸 Var/PCtor，span 挂在外层节点上，「缺字段 / 不是该构造子的字段」这类脱糖错误要靠它定位到字面量本身。 |

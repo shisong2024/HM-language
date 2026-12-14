@@ -730,9 +730,10 @@ parseDataCore sh = do
     case dups [f | (_, _, fs) <- cs, f <- fs] of
         (f: _) -> fail $ unpack $ "duplicate field " <> f <> " in data " <> n <> "."
         [] -> return ()
+    der <- if sh then isJust <$> optional (symbol "derived") else return False
     _ <- semicolon
     return $ DataDecl n ps [(c, as) | (c, as, _) <- cs]
-        (M.fromList [(f, (c, i)) | (c, _, fs) <- cs, (i, f) <- zip [0 :: Int ..] fs])
+        (M.fromList [(f, (c, i)) | (c, _, fs) <- cs, (i, f) <- zip [0 :: Int ..] fs]) der
     where
         constructors vars = lexeme (char '=' <?> "=")
             *> sepBy1 (parseCtorDecl vars) (lexeme (char '|' <?> "|"))
@@ -1029,7 +1030,7 @@ runProgWithAt path tab0 tx = case stripComment tx of
             Left err -> Left $ pack $ errorBundlePretty err
             Right r  -> do
                 (fld, ss) <- recProgram tab0 (map snd r)
-                merged <- mergePatternDefs (zip (map fst r) ss)
+                merged <- mergePatternDefs (deriveAbilityAccessors (zip (map fst r) ss))
                 return (Tabs fix fld (tbAlias tab0) (tbBare tab0), merged)
 
 scanFixities :: FixTab -> Text -> Either Text FixTab
@@ -1160,6 +1161,28 @@ parsePatCtor tab = do
         Just fs -> return $ PCtor ("$pat@" <> n <> "@" <> T.intercalate "," (map fst fs))
                                   (map snd fs)
         Nothing -> PCtor n <$> many (parsePatArg tab)
+
+-- | `ability A p… = A { f' :: t, … } derived;`：为每个**尾撇**字段 f' 生成
+-- 访问器 `def f { s :: A p… } = s.f';`（字典槽名用 s，与手写惯例一致）。
+-- 非尾撇字段视为不公开，跳过；生成物与手写 def 同构，冲突交给 DuplicateDef。
+deriveAbilityAccessors :: [(Int, Statement)] -> [(Int, Statement)]
+deriveAbilityAccessors = concatMap step
+  where
+    step (ln, StmtAbility d)
+        | dDerived d = (ln, StmtAbility d)
+            : [(ln, StmtDef (accessor d f)) | f <- fieldNames d]
+    step x = [x]
+
+    fieldNames d = case dCtors d of
+        [(_, args)] -> [f | (f, (_, i)) <- M.toList (dFields d)
+                          , isJust (T.stripSuffix "'" f), i < length args]
+        _ -> []
+
+    accessor d f = Def base [ImplicitParam "s" abilityTy] Nothing
+        (App (Var ("$fld@" <> f)) (Var "s"))
+      where
+        base = fromMaybe f (T.stripSuffix "'" f)
+        abilityTy = TCon (dName d) (map TVar [0 .. length (dParams d) - 1])
 
 recProgram :: Tabs -> [Statement] -> Either Text (FieldTab, [Statement])
 recProgram tabs ss = do

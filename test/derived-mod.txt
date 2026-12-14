@@ -1,0 +1,4 @@
+module DerivedMod (Counter, count, counterInt)
+
+ability Counter a = Counter { count' :: a -> Int } derived;
+implicit def counterInt = Counter (lambda n -> n + 1) :: Counter Int;

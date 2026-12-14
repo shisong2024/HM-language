@@ -1,0 +1,12 @@
+-- ability derived：尾撇字段自动生成访问器；导出列表与裸名导入都能引用它。
+import "derived-mod.txt" as D (Counter, count, counterInt) unqualified;
+
+ability Box a = Box { ab' :: a -> a } derived;
+implicit def boxInt = Box (lambda x -> x + 1) :: Box Int;
+
+def bump x = count x;
+
+putStrLn "===DERIVED-BEGIN===";
+putStrLn (show (bump 41));
+putStrLn (show (ab 41));
+putStrLn "===DERIVED-END===";

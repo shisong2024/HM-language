@@ -2321,6 +2321,34 @@ spec = do
         st <- okProgP "def impossibleThing x = x;\nimpossibleThing 3;"
         stmtVal 1 st `shouldBe` "3"
 
+  -- DN-036：ability derived —— 为尾撇字段 f' 自动生成访问器
+  -- `def f { s :: A p… } = s.f';`。与手写访问器同构，冲突走 DuplicateDef。
+  describe "ability derived 自动访问器" $ do
+    it "尾撇字段生成同名访问器（scheme 与手写一致）" $ do
+        s <- okProgP "ability Box a = Box { ab' :: a -> a } derived;"
+        stmtType 1 s `shouldBe` "Forall a0. {s :: Box a0} => a0 -> a0"
+
+    it "调用点由全局实例解字典并正常求值" $ do
+        s <- okProgP "ability Box a = Box { ab' :: a -> a } derived;\n\
+                     \implicit def boxInt = Box (lambda x -> x + 1) :: Box Int;\n\
+                     \def apply1 x = ab x;\napply1 41;"
+        stmtVal 4 s `shouldBe` "42"
+
+    it "非尾撇字段不生成访问器" $ do
+        case progRunP emptyProg "ability Box a = Box { raw :: a } derived;\ndef use x = raw x;" of
+            Left msg -> msg `shouldSatisfy` T.isInfixOf "raw is an unbound variable"
+            Right _  -> expectationFailure "raw 不该有自动访问器"
+
+    it "没有 derived 时不生成" $ do
+        case progRunP emptyProg "ability Box a = Box { ab' :: a -> a };\ndef use1 x = ab x;" of
+            Left msg -> msg `shouldSatisfy` T.isInfixOf "ab is an unbound variable"
+            Right _  -> expectationFailure "没写 derived 不该生成访问器"
+
+    it "与手写同名定义冲突报 DuplicateDef" $ do
+        case progRunP emptyProg "ability Box a = Box { ab' :: a -> a } derived;\ndef ab x = x;" of
+            Left msg -> msg `shouldSatisfy` T.isInfixOf "Duplicated definition: ab"
+            Right _  -> expectationFailure "重复定义应当被拒绝"
+
   -- 2026-10-31：guard 块（DN-008/E-05 第一版）。`guard { c1 -> e1; ...; else -> en }`
   -- 脱糖成嵌套 If，复用现有 If 的推断（条件必须 Bool）与求值；按源码顺序取第一个成立分支，
   -- 末尾必须 else 兜底。guard 与 if 一样不是 atom，只出现在表达式顶层或括号内。

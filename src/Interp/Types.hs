@@ -376,6 +376,7 @@ data DataDecl = DataDecl
     , dParams :: [Text]
     , dCtors  :: [(Text, [T'])]
     , dFields :: Map Text (Text, Int)
+    , dDerived :: Bool   -- ^ ability only: 为尾撇字段自动生成访问器（DN-036）
     } deriving (Show, Eq)
 
 data EffDecl = EffDecl

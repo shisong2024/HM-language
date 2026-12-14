@@ -573,6 +573,24 @@ Haskell 的实例选择本来不看变量定没定：拿目标去匹配实例 **
 
 验收：hspec 5 条（开目标兑现 / 多态递归不再加深约束 / 有前提实例不兑现 / 歧义不猜 / 声明并使用的参数不被顶掉）+ `test/inst-open.txt` 金标 6 行；`388 examples, 0 failures`；其余金标逐字节不变；bench 见上表。
 
+## DN-036：`ability … derived`——尾撇字段自动生成访问器（2026-12-13）
+
+用户观察：所有 ability 都跟着一模一样的样板——字段 `f'` 加一个手写访问器 `def f { s :: A p… } = s.f';`，问能不能合并。这些访问器不只是省字：泛型代码靠它们带上 `{s :: A p…}` 隐式约束（`edges g` 之所以能泛型，是因为 `edges` 本身带约束）。
+
+**采用**：能力声明末尾可选 `derived` 关键字（opt-in，不改现有文件）：
+
+```text
+ability Something a = Something { ab' :: a -> a, raw :: a } derived;
+-- 生成 def ab { s :: Something a } = s.ab';
+-- raw 不带尾撇，不生成
+```
+
+语义细则：只为**尾撇字段** `f'` 生成 `f`（去掉一个 `'`）；生成物的 scheme/隐藏字典机制与手写 def 完全同构（binder 名固定 `s`，显示 `{s :: Something a}`）；非尾撇字段视为「不公开」，跳过；与用户自己的同名 def 冲突走现有 `Duplicated definition`；生成物参与导出列表校验与裸名导入（在 `recProgram` 之后、`mergePatternDefs` 之前插入，管线其余部分无感）。没写 `derived` 的能力行为逐字不变。
+
+实现：`DataDecl` 加 `dDerived :: Bool`（`parseDataCore` 在 `sh` 时于分号前吃 `derived`）；`Parser.deriveAbilityAccessors` 扫 `StmtAbility` 生成 `StmtDef`（body 直接构 `$fld@f'` 标记应用，字典参数名 `s`），行号沿用能力声明行。**没有**做「默认派生 + 逐字段 opt-out」：`prelude.itr`/`Data.Abilities`/`Data.Graph.Abilities` 的访问器都是手写的，默认开会让它们全变重复定义；也没有做逐字段选择语法（YAGNI，真需要再扩展成 `deriving (…)` 列表）。
+
+验收：Spec 新增 5 条（scheme 与手写一致、调用点解字典求值 42、非尾撇不生成、无 derived 不生成、同名冲突报 DuplicateDef）；新金标 `test/derived.txt`（同文件 derived + 路径导入带导出列表的 `derived-mod.txt`，`count`/`ab` 各得 42）。`403 examples, 0 failures`、`run-golden.sh` 全绿。
+
 ## DN-035：同尾默认别名的 unqualified 导入不再报错（2026-12-10）
 
 DN-035 追加（2026-12-10）：**裸名冲突的诊断定位改按 ImportDecl**。用户反馈 WDG.itr 的红线落错行：`weightedEdges` 是第二段 import（`Data.Graph.Abilities`，第 5–9 行）带进来的，但诊断按**别名** `Abilities` 找到了第一条同别名导入（`Data.Abilities`，第 4 行）。现在 `checkBareClash` 返回具体的 `ImportDecl`，`importSpanOfDecl` 按声明相等定位（同名别名的两条不再混淆），消息里的来源也从别名换成模块名/路径（`bare import from `Data.Graph.Abilities``）。新增金标 `test/dupalias-clash.txt`（`Group` / `Data.Group` 同尾别名 + 本文件定义 `countG`）锁定「诊断必须落在第二条 import」。
