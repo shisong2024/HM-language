@@ -1,0 +1,48 @@
+module Data.DSU
+
+import Data.Map as M;
+import Data.Abilities (Container, toList, fromList) unqualified;
+
+data DSU a = DSU {
+    parent :: M.Map a a,
+    size :: M.Map a Int
+};
+
+-- Abiliites of DSU
+
+implicit def emptyDSU = EmptyCtr {
+    empty' = DSU empty empty,
+    isEmpty' = lambda dsu -> and (isEmpty dsu.parent) (isEmpty dsu.size)
+} :: EmptyCtr (DSU a);
+
+
+--  singleton
+--  a -> DSU a
+def singleton x = DSU (M.singleton x x) (M.singleton x 1);
+
+--  find 
+--  a -> DSU a -> Maybe (a, DSU a)
+def find x (dsu :: DSU a) = match M.lookup x dsu.parent with
+      None -> None
+    | Just px -> if px == x then Just (x, dsu) else ( match find px dsu with
+          None -> impossible
+        | Just (r, dsu') -> Just (r, dsu' { parent = M.insert x r dsu.parent })
+        )
+    ;
+
+--  :: a -> a -> DSU a -> Maybe (DSU a)   --> None for x or y not in dsu
+def union x y (dsu :: DSU a) = match (find x dsu, find y dsu) with
+      (Just (rx, d1), Just (ry, d2)) -> if rx == ry then Just d2 else do {
+            sx = M.findWithDefault 1 rx (d2.size);
+            sy = M.findWithDefault 2 ry (d2.size);
+            if sx < sy then Just $ DSU (M.insert rx ry d2.parent) (M.insert ry (sx + sy) (M.delete rx d2.size))
+                else Just $ DSU (M.insert ry rx d2.parent) (M.insert rx (sx + sy) (M.delete ry d2.size))
+        }
+    | _ -> None
+    ;
+
+--  :: a -> a -> DSU a -> Bool
+def connected x y (dsu :: DSU a) = match (find x dsu, find y dsu) with
+      (Just (rx, d1), Just (ry, d2)) -> rx == ry
+    | _ -> false
+    ;

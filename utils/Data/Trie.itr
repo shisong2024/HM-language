@@ -33,7 +33,7 @@ def lookup l (tr :: Trie k v) = match l with
 def alter f l (tr :: Trie k v) :: Trie k v = match l with
       [] -> tr { value = f tr.value }
     | x: xs -> do {
-            child = fromMaybe empty (M.lookup x tr.children);
+            child = M.findWithDefault empty x tr.children; 
             child' = alter f xs child;
             cs = if isEmpty child' then M.delete x tr.children else M.insert x child' tr.children;
             Trie tr.value cs
@@ -57,7 +57,7 @@ def values (tr :: Trie k v) = map snd (toList tr :: [([k], v)]);
 
 def subtree l (tr :: Trie k v) = match l with 
       [] -> Just tr
-    | x: xs -> let tr' = fromMaybe empty $ M.lookup x tr.children in subtree xs tr'
+    | x: xs -> let tr' = M.findWithDefault empty x tr.children in subtree xs tr'
     ;
 
 def memPrefix ks tr = isJust (subtree ks tr);

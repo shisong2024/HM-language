@@ -35,6 +35,9 @@ def insert x (s :: Set a) = Set $ M.insert x Unit s.mems;
 def member x (s :: Set a) = M.member x s.mems;
 def delete x (s :: Set a) = Set $ M.delete x s.mems;
 
+def minView (s :: Set a) = fmapMaybe (lambda tp -> match tp with (k, _, m) -> (k, Set m)) (M.minViewWithKey s.mems);
+def maxView (s :: Set a) = fmapMaybe (lambda tp -> match tp with (k, _, m) -> (k, Set m)) (M.maxViewWithKey s.mems);
+
 def union (s1 :: Set a) (s2 :: Set a) = Set (M.union s1.mems s2.mems);
 def intersection (s1 :: Set a) (s2 :: Set a) = Set (M.intersection s1.mems s2.mems);
 def difference (s1 :: Set a) (s2 :: Set a) = Set (M.difference s1.mems s2.mems);

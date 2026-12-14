@@ -1,0 +1,191 @@
+module Data.Graph.UDG
+
+-- unweighted directed graph
+
+import Data.Map as M;
+import Data.Set as S;
+import Data.Seq as Seq;
+import Data.Abilities (
+    Container, toList, fromList, 
+    Sized, size
+) unqualified;
+import Data.Graph.Abilities (
+    Graph, vertices, edges, neighbors, 
+    DirectedGraph, transpose, inNeighbors
+) unqualified;
+
+data UDG v = UDG { adj :: M.Map v (S.Set v) };
+
+-- Abilities
+
+implicit def emptyUDG = EmptyCtr {
+    empty' = UDG empty,
+    isEmpty' = lambda g -> isEmpty g.adj 
+} :: EmptyCtr (UDG v);
+
+implicit def containerUDGSet = Container {
+    toList' = _toListSet,
+    fromList' = _fromListSet
+} :: Container (UDG v) (v, S.Set v);
+
+implicit def containerUDG = Container {
+    toList' = _toList,
+    fromList' = _fromList
+} :: Container (UDG v) (v, v);
+
+
+implicit def graphUDG = Graph {
+    vertices' = _vertices,
+    edges' = _edges,
+    neighbors' = _neighbors
+} :: Graph (UDG v) v;
+
+implicit def directedGraphUDG = DirectedGraph {
+    transpose' = _transpose,
+    inNeighbors' = _inNeighbors
+} :: DirectedGraph (UDG v) v;
+
+--  functions of container ability
+
+def _toListSet (g :: UDG v) :: [(v, S.Set v)] = toList g.adj;
+def _toList (g :: UDG v) :: [(v, v)] = concat $ map (
+    compose _f (lambda tp -> match tp with (val, sv) -> (val, toList sv))
+) (toList g.adj :: [(v, S.Set v)]);
+
+def _f tp = match tp with
+      (_, []) -> []
+    | (vtx, x: xs) -> (vtx, x): _f (vtx, xs)
+    ;
+
+def _fromListSet (l :: [(v, S.Set v)]) :: UDG v = UDG $ fromList l;
+def _fromList l :: UDG v = UDG (_go empty l);
+def _go m l = match l with 
+      [] -> m
+    | (x, y): rest -> _go (_insertEMap x y m) rest
+    ;
+
+--  add a vertex
+--  :: v -> UDG v -> UDG v
+def addV x (g :: UDG v) = UDG $ M.insertWith (lambda _ old -> old) x empty g.adj;
+
+--  add an edge, promise vertexs exist
+--  :: v -> v -> UDG v -> UDG v
+--  _insertEMap :: v -> v -> Map v (Set v) -> Map v (Set v)
+def addE x y (g :: UDG v) = UDG $ _insertEMap x y g.adj;
+def _insertEMap x y m = M.insertWith S.union y empty $ M.insertWith S.union x (S.singleton y) m;
+
+--  remove an edge
+--  :: v -> v -> UDG v -> UDG v
+def removeE x y (g :: UDG v) = UDG $ M.adjust (S.delete y) x g.adj;
+
+--  remove a vertex and all edges pointed to the vertex
+--  :: v -> UDG v -> UDG v
+def removeV x (g :: UDG v) = UDG $ M.map (S.delete x) (M.delete x g.adj);
+
+--  get all vertecies of graph
+--  :: UDG v -> [v]
+def _vertices (g :: UDG v) = M.keys g.adj;
+
+--  get all edges of graph
+--  :: UDG v -> [(v, v)]
+def _edges = _toList;
+
+--  get all neighbors of a vertex (set version and list version)
+--  :: v -> UDG v -> Set v
+--  :: v -> UDG v -> [v]
+def neighborsS x (g :: UDG v) = fromMaybe empty $ M.lookup x g.adj;
+def _neighbors x (g :: UDG v) :: [v] = toList $ neighborsS x g;
+
+--  get all in-neighbors of a vertex
+--  :: v -> UDG v -> [v]
+def _inNeighbors x (g :: UDG v) = _neighbors x $ _transpose g;
+
+--  judge if a graph has a certain edge
+--  :: v -> v -> UDG v -> Bool
+def hasE x y (g :: UDG v) = S.member y (neighborsS x g);
+
+--  out degree of a vertex
+--  :: v -> UDG v -> Int
+def outDegree x (g :: UDG v) = size (neighborsS x g);
+
+--  map of in degrees of all vertices
+--  :: UDG v -> Map v Int
+def inDegrees (g :: UDG v) = 
+    foldl (lambda acc tp -> match tp with (_, val) -> M.insertWith (+) val 1 acc) 
+    (fromList (map (lambda x -> (x, 0)) (vertices g)) :: M.Map v Int) (edges g);
+
+--  in degree of a vertex
+--  :: v -> UDG v -> Int
+def inDegree x (g :: UDG v) = M.lookup x (inDegrees g);
+
+--  transpose all edges of a graph
+--  :: UDG v -> UDG v
+def _transpose (g :: UDG v) = foldl (lambda acc tp -> match tp with (x, y) -> addE y x acc) empty (edges g);
+
+--  BFS (use sequence)
+--  :: v -> UDG v -> [v]
+--  _bfs_go :: UDG v -> Seq v -> Set v -> [v]
+def bfs x (g :: UDG v) = _bfs_go g (Seq.singleton x) (S.singleton x);
+def _bfs_go (g :: UDG v) seq set = match Seq.viewL seq with
+      None -> []
+    | Just (val, seqLeft) -> do {
+        ns = filter (lambda x -> not (S.member x set)) (neighbors val g :: v);
+        seen = foldl (flip S.insert) set ns;
+        q = foldl Seq.snoc seqLeft ns;
+        val: _bfs_go g q seen
+    };
+
+--  DFS 
+--  :: v -> UDG v -> [v]
+--  _dfs_go :: UDG v -> [v] -> Set v -> [v]
+def dfs x (g :: UDG v) = _dfs_go g [x] empty;
+def _dfs_go (g :: UDG v) l set = match l with
+      [] -> []
+    | x: xs -> 
+        if S.member x set then _dfs_go g xs set
+        else do {
+            seen = S.insert x set;
+            ns = filter (lambda val -> not (S.member val seen)) (neighbors x g);
+            x: _dfs_go g (append ns xs) seen
+        }
+    ;
+
+--  reachable vertices of a vertex in a graph
+--  :: v -> UDG v -> Set v
+def reachable x (g :: UDG v) :: S.Set v = fromList (bfs x g);
+
+--  shortest path from x to y is actually bfs
+--  :: v -> v -> UDG v -> Maybe [v]
+--  _shortest_go :: UDG v -> v -> Seq (v, [v]) -> Set v -> [v]
+def shortest s t (g :: UDG v) = 
+    if s == t then Just [s] else fmapMaybe reverse $ _shortest_go g t (Seq.singleton (s, [s])) (S.singleton s);
+def _shortest_go g t seq set = match Seq.viewL seq with
+      None -> None
+    | Just ((val, path), seqLeft) -> if val == t then Just path else do {
+        ns = map (lambda y -> (y, y: path)) $ filter (lambda x -> not (S.member x set)) (neighbors val g :: v);
+        seen = foldl (flip S.insert) set (map fst ns);
+        q = foldl Seq.snoc seqLeft ns;
+        _shortest_go g t q seen
+    };
+
+--  topology sort, return None if there's a circle
+--  :: UDG v -> Maybe [v]
+--  _topo_go :: UDG v -> Seq v -> [v] -> [v]
+def topologySort (g :: UDG v) = do {
+    indeg = inDegrees g;
+    indeg0 = map fst $ filter (lambda tp -> snd tp == 0) (toList indeg);
+    order = _topo_go g (fromList indeg0) indeg [];
+    if length order == size (g.adj) then Just (reverse order) else None;
+};  
+def _topo_go (g :: UDG v) seq (indeg :: M.Map v Int) acc = match Seq.viewL seq with
+      None -> acc
+    | Just (x, seq') -> do {
+        indeg' = foldl (lambda im y -> M.adjust (lambda x -> x - 1) y im) indeg (neighbors x g);
+        nindeg0 = filter (lambda y -> M.findWithDefault 0 y indeg' == 0) (neighbors x g);
+        seqN = foldl Seq.snoc seq' nindeg0;
+        _topo_go g seqN indeg' (x: acc)
+    };
+
+--  check if a graph has a circle
+--  :: UDG v -> Bool
+def hasCircle (g :: UDG v) = match topologySort g with None -> false | Just _ -> true;

@@ -29,7 +29,7 @@ implicit def floatingDual = Floating {
 
 def var x = Dual x 1;
 def con x = Dual x 0;
-def differential f x = (f (var x)).tangent;
+def differential (f :: Dual a -> Dual a) x = (f (var x)).tangent;
 
 def _polynomial xs x = match xs with
       [] -> fromInt 0

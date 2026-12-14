@@ -1,4 +1,8 @@
-module Data.FingerTree
+module Data.FingerTree (
+    FingerTree, Measured, measure, emptyFingerTree, containerFingerTree,
+    singleton, node2, node3, deep, _mTree, cons, snoc, viewL, viewR, append,
+    Split, split, _splitTree, search
+)
 
 import Group as G;
 import Effects as E;
@@ -55,6 +59,8 @@ def _foldrDigit f z d = match d with
     | Three a b c -> f a (f b (f c z))
     | Four a b c d -> f a (f b (f c (f d z)))
     ;
+
+def singleton x = Single x;
 
 def cons (x :: a) (ft :: FingerTree v a) :: FingerTree v a = match ft with
       Empty -> Single x
@@ -152,6 +158,12 @@ def split p t =
     if p G.mempty then (Empty, t) 
     else if not (p (_mTree t)) then (t, Empty)
     else match _splitTree p G.mempty t with Split l x r -> (l, cons x r)
+    ;
+
+def search (p :: v -> Bool) (ft :: FingerTree v a) :: Maybe a =
+    if p G.mempty then fmapMaybe fst (viewL ft)
+    else if not (p (_mTree ft)) then None
+    else match _splitTree p G.mempty ft with Split _ x _ -> Just x
     ;
 
 def _splitTree (p :: v -> Bool) (acc :: v) (ft :: FingerTree v a) :: Split v a = match ft with

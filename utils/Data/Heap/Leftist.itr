@@ -1,0 +1,53 @@
+module Data.Heap.Leftist
+
+
+import Data.Abilities (
+    Container, toList, fromList
+) unqualified;
+
+data Heap a = Empty | Heap Int a (Heap a) (Heap a);
+
+-- Abilities of leftist heap
+
+implicit def emptyLHeap = EmptyCtr {
+    empty' = Empty,
+    isEmpty' = lambda h -> match h with Empty -> true | _ -> false
+} :: EmptyCtr (Heap a);
+
+implicit def containerLHeap = Container {
+    toList' = _toList,
+    fromList' = _fromList
+};
+
+-- 
+
+def _toList h = match h with Empty -> [] | Heap _ x l r -> concat [_toList l, [x], _toList r];
+def _fromList l = match l with [] -> Empty | x: xs -> insert x (_fromList xs);
+
+--  rank (null path length) of heap, rank(node) = 1 + min(rank(left), rank(right))
+--  :: Heap a -> Int
+def rank h = match h with Empty -> 0 | Heap r _ _ _ -> r;
+
+--  singleton :: a -> Heap a
+def singleton x = Heap 1 x Empty Empty;
+
+--  core: merge of heaps
+--  :: Heap a -> Heap a -> Heap a
+def merge h1 h2 = match (h1, h2) with
+      (Empty, _) -> h2
+    | (_, Empty) -> h1
+    | (Heap _ x l1 r1, Heap _ y l2 r2) -> if x <= y then make x l1 (merge r1 h2) else make y l2 (merge r2 h1)
+    ;
+
+--  :: a -> Heap a -> Heap a -> Heap a
+def make x l r = if rank l <= rank r then Heap (rank l + 1) x r l else Heap (rank r + 1) x l r;
+
+--  insert :: a -> Heap a -> Heap a
+def insert x h = merge (singleton x) h;
+
+-- findMin :: Heap a -> Maybe a
+-- deleteMin :: Heap a -> Heap a
+-- extractMin :: Heap a -> Maybe (a, Heap a)
+def findMin h = match h with Empty -> None | Heap _ x _ _ -> Just x;
+def deleteMin h = match h with Empty -> Empty | Heap _ _ l r -> merge l r;
+def extractMin h = match h with Empty -> None | Heap _ x l r -> Just (x, merge l r);

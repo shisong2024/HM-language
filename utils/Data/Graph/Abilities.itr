@@ -1,0 +1,27 @@
+module Data.Graph.Abilities
+
+ability Graph g v = Graph {
+    edges' :: g -> [(v, v)],
+    vertices' :: g -> [v],
+    neighbors' :: v -> g -> [v]
+};
+def edges { g :: Graph g v } = g.edges';
+def vertices { g :: Graph g v } = g.vertices';
+def neighbors { g :: Graph g v } = g.neighbors';
+
+ability DirectedGraph g v = DirectedGraph {
+    transpose' :: g -> g,
+    inNeighbors' :: v -> g -> [v]
+};
+def transpose { g :: DirectedGraph g v } = g.transpose';
+def inNeighbors { g :: DirectedGraph g v } = g.inNeighbors';
+
+ability WeightedGraph g v w = WeightedGraph {
+    weight' :: v -> v -> g -> Maybe w,
+    weightedNeighbors' :: v -> g -> [(v, w)],
+    weightedEdges' :: g -> [(v, v, w)]
+};
+def weight { g :: WeightedGraph g v w } = g.weight';
+def weightedNeighbors { g :: WeightedGraph g v w } = g.weightedNeighbors';
+def weightedEdges { g :: WeightedGraph g v w } = g.weightedEdges';
+

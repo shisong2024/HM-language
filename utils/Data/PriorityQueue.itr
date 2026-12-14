@@ -1,0 +1,104 @@
+module Data.PriorityQueue
+
+import Data.Abilities (Container, toList, fromList) unqualified;
+import Data.FingerTree as FT;
+import Group as G;
+
+data Priority p = Infinite | Finite p;
+data Entry p a = Entry p a;
+data PQ p a = PQ { queue :: FT.FingerTree (Priority p) (Entry p a) };
+
+-- Abilities of Priority and Entry
+
+implicit def ordPriority = Ord {
+    cmp' = _ordP
+} :: Ord (Priority p);
+
+implicit def monoidPriority = G.Monoid {
+    mempty' = Infinite,
+    mappend' = _minP
+} :: G.Monoid (Priority p);
+
+implicit def measuredEntry = FT.Measured {
+    measure' = lambda e -> match e with Entry pt _ -> Finite pt
+} :: FT.Measured (Priority p) (Entry p a);
+
+-- Abilities of PQ
+
+implicit def emptyPQ = EmptyCtr {
+    empty' = PQ empty,
+    isEmpty' = lambda pq -> isEmpty pq.queue 
+} :: EmptyCtr (PQ p a);
+
+implicit def containerPQ = Container {
+    fromList' = _fromList,
+    toList' = _toList
+} :: Container (PQ p a) (p, a);
+
+--
+
+def _ordP pl pr = match (pl, pr) with
+      (Infinite, Infinite) -> EQ
+    | (Infinite, Finite _) -> GT
+    | (Finite _, Infinite) -> LT
+    | (Finite l, Finite r) -> cmp l r
+    ;
+
+def _minP pl pr = match _ordP pl pr with LT -> pl | _ -> pr;
+
+def _tpToEntry tp = match tp with (p, v) -> Entry p v;
+def _entryToTp e = match e with Entry p v -> (p, v);
+-- 
+
+def _fromList (l :: [(p, a)]) :: PQ p a = PQ $ fromList $ map _tpToEntry l;
+def _toList (pq :: PQ p a) :: [(p, a)] = map _entryToTp (toList pq.queue);
+
+def singleton pt x = PQ $ FT.singleton (Entry pt x);
+
+def cons pt x (pq :: PQ p a) = PQ $ FT.cons (Entry pt x) pq.queue;
+def snoc (pq :: PQ p a) pt x = PQ $ FT.snoc pq.queue (Entry pt x);
+
+def viewPL (pq :: PQ p a) = fmapMaybe (
+    lambda tp -> match tp with (Entry pt x, tr) -> ((pt, x), PQ tr)
+) (FT.viewL pq.queue);
+
+def viewL (pq :: PQ p a) = fmapMaybe (
+    lambda tp -> match tp with (Entry _ x, tr) -> (x, PQ tr)
+) (FT.viewL pq.queue);
+
+def viewPR (pq :: PQ p a) = fmapMaybe (
+    lambda tp -> match tp with (tr, Entry pt x) -> (PQ tr, (pt, x))
+) (FT.viewR pq.queue);
+
+def viewR (pq :: PQ p a) = fmapMaybe (
+    lambda tp -> match tp with (tr, Entry _ x) -> (PQ tr, x)
+) (FT.viewR pq.queue);
+
+def append (pq1 :: PQ p a) (pq2 :: PQ p a) = PQ (FT.append pq1.queue pq2.queue);
+
+def split (f :: Priority p -> Bool) (pq :: PQ p a) = match FT.split f pq.queue with (ft1, ft2) -> (PQ ft1, PQ ft2);
+def splitAt i = split (> Finite i);
+
+def searchP (f :: Priority p -> Bool) (pq :: PQ p a) = fmapMaybe _entryToTp (FT.search f pq.queue);
+def search (f :: Priority p -> Bool) (pq :: PQ p a) = fmapMaybe (compose snd _entryToTp) (FT.search f pq.queue);
+
+def findMin (pq :: PQ p a) = match FT._mTree pq.queue with Infinite -> None | Finite v -> search (== Finite v) pq;
+def findMinP (pq :: PQ p a) = match FT._mTree pq.queue with Infinite -> None | Finite v -> searchP (== Finite v) pq;
+def deleteMin (pq :: PQ p a) = match FT._mTree pq.queue with 
+      Infinite -> pq 
+    | Finite v -> ( match split (== Finite v) pq with
+        (l, r) -> match viewL r with None -> l | Just (val, r') -> append l r'
+        )
+    ;
+def extractMin (pq :: PQ p a) = match FT._mTree pq.queue with 
+      Infinite -> None
+    | Finite v -> ( match split (== Finite v) pq with
+        (l, r) -> match viewL r with None -> None | Just (val, r') -> Just (val, append l r')
+        )
+    ;
+def extractMinP (pq :: PQ p a) = match FT._mTree pq.queue with 
+      Infinite -> None
+    | Finite v -> ( match split (== Finite v) pq with
+        (l, r) -> match viewPL r with None -> None | Just ((pr, val), r') -> Just (pr, val, append l r')
+        )
+    ;

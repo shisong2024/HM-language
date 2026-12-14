@@ -1,0 +1,170 @@
+module Data.Graph.WDG
+
+import Data.Map as M;
+import Data.Set as S;
+import Data.PriorityQueue as PQ;
+import Data.Heap.Leftist as LH;
+import Data.Abilities (Container, toList, fromList) unqualified;
+import Data.Graph.Abilities (
+    Graph, vertices, edges, neighbors,
+    DirectedGraph, transpose, inNeighbors,
+    WeightedGraph, weight, weightedEdges, weightedNeighbors
+) unqualified;
+
+data WDG v w = WDG { adj :: M.Map v (M.Map v w) };  -- w for weight
+
+-- Abilities of WDG
+implicit def emptyWDG = EmptyCtr {
+    empty' = WDG empty,
+    isEmpty' = lambda g -> isEmpty g.adj
+} :: EmptyCtr (WDG v w);
+
+implicit def containerWDG = Container {
+    toList' = _toList,
+    fromList' = _fromList
+} :: Container (WDG v w) (v, v, w);
+
+implicit def containerWDGMap = Container {
+    toList' = _toListMap,
+    fromList' = _fromListMap
+} :: Container (WDG v w) (v, M.Map v w);
+
+
+implicit def graphWDG = Graph {
+    vertices' = _vertices,
+    edges' = _edges,
+    neighbors' = _neighbors
+} :: Graph (WDG v w) v;
+
+implicit def weightedGraphWDG = WeightedGraph {
+    weight' = _weight,
+    weightedNeighbors' = _weightedNeighbors,
+    weightedEdges' = _weightedEdges
+} :: WeightedGraph (WDG v w) v w;
+
+implicit def directedGraphWDG = DirectedGraph {
+    transpose' = _transpose,
+    inNeighbors' = _inNeighbors
+} :: DirectedGraph (WDG v w) v;
+
+--
+ 
+def _toListMap (g :: WDG v w) = toList g.adj;
+def _toList (g :: WDG v w) = concat $ map (
+    compose _f (lambda tp -> match tp with (val, sv) -> (val, toList sv))
+) (toList g.adj :: [(v, M.Map v w)]);
+
+def _f tp = match tp with
+      (_, []) -> []
+    | (vtx, (x, w): xws) -> (vtx, x, w): _f (vtx, xws)
+    ;
+
+def _fromListMap l = WDG (fromList l :: M.Map v (M.Map v w));
+def _fromList l = WDG (_go empty l);
+def _go m l = match l with
+      [] -> m
+    | (x, y, w): xws -> _go (_insertEMap x y w m) xws
+    ;
+
+--  add a vertex
+--  :: v -> WDG v -> WDG v
+def addV x (g :: WDG v w) = WDG $ M.insertWith (lambda _ old -> old) x empty g.adj;
+
+--  :: v -> v -> w -> WDG v w -> WDG v w
+--  _insertEMap :: v -> v -> w -> Map v (Map v w) -> Map v (Map v w)
+def addE x y w (g :: WDG v w) = WDG $ _insertEMap x y w g.adj;
+def _insertEMap x y w m = M.insertWith M.union y empty $ M.insertWith M.union x (M.singleton y w) m;
+
+
+--  remove an edge
+--  :: v -> v -> WDG v w -> WDG v w
+def removeE x y (g :: WDG v w) = WDG $ M.adjust (M.delete y) x g.adj;
+
+--  remove a vertex and all edges pointed to the vertex
+--  :: v -> WDG v w -> WDG v w
+def removeV x (g :: WDG v w) = WDG $ M.map (M.delete x) (M.delete x g.adj);
+
+--  get all vertices of graph
+--  :: WDG v w -> [v]
+def _vertices (g :: WDG v w) = M.keys g.adj;
+
+--  get all edges of graph
+--  :: WDG v w -> [(v, v)]
+--  :: WDG v w -> [(v, v, w)]
+def _edges (g :: WDG v w) = map (lambda tp -> match tp with (x, y, w) -> (x, y)) $ _toList g;
+def _weightedEdges = _toList;
+
+--  get all neighbors of a vertex (map version and list version)
+--  :: v -> WDG v w -> Map v w
+--  :: v -> UDG v -> [v]
+def neighborsM x (g :: WDG v w) = fromMaybe empty $ M.lookup x g.adj;
+def _neighbors x (g :: WDG v w) = map fst $ toList $ neighborsM x g;
+def _weightedNeighbors x (g :: WDG v w) :: [(v, w)] = toList $ neighborsM x g;
+
+--  get all in-neighbors of a vertex
+--  :: v -> WDG v w -> [v]
+def _inNeighbors x (g :: WDG v w) = _neighbors x $ _transpose g;
+
+--  judge if a graph has a certain edge
+--  :: v -> v -> WDG v w -> Bool
+def hasE x y (g :: WDG v w) = M.member y (neighborsM x g);
+
+--  get weight of an edge
+--  :: v -> v -> WDG v w -> Maybe w
+def _weight x y (g :: WDG v w) = fromMaybe None $ fmapMaybe (M.lookup y) (M.lookup x g.adj);
+
+--  transpose all edges of a graph
+--  :: WDG v w -> WDG v w
+def _transpose (g :: WDG v w) = foldl (lambda acc tp -> match tp with (x, y, w) -> addE y x w acc) empty (_weightedEdges g);
+
+--  dijkstra althogorithm (use priority queue, set, leftist heap and fibnacci heap)
+--  dijkstra* :: v -> WDG v w -> Map v w
+--  _dijkstra_ctr_go :: WDG a1 a0 -> Map a1 a0 -> ctr a0 a1 -> Map a1 a0
+--  _relax_ctr :: a0 -> (Map a1 a0, ctr a0 a1) -> (a1, a0) -> (Map a1 a0, ctr a0 a1)
+def dijkstraSet x (g :: WDG v w) = _dijkstra_set_go g (M.singleton x 0) (S.singleton (0, x));
+def dijkstraPQ x (g :: WDG v w) = _dijkstra_pq_go g (M.singleton x 0) (PQ.singleton 0 x);
+def dijkstraLH x (g :: WDG v w) = _dijkstra_lh_go g (M.singleton x 0) (LH.singleton (0, x));
+
+def _dijkstra_set_go (g :: WDG v w) (dist :: M.Map v w) (pq :: S.Set (w, v)) :: M.Map v w = match S.minView pq with  
+    -- strict delete
+      None -> dist
+    | Just ((d, u), pq') -> uncurry (_dijkstra_set_go g) (foldl (_relax_set d) (dist, pq') (weightedNeighbors u g))
+    ;
+def _dijkstra_pq_go (g :: WDG v w) dist (pq :: PQ.PQ w v) = match PQ.findMinP pq with
+    -- lazy delete
+      None -> dist
+    | Just (d, u) -> let pq' = PQ.deleteMin pq in match M.lookup u dist with
+          None -> uncurry (_dijkstra_pq_go g) (foldl (_relax_pq d) (dist, pq') (weightedNeighbors u g))
+        | Just du -> if du < d then _dijkstra_pq_go g dist pq' 
+            else uncurry (_dijkstra_pq_go g) (foldl (_relax_pq d) (dist, pq') (weightedNeighbors u g))
+    ;
+def _dijkstra_lh_go (g :: WDG v w) dist (pq :: LH.Heap (w, v)) = match LH.findMin pq with
+    -- lazy delete
+      None -> dist
+    | Just (d, u) -> let pq' = LH.deleteMin pq in match M.lookup u dist with
+          None -> uncurry (_dijkstra_lh_go g) (foldl (_relax_lh d) (dist, pq') (weightedNeighbors u g))
+        | Just du -> if du < d then _dijkstra_lh_go g dist pq' 
+            else uncurry (_dijkstra_lh_go g) (foldl (_relax_lh d) (dist, pq') (weightedNeighbors u g))
+    ;
+
+def _relax_set d dtp vtp = match (dtp, vtp) with ((dist, pq), (v, w)) -> do {
+    d' = d + w;
+    match M.lookup v dist with
+          None -> (M.insert v d' dist, S.insert (d', v) pq)
+        | Just dv -> if dv <= d' then (dist, pq)
+            else (M.insert v d' dist, S.insert (d', v) (S.delete (dv, v) pq))
+};
+def _relax_pq d dtp vtp = match (dtp, vtp) with ((dist, pq), (v, w)) -> do {
+    d' = d + w;
+    match M.lookup v dist with
+          None -> (M.insert v d' dist, PQ.cons d' v pq)
+        | Just dv -> if dv <= d' then (dist, pq)
+            else (M.insert v d' dist, PQ.cons d' v pq)
+};
+def _relax_lh d dtp vtp = match (dtp, vtp) with ((dist, pq), (v, w)) -> do {
+    d' = d + w;
+    match M.lookup v dist with
+          None -> (M.insert v d' dist, LH.insert (d', v) pq)
+        | Just dv -> if dv <= d' then (dist, pq)
+            else (M.insert v d' dist, LH.insert (d', v) pq)
+};

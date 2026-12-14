@@ -251,6 +251,10 @@ def _showTuple2 t = match t with
 
 implicit def showTuple2 = Show { show' = _showTuple2 } :: Show (a, b);
 
+def _ordTuple2 t1 t2 = match (t1, t2) with
+    ((x1, y1), (x2, y2)) -> match cmp x1 x2 with EQ -> cmp y1 y2 | l -> l;
+
+implicit def ordTuple2 = Ord { cmp' = _ordTuple2 };
 
 -- -- functions of datas
 
