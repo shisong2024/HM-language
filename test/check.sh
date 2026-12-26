@@ -37,6 +37,11 @@ if [ -z "$TEST_EXE" ] || [ ! -x "$TEST_EXE" ]; then
 fi
 step "hspec" "$TEST_EXE" --seed 42
 
+INTERP_BIN="${INTERP:-$(cabal list-bin exe:interp)}"
+step "static check isolation" python3 test/check-isolation.py "$INTERP_BIN"
+step "type and ability queries" python3 test/qol.py "$INTERP_BIN"
+step "editor" node test/editor-qol.js
+
 step "golden" bash test/run-golden.sh
 
 step "bench (RUNS=1 smoke)" env RUNS=1 bash bench/run.sh

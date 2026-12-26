@@ -64,7 +64,7 @@ data E'
 data Opr    = OCmp CmpOpr deriving (Show, Eq)
 data CmpOpr = OpEq | OpNe deriving (Show, Eq)
 data Assoc  = AssocL | AssocR | AssocN deriving (Show, Eq)
-data Span   = Span SourcePos SourcePos deriving (Show, Eq)
+data Span   = Span SourcePos SourcePos deriving (Show, Eq, Ord)
 
 type Lev = Int
 
@@ -256,6 +256,21 @@ type Depth   = Int
 type HoleId  = Int
 type HoleSol = Map HoleId E'
 
+-- Kept only for inspection requests. The map keys are source occurrences,
+-- not solver IDs (which change during retries and SCC inference).
+data Evidence = Evidence
+    { evSlot :: Maybe Text, evRequired :: T', evSelected :: Text
+    , evExplicit :: Bool, evChildren :: [Evidence]
+    } deriving (Show, Eq)
+
+data Inspection = Inspection
+    { selections :: Map (Span,Maybe Text) Evidence
+    , references :: Map Span (Text,S')
+    } deriving (Show, Eq)
+
+emptyInspection :: Inspection
+emptyInspection = Inspection mempty mempty
+
 data Counter = Counter
     { nextId :: Int
     , effDefs :: Map Int Eff
@@ -269,6 +284,7 @@ data Counter = Counter
     -- ^ 编辑器 hover 用：记录带 span 的表达式在推断时得到的类型（原始、未替换；
     --   由 programCheckerCore 用最终替换 + normalizeT 归一化后放进 CProgram.cSpanTypes）。
     , spanTypes :: [(Span, T')]
+    , inspection :: Maybe Inspection
     } deriving (Show, Eq)
 
 data TypeError
@@ -289,6 +305,7 @@ data TypeError
     | CalleeNote Text S' TypeError
     | WithNote Text TypeError
     | CalleeNotChecked Text
+    | ViaInstance T' Text TypeError
     | NoImplicit T'
     | AmbiguousImp T' [Text]
     | AmbiguousImpType T'

@@ -3,6 +3,7 @@ module Interp.TypeCheck.Kinds (inferKinds, checkKinds, kindOf) where
 
 import Control.Monad (foldM, forM, forM_, replicateM)
 import Control.Monad.State.Strict
+import Control.Monad.Except (catchError)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -24,6 +25,11 @@ resolve s k@(KVar i) = maybe k (resolve s) (M.lookup i s)
 resolve s (KArr a b) = KArr (resolve s a) (resolve s b)
 resolve _ Star = Star
 
+render :: Kind -> Text
+render Star = "Type"
+render (KVar _) = "_"
+render (KArr a b) = "(" <> render a <> " -> " <> render b <> ")"
+
 equate :: Kind -> Kind -> K ()
 equate x y = do
     (_,s) <- get
@@ -34,9 +40,6 @@ equate x y = do
         (k,KVar i) -> bind i k
         (a,b) -> bad ("incompatible kinds " <> render a <> " and " <> render b)
   where
-    render Star = "Type"
-    render (KVar _) = "_"
-    render (KArr a b) = "(" <> render a <> " -> " <> render b <> ")"
     bad msg = lift (Left (KindError msg))
     bind i k | occurs i k = bad "infinite kind"
              | otherwise = modify' (\(j,s) -> (j,M.insert i k s))
@@ -64,18 +67,25 @@ infer names = go
             Nothing | n == "List" -> pure (KArr Star Star)
                     | "$method@" `T.isPrefixOf` n || "$handlerRigid" `T.isPrefixOf` n -> pure Star
                     | otherwise -> lift (lift (Left (UnknownTypeCtor n)))
-        foldM step k as
-    go (TApp h a) = go h >>= (\k -> step k a)
+        foldM (step n) k as
+    go (TApp h a) = go h >>= (\k -> step "type application" k a)
     go (TFunc a e b) = do
         mapM_ proper (concat (concat (M.elems (effParams e))))
         proper a >> proper b >> pure Star
     go (TTuple ts) = mapM_ proper ts >> pure Star
     go (TList t) = proper t >> pure Star
     go _ = pure Star
-    step k a = do
+    step name k a = do
         ka <- go a
         r <- lift new
-        lift (equate k (KArr ka r))
+        (_,sub) <- lift get
+        lift $ catchError (equate k (KArr ka r)) $ \err ->
+            lift $ Left $ case (err,resolve sub k) of
+                (KindError msg,KArr expected _) ->
+                    KindError (name <> " expects an argument of kind " <> render expected
+                        <> ", got " <> render (resolve sub ka) <> ". " <> msg)
+                (KindError msg,Star) -> KindError (name <> " is already fully applied. " <> msg)
+                _ -> err
         pure r
 
 kindOf :: DEnv -> T' -> Either TypeError Kind

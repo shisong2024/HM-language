@@ -4,7 +4,7 @@ module Interp.TypeCheck.Implicit where
 import Interp.Types
 
 import Control.Monad.Reader (ask)
-import Control.Monad.Except (throwError)
+import Control.Monad.Except (throwError, catchError)
 import Control.Monad (unless, when, forM, foldM)
 import Control.Monad.State (get)
 
@@ -184,15 +184,16 @@ solveWanteds mode tenv ws0 = do
         , srFailed = [(w, err) | (_, w, err) <- failedSorted]
         }
   where
+    solveConcrete w = do
+        r <- tryInfer (resolveDetailed tenv w)
+        case r of
+            Left err -> return (StepKeep (Just err))
+            Right (expr,tree) -> recordSelection (wtdSpan w) tree >> return (StepSolved expr)
     attempt declared w = case mode of
-        ResolveAll -> do
-            r <- tryInfer (resolveWanted tenv w)
-            return $ either (\e -> StepKeep (Just e)) StepSolved r
+        ResolveAll -> solveConcrete w
         CloseBoundary
             -- 无名且闭合：R1 递归构造字典（对应旧 concreteWs）。
-            | not (deferWanted w) -> do
-                r <- tryInfer (resolveWanted tenv w)
-                return $ either (\e -> StepKeep (Just e)) StepSolved r
+            | not (deferWanted w) -> solveConcrete w
             -- 具名/自动名且闭合：旧 deferWanted 就把它们留作延迟（成为命名谓词），不进 R1。
             | isClosedType (wtdType w) -> return (StepKeep Nothing)
             -- 字面量 want / 具名 given / 与 given 同型：不进规则，留残差。
@@ -253,7 +254,12 @@ refineFrom wtd hs = case nub [n | (n, _, _) <- hs] of
     _ -> return wtd
 
 resolveWanted :: Checker m => TEnv -> Wanted -> m E'
-resolveWanted tenv = resolve []
+resolveWanted tenv w = fst <$> resolveDetailed tenv w
+
+-- Produce the trace alongside the exact expression used to fill the hole.
+-- This never performs a second search or changes candidate precedence.
+resolveDetailed :: Checker m => TEnv -> Wanted -> m (E',Evidence)
+resolveDetailed tenv = resolve []
     where
         resolve path wtd = do
             denv <- ask
@@ -290,7 +296,11 @@ resolveWanted tenv = resolve []
             let (name, predicates) = (fst predicates0, map (applyPred (effTypeSub st1)) (snd predicates0))
             args <- forM predicates $ \p -> resolve (target: path) wtd
                 { wtdType = predType p, wtdName = predName p, wtdBind = Nothing, wtdSearch = predSearchName p }
-            return $ foldl App (Var name) args 
+                `catchError` \(Located sp err) ->
+                    throwError (Located sp (ViaInstance target name err))
+            let required = apply (effTypeSub st1) target
+            return (foldl App (Var name) (map fst args),
+                    Evidence (wtdName wtd) required name False (map snd args))
 
         match = matchCandidate tenv
 

@@ -3,6 +3,7 @@ module Interp.TypeCheck
     ( typeChecker
     , typeOfExprWE
     , kindOf
+    , resolveQuery
     , programChecker
     , sccChecker
     , buildDEnv
@@ -57,6 +58,10 @@ sccChecker env bs = do
     let env' = applyTEnv ts env
         sms  = [(n, generalize env' [] (apply ts tp)) | (n, tp) <- zip ns tps]
     return (ts, M.fromList sms)
+
+resolveQuery :: Checker m => TEnv -> IFrame -> T' -> m Evidence
+resolveQuery env frame ty = snd <$> resolveDetailed env
+    (Wanted 0 ty [frame] Nothing Nothing Nothing Nothing False)
 
 programChecker :: Checker m => TEnv -> IFrame -> Program -> m CProgram
 programChecker outT outI p = withInferRollback $ do

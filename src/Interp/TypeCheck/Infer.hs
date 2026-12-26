@@ -64,8 +64,13 @@ typeChecker env e = do
 typeOfExprWE :: Checker m => TEnv -> IEnv -> E' -> m (S', Eff)
 typeOfExprWE outT outI e = withInferRollback $ typeOfExprWECore outT outI e
 
+-- A type annotation must still be checked, even when it wraps a single name.
+queryHead :: E' -> E'
+queryHead (At _ e) = queryHead e
+queryHead e = e
+
 typeOfExprWECore :: Checker m => TEnv -> IEnv -> E' -> m (S', Eff)
-typeOfExprWECore env ienv e = case stripAt e of
+typeOfExprWECore env ienv e = case queryHead e of
     -- `:t 名字` 问的是这个绑定本身，不是在写一个新表达式。走推断会把方案
     -- 实例化出的新鲜变量按 MR 默认成 Int/Float，多态 def 就被显示成单态
     -- （`h x = x + 1` 明明能 `h 2.5`，:t 却说 Int -> Int）。
@@ -75,7 +80,7 @@ typeOfExprWECore env ienv e = case stripAt e of
         r <- inferExpr env ienv e
         -- Inspecting a binding is not defining a wrapper around it: keep its
         -- public slots, including distinct explicitly named slots of one type.
-        let wanted = case stripAt e of
+        let wanted = case queryHead e of
                 Var _ -> [w { wtdBind = wtdName w } | w <- irWanted r]
                 _ -> irWanted r
         (sch, _) <- closeBinding True S.empty env (irType r) wanted (irExpr r) (irNow r)
@@ -96,7 +101,12 @@ inferExpr env ienv e = do
     -- 编辑器 hover：记录每个带 span 的节点的推断类型（原始类型变量，最后由
     -- programCheckerCore 用该批的最终替换统一 apply + normalizeT）。
     case e of
-        At sp _ -> modify (\s -> s { spanTypes = (sp, irType r2) : spanTypes s })
+        At sp inner -> modify $ \s -> s
+            { spanTypes = (sp, irType r2) : spanTypes s
+            , inspection = fmap (\info -> case inner of
+                Var n | Just sch <- M.lookup n env -> info
+                    { references = M.insert sp (n,sch) (references info) }
+                _ -> info) (inspection s) }
         _       -> return ()
     return r2
 
@@ -723,6 +733,12 @@ inferDictCall env ienv head0 ordinary dicts = do
             let expected' = apply (effTypeSub stD) expected
             u <- unify (actual, expected') `catchError` \(Located _ reason) ->
                 throwError $ Located (Just (daSpan d)) (DictArgMismatch (daName d) actual expected' reason)
+            let label = case stripAt (daExpr d) of
+                    Var v -> v
+                    DictCall h _ _ -> fromMaybe "<expression>" (dictHeadName h)
+                    _ -> "<expression>"
+            recordSelection (Just (daSpan d))
+                (Evidence (Just (daName d)) (apply u expected') label True [])
             tmp <- freshInternal "dict"
             return (compose u su0, ws <> irWanted rd,
                 M.insert (dsHole slot) (Var tmp) solved, bs <> [(tmp, irExpr rd)], unionEff  now (irNow rd))
@@ -1059,6 +1075,8 @@ constLitWant w = wtdLit w && case wtdType w of
 -- 字面量的具体类型没有实例时，仍报 NumericLitMismatch（保持文案）。
 litWantFail :: Wanted -> Located TypeError -> Located TypeError
 litWantFail w e@(Located sp err) = case (wtdLit w, err) of
+    (True, ViaInstance t n inner) -> case litWantFail w (Located sp inner) of
+        Located _ cause -> Located sp (ViaInstance t n cause)
     (True, NoImplicit _)       -> Located sp (NumericLitMismatch (litArg (wtdType w)))
     (True, AmbiguousImpType _) -> Located sp (NumericLitMismatch (litArg (wtdType w)))
     _ -> e

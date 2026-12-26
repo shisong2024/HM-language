@@ -46,6 +46,12 @@
     "configuration": {
       "title": "Interp",
       "properties": {
+        "interp.typeDisplay": {
+          "type": "string",
+          "enum": ["compact", "full", "debug"],
+          "default": "compact",
+          "description": "Hover type format. Full shows quantifiers and slot names. Debug shows compiler types."
+        },
         "interp.checkDelay": {
           "type": "number",
           "default": 450,

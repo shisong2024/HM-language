@@ -79,6 +79,10 @@ loop base s = do
         ":modules" -> showModules s >> loop base s
         ":reload" -> loop base =<< reloadAll base s
         src
+            | Just e <- T.stripPrefix ":info " src -> queryInfo s (T.strip e) >> loop base s
+            | Just e <- T.stripPrefix ":instances " src -> queryInstances s (T.strip e) >> loop base s
+            | Just e <- T.stripPrefix ":resolve " src -> queryResolve s (T.strip e) >> loop base s
+            | Just e <- T.stripPrefix ":explain " src -> queryExplain s (T.strip e) >> loop base s
             | Just e <- T.stripPrefix ":kind " src -> queryKind s e >> loop base s
             | Just e <- T.stripPrefix ":type-full " src -> queryFull s e >> loop base s
             | Just e <- T.stripPrefix ":t " src -> loop base =<< doTypeOf s e
@@ -200,11 +204,11 @@ checkTypesFile base path = do
                         Left msg -> emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
                                         ((Nothing, "E0100", msg) : impDiags)
                         Right (_syns, prs) -> do
-                            let (tcRes, _n) = runState
+                            let (tcRes, checkedState) = runState
                                     (runExceptT (runReaderT
                                         (programChecker (sTEnv s1) (sImp s1) prs)
                                         (sDEnv s1)))
-                                    (sNext s1)
+                                    ((sNext s1) { inspection = Just emptyInspection })
                             case tcRes of
                                 Left terr ->
                                     let (msp, code, dmsg) = diagOfLocated content terr
@@ -223,8 +227,9 @@ checkTypesFile base path = do
                                                 _ -> []
                                             , Just (TyDef _ sch) <- [M.lookup i (cTypes checked)]
                                             ]
-                                    emitCheckJson content defsList
-                                        (symbolsOf s1 (Just checked)) (Just checked) impDiags
+                                    TIO.putStrLn $ renderCheckJson
+                                        (maybe emptyInspection id (inspection checkedState))
+                                        content defsList (symbolsOf s1 (Just checked)) impDiags (Just checked)
 
 -- | 逐条扫 import 语句：返回 (起始行号, 语句文本, 结束行号)。
 -- 支持跨行：括号没配平就继续吃下一行（`import M (a,` / `  b) unqualified`，
@@ -357,7 +362,7 @@ stripOwnPos msg = case T.lines msg of
 emitCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, S')] -> Maybe CProgram
               -> [Diagnostic] -> IO ()
 emitCheckJson content defsList symbolsList mc extraDiags =
-    TIO.putStrLn (renderCheckJson content defsList symbolsList extraDiags mc)
+    TIO.putStrLn (renderCheckJson emptyInspection content defsList symbolsList extraDiags mc)
 
 -- | 本文件可见的所有名字及其泛化 scheme：本文件定义（含构造子/操作）覆盖
 -- prelude / import 的同名条目，供 hover 显示“定义处泛化类型”。
@@ -392,11 +397,12 @@ diagOfLocated content (Located msp err) =
         Nothing -> Nothing
     , diagnosticCode err, prettyTypeError err )
 
-renderCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, S')]
+renderCheckJson :: Inspection -> Text -> [(Int, Text, Text)] -> [(Text, S')]
                 -> [Diagnostic] -> Maybe CProgram -> Text
-renderCheckJson content defsList symbolsList extraDiags mc =
+renderCheckJson info content defsList symbolsList extraDiags mc =
        "{\"version\":2,\"types\":[" <> T.intercalate "," (map typeObj (maybe [] cSpanTypes mc)) <> "]"
     <> ",\"defs\":[" <> T.intercalate "," (map defObj defsList) <> "]"
+    <> ",\"resolutions\":[" <> T.intercalate "," (map selectionObj (M.toList (selections info))) <> "]"
     <> ",\"symbols\":[" <> T.intercalate "," (map symObj symbolsList) <> "]"
     <> ",\"diagnostics\":[" <> T.intercalate "," (map diagObj (extraDiags <> cDiags)) <> "]}"
   where
@@ -408,12 +414,25 @@ renderCheckJson content defsList symbolsList extraDiags mc =
             <> [ diagOfLocated content loc
                | (_, TyExpr (Left loc)) <- M.toList (cTypes cp) ]
 
-    typeObj (sp, t) =
+    global = M.fromList symbolsList
+    referenceName sp = case M.lookup sp (references info) of
+        Just (n,sch) | M.lookup n global == Just sch -> quote n
+        _ -> "null"
+    evidenceFields ev =
+        "\"slot\":" <> maybe "null" quote (evSlot ev)
+        <> ",\"required\":" <> quote (displayType (evRequired ev))
+        <> ",\"selected\":" <> quote (evSelected ev)
+        <> ",\"source\":" <> quote (if evExplicit ev then "explicit" else "automatic")
+        <> ",\"children\":[" <> T.intercalate ","
+            ["{" <> evidenceFields child <> "}" | child <- evChildren ev] <> "]"
+    selectionObj ((sp,_),ev) = position sp <> "," <> evidenceFields ev <> "}"
+    position sp =
         let (sl, sc) = spanStart sp
             (el0, ec0) = spanEnd sp
             (el, ec) = trimSpanEnd content sl sc el0 ec0
         in "{\"sl\":" <> int sl <> ",\"sc\":" <> int sc
            <> ",\"el\":" <> int el <> ",\"ec\":" <> int ec
+    typeObj (sp,t) = position sp <> ",\"symbol\":" <> referenceName sp
            <> ",\"t\":" <> quote (prettyT' t)
            <> ",\"display\":" <> quote (compact (schemeView (Forall S.empty [] t))) <> "}"
 
@@ -600,6 +619,63 @@ queryKind s text = TIO.putStrLn $ case queryType s text of
         Left e -> prettyTypeError e
         Right k -> T.strip text <> " : " <> prettyKind k
 
+displayType :: T' -> Text
+displayType t = compact (schemeView (Forall S.empty [] t))
+
+showEvidence :: Text -> Evidence -> Text
+showEvidence indent ev =
+    indent <> maybe "" (<> " = ") (evSlot ev) <> evSelected ev <> " : " <> displayType (evRequired ev)
+    <> (if evExplicit ev then " (explicit)" else " (automatic)")
+    <> T.concat ["\n" <> showEvidence (indent <> "  ") child | child <- evChildren ev]
+
+queryInfo :: Session -> Text -> IO ()
+queryInfo s n = case lookup n (symbolsOf s Nothing) of
+    Nothing -> queryKind s n
+    Just sch -> do
+        let view = schemeView sch
+        TIO.putStrLn (n <> " :: " <> detailed view)
+        forM_ (slots view) $ \(k,t,auto) ->
+            TIO.putStrLn ("  @{" <> k <> " = ...} : " <> t <> if auto then " (generated name)" else "")
+
+queryInstances :: Session -> Text -> IO ()
+queryInstances s text = case queryType s text of
+    Right (TCon name []) -> do
+        let hits = [n <> " :: " <> detailed (schemeView sch) | n <- sImp s
+                   , Just sch <- [M.lookup n (sTEnv s)], TCon h _ <- [sType sch], h == name]
+        TIO.putStrLn (if null hits then "(no visible instances)" else T.intercalate "\n" hits)
+    Left err -> TIO.putStrLn err
+    _ -> TIO.putStrLn "Expected a constructor such as Show."
+
+queryResolve :: Session -> Text -> IO ()
+queryResolve s text = TIO.putStrLn $ either id id $ do
+    ty <- queryType s text
+    unless (null (varOrder ty)) (Left "Expected a closed type such as Show Int.")
+    case kindOf (sDEnv s) ty of
+        Left err -> Left (prettyTypeError err)
+        Right k -> unless (k == Star) (Left "Expected a fully applied type.")
+    case fst (runState (runExceptT (runReaderT
+            (resolveQuery (sTEnv s) (sImp s) ty) (sDEnv s))) (sNext s)) of
+        Left (Located _ err) -> Left (prettyTypeError err)
+        Right ev -> Right (showEvidence "" ev)
+
+queryExplain :: Session -> Text -> IO ()
+queryExplain s text = TIO.putStrLn $ either id id $ do
+    let tabs = Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)
+    expr <- runWith tabs (T.dropWhileEnd (== ';') text)
+    (_,prs) <- expandProgram (sSyns s)
+        [renameTypeRefStmt (sBare s) (resolveAliasStmt (sessionAliasMap s) (StmtExpr expr))]
+    let (result,st) = runState (runExceptT (runReaderT
+            (programChecker (sTEnv s) (sImp s) prs) (sDEnv s)))
+            ((sNext s) { inspection = Just emptyInspection })
+        failure = Left . prettyTypeErrorWith (sBatch s) text
+    case result of
+        Left err -> failure err
+        Right cp -> case M.elems (cTypes cp) of
+            [TyExpr (Left err)] -> failure err
+            [TyExpr (Right ty)] -> Right $ T.intercalate "\n" $
+                displayType ty : map (showEvidence "  ") (maybe [] (M.elems . selections) (inspection st))
+            _ -> Left "Expected an expression."
+
 queryFull :: Session -> Text -> IO ()
 queryFull s text = TIO.putStrLn $ either id id $ do
     let tabs = Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)
@@ -607,13 +683,18 @@ queryFull s text = TIO.putStrLn $ either id id $ do
     (_,prs) <- expandProgram (sSyns s)
         [renameTypeRefStmt (sBare s) (resolveAliasStmt (sessionAliasMap s) (StmtExpr expr))]
     case prs of
-        [StmtExpr expr'] | Var n <- stripAt expr', Just sch <- M.lookup n (sTEnv s) -> Right (detailed (schemeView sch))
+        [StmtExpr expr'] | Just n <- bareName expr', Just sch <- M.lookup n (sTEnv s), any (< 0) (sVars sch) -> Right (detailed (schemeView sch))
         [StmtExpr e] -> case fst (runState (runExceptT (runReaderT
                 (typeOfExprWE (sTEnv s) [sImp s] e) (sDEnv s))) (sNext s)) of
             Left err -> Left (prettyTypeErrorWith (sBatch s) text err)
             Right (sch,now) -> Right (detailed (schemeView sch) <>
                 if now == emptyEff then "" else "\nEffects: " <> prettyEff now)
         _ -> Left "Expected an expression."
+
+  where
+    bareName (At _ e) = bareName e
+    bareName (Var n) = Just n
+    bareName _ = Nothing
 
 doTypeOf :: Session -> Text -> IO Session
 doTypeOf s e = case runWith (Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)) (T.dropWhileEnd (== ';') (T.strip e)) of
@@ -1413,6 +1494,10 @@ help :: IO ()
 help = mapM_ TIO.putStrLn
     [ "Commands:"
     , "  :help          show this help"
+    , "  :info <name>   show scheme and implicit slots"
+    , "  :instances <constructor>   list visible candidates"
+    , "  :resolve <closed type>   explain dictionary search"
+    , "  :explain <expr>   check without evaluating and show selections"
     , "  :kind <type>   inspect a constructor or application"
     , "  :type-full <expr>   show quantifiers and implicit slots"
     , "  :t <expr>      only do type check"

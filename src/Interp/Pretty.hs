@@ -147,6 +147,7 @@ prettyT' = printT' . normalizeT
 -- Stable checker categories. Context notes never change the primary code.
 diagnosticCode :: TypeError -> Text
 diagnosticCode = \case
+    ViaInstance _ _ e -> diagnosticCode e
     WithNote _ e -> diagnosticCode e
     CalleeNote _ _ e -> diagnosticCode e
     TypeMismatch {} -> "E0102"
@@ -215,6 +216,7 @@ prettyTypeError = \case
     CalleeNotChecked n ->
         tick n <> " has no type because its definition did not check, so this "
             <> "expression was not checked either."
+    ViaInstance t n e -> prettyTypeError e <> "\n  required by " <> prettyT' t <> " via " <> tick n
     NoImplicit t ->
         "No implicit value of type " <> prettyT' t <> " is available."
     AmbiguousImp t names ->

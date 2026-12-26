@@ -1,0 +1,71 @@
+"""Exercise the editor protocol and REPL against a built interpreter."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+
+
+def run(*args, stdin=""):
+    return subprocess.run([exe, *args], input=stdin, text=True, encoding="utf-8",
+                          capture_output=True, timeout=60, check=True).stdout
+
+
+defs = '''def renderPair x y = (show x, show y);
+def custom = Show { show' = lambda x -> "custom" } :: Show Int;
+'''
+with tempfile.TemporaryDirectory(dir=".") as tmp:
+    path = Path(tmp).resolve().relative_to(Path.cwd()) / "probe.itr"
+    path.write_text(defs + '''renderPair @{show0 = custom} 1 2;
+show [Just 1];
+data Ticket = Ticket Int;
+show [Just (Ticket 1)];
+def local map = map 1;
+''', encoding="utf-8")
+    doc = json.loads(run("--check-json", str(path)))
+    assert doc["version"] == 2
+    sym = next(s for s in doc["symbols"] if s["name"] == "renderPair")
+    assert [s["name"] for s in sym["slots"]] == ["show0", "show1"], sym
+    assert "show0" in sym["full"] and "show0" not in sym["display"], sym
+    assert any(t["sl"] == 7 and t["sc"] == 17 and t["symbol"] is None for t in doc["types"])
+    assert any(t["symbol"] == "renderPair" for t in doc["types"])
+    evs = doc["resolutions"]
+    assert {(r["slot"], r["selected"], r["source"]) for r in evs if r["sl"] == 3} == {
+        ("show0", "custom", "explicit"), ("show1", "showInt", "automatic")}
+    tree = next(r for r in evs if r["sl"] == 4)
+    for name in ["showList", "showMaybe", "showInt"]:
+        assert tree["selected"] == name, tree
+        tree = next(iter(tree["children"]), None)
+    assert tree is None
+    err, = doc["diagnostics"]
+    assert (err["sl"], err["code"], err["severity"]) == (6, "E0301", "error"), err
+    assert all(x in err["msg"] for x in ["Show Ticket", "showList", "showMaybe"]), err
+    path.write_text('import Container.Functor as F;\ndef bad (x :: F.Functor Int) = x;\n')
+    kind, = json.loads(run("--check-types", str(path)))["diagnostics"]
+    assert kind["code"] == "E0201" and "got Type" in kind["msg"], kind
+
+out = run(stdin='''import Container.Functor as F;
+:kind F.Functor
+:type-full F.Functor
+:instances Show
+:resolve Show [Maybe Int]
+:resolve Show a
+:explain putStrLn "SHOULD_NOT_RUN"
+''' + defs + ''':info renderPair
+:explain renderPair @{show0 = custom} 1 2
+renderPair @{show0 = custom} 1 2;
+show @{s = showList @{show0 = custom}} [1,2];
+show [1,2];
+:q
+''')
+for part in ["(Type -> Type) -> Type", "forall f. (forall a b. (a -> b) -> f a -> f b)",
+             "showList :: forall", "show0 = showMaybe", "show0 = showInt", "closed type",
+             "@{show1 = ...}", "show0 = custom : Show Int (explicit)",
+             'Value: ("custom", "2")', 'Value: "[custom,custom]"', 'Value: "[1,2]"']:
+    assert part in out, (part, out)
+assert "SHOULD_NOT_RUN" not in out
+out = run(stdin=":type-full id :: Int -> Int\n:t id :: Bool\n:q\n")
+assert "Int -> Int" in out and "Type Error" in out, out
+print("PASS editor JSON, scoped types, kind errors, resolution trees, explicit slots and REPL")

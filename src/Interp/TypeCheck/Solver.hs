@@ -21,6 +21,12 @@ import Data.Maybe (isJust)
 import Interp.TypeCheck.Declarations (checkTypeCons)
 import Data.List (nub)
 
+recordSelection :: MonadState Counter m => Maybe Span -> Evidence -> m ()
+recordSelection Nothing _ = pure ()
+recordSelection (Just sp) evidence = modify $ \st -> st
+    { inspection = fmap (\info -> info { selections =
+        M.insert (sp,evSlot evidence) evidence (selections info) }) (inspection st) }
+
 fresh :: MonadState Counter m => m T'
 fresh = TVar <$> freshHole
 

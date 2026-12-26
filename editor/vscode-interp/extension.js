@@ -171,7 +171,7 @@ function runCheck(filePath, text, dirty) {
   });
 }
 
-const cache = new Map(); // uri -> { version, data }
+const cache = new Map(); // uri -> { version, promise }
 
 function publishDiagnostics(document, data) {
   if (!data || !Array.isArray(data.diagnostics)) { DIAG.delete(document.uri); return; }
@@ -256,7 +256,7 @@ function contains(t, line, col) {
   const s = [t.sl, t.sc];
   const e = [t.el, t.ec];
   const le = (a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1]);
-  return le(s, [line, col]) && le([line, col], e);
+  return le(s, [line, col]) && !le(e, [line, col]);
 }
 
 function size(t) {
@@ -287,64 +287,74 @@ function defAt(document, defs, position) {
   const col = position.character;
   if (col < start || col >= end) return null;
   for (const d of defs) {
-    if (d.line === lineNo) {
-      return { t: d.t, sl: lineNo, sc: start + 1, el: lineNo, ec: end + 1 };
+    if (d.line === lineNo && d.name === m[1].replace(/^\(|\)$/g, "")) {
+      return { name: d.name, t: d.t, sl: lineNo, sc: start + 1, el: lineNo, ec: end + 1 };
     }
   }
   return null;
 }
 
-function hoverFor(typeText, def, sl, sc, el, ec) {
-  const md = new vscode.MarkdownString();
-  const showDef = !!(def && def.t && def.t !== typeText);
-  md.appendMarkdown('**类型**' + (showDef ? '（此处实例化）' : '') +
-    '\n\n```interp\n' + typeText + '\n```');
-  if (showDef) {
-    md.appendMarkdown('\n\n**定义 `' + def.name + '`（泛化）**\n\n```interp\n' + def.t + '\n```');
-  }
-  return new vscode.Hover(md, new vscode.Range(sl - 1, sc - 1, el - 1, ec - 1));
+function display(item, mode) {
+  if (mode === 'debug') return item.t;
+  return (mode === 'full' && item.full) || item.display || item.t;
 }
 
-// 光标所在标识符 → 可见名字的泛化 scheme（symbols 含 prelude / import / 本文件；
-// 按名字匹配，无局部遮蔽解析，同名局部变量会误配）。
-function symbolSchemeAt(document, data, position) {
+function treeLines(ev, prefix = '') {
+  const slot = ev.slot ? ev.slot + ' = ' : '';
+  const source = ev.source === 'explicit' ? '显式' : '自动';
+  return [prefix + slot + ev.selected + ' : ' + ev.required + ' (' + source + ')',
+    ...(ev.children || []).flatMap(child => treeLines(child, prefix + '  '))];
+}
+
+function hoverFor(item, sym, range, selected) {
+  const md = new vscode.MarkdownString();
+  const mode = config().get('typeDisplay', 'compact');
+  const block = (title, body) => {
+    md.appendMarkdown('**' + title + '**\n\n');
+    md.appendCodeblock(body, 'interp');
+  };
+  const type = display(item, mode);
+  block('类型', type);
+  if (sym && display(sym, mode) !== type) block('定义处类型', display(sym, mode));
+  if (sym && sym.slots && sym.slots.length) {
+    block('隐式参数', sym.slots.map(s =>
+      '@{' + s.name + ' = ...} : ' + s.type + (s.automatic ? ' (自动命名)' : '')).join('\n'));
+  }
+  if (selected.length) block('此处的实例', selected.flatMap(ev => treeLines(ev)).join('\n'));
+  return new vscode.Hover(md, range);
+}
+
+function symbolSchemeAt(document, data, position, t) {
+  const find = name => (data.symbols || []).find(s => s.name === name) ||
+    (data.defs || []).find(s => s.name === name);
+  // A null reference is intentional, e.g. a parameter shadowing a global.
+  if (t && 'symbol' in t) return t.symbol ? find(t.symbol) : null;
   const range = document.getWordRangeAtPosition(position);
   if (!range) return null;
   const word = document.getText(range);
-  if (!word) return null;
-  const find = (nm) =>
-    (Array.isArray(data.symbols) ? data.symbols.find((s) => s.name === nm) : null) ||
-    (Array.isArray(data.defs) ? data.defs.find((s) => s.name === nm) : null);
-  let hit = find(word);
-  if (hit) return hit;
-  // 限定名 M.name：光标前紧邻 “大写别名.” → 用 “M.name” 再查（区分于 r.name 字段访问）。
-  const lineText = document.lineAt(position.line).text;
-  const before = lineText.slice(0, range.start.character);
-  const m = /([A-Z][A-Za-z0-9_']*)\.$/.exec(before);
-  if (m) {
-    hit = find(m[1] + '.' + word);
-    if (hit) return hit;
-  }
-  return null;
+  // Preserve constructor hovers in declarations without guessing local bindings.
+  if (data.version >= 2 && !/^[A-Z]/.test(word)) return null;
+  const before = document.lineAt(position.line).text.slice(0, range.start.character);
+  const alias = /([A-Z][A-Za-z0-9_']*)\.$/.exec(before);
+  if (alias) return find(alias[1] + '.' + word);
+  return before.endsWith('.') ? null : find(word);
 }
 
 async function provideHover(document, position) {
   if (inComment(document, position)) return null;
   const data = await check(document, false);
   if (!data) return null;
-  const sym = symbolSchemeAt(document, data, position);
-  if (Array.isArray(data.types)) {
-    const t = typeAt(data.types, position);
-    if (t) return hoverFor(t.t, sym, t.sl, t.sc, t.el, t.ec);
-  }
-  const d = defAt(document, data.defs, position);
-  if (d) return hoverFor(d.t, null, d.sl, d.sc, d.el, d.ec);
-  // 没有表达式类型（例如语法错/无 span），但名字可见 → 只显示泛化 scheme。
-  if (sym) {
-    const md = new vscode.MarkdownString('**类型**\n\n```interp\n' + sym.t + '\n```');
-    return new vscode.Hover(md, document.getWordRangeAtPosition(position));
-  }
-  return null;
+  const t = typeAt(data.types || [], position);
+  const d = !t && defAt(document, data.defs, position);
+  const sym = d ? (data.symbols || []).find(s => s.name === d.name) :
+    symbolSchemeAt(document, data, position, t);
+  const selected = (data.resolutions || []).filter(r =>
+    contains(r, position.line + 1, position.character + 1));
+  const loc = t || d || selected[0];
+  if (!loc && !sym) return null;
+  const range = loc ? new vscode.Range(loc.sl - 1, loc.sc - 1, loc.el - 1, loc.ec - 1)
+    : document.getWordRangeAtPosition(position);
+  return hoverFor(t || sym || d || { t: loc.required }, sym, range, selected);
 }
 
 /* ---------------- activate ---------------- */
