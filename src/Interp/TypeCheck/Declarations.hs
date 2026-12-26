@@ -14,7 +14,7 @@ import qualified Data.Map as M
 import qualified Data.Set as S
 
 import Control.Monad.Reader (MonadReader (ask))
-import Interp.Parser (dataDeclsOf)
+import Interp.Parser (dataDeclsOf, strayTvs)
 import Interp.TypeCheck.Common
 
 typeCtorArity :: DEnv -> Text -> Maybe Int
@@ -106,7 +106,7 @@ ctorInfo d args = let tvs = S.fromList [0..length (dParams d) - 1] in CtorInfo
 
 ctorSchemes :: DataDecl -> TEnv
 ctorSchemes d = M.fromList
-    [ (c, Forall (ciTvs ci) [] (foldr pureFunc (ciRes ci) (ciArgs ci)))
+    [ (c, Forall (ciTvs ci <> S.fromList (concatMap strayTvs args)) [] (foldr pureFunc (ciRes ci) (ciArgs ci)))
     | (c, args) <- dCtors d, let ci = ctorInfo d args]
 
 checkDataDecls :: (MonadReader DEnv m, MonadError (Located TypeError) m) => [DataDecl] -> m ()

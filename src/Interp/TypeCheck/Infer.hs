@@ -69,7 +69,7 @@ typeOfExprWECore env ienv e = case stripAt e of
     -- `:t 名字` 问的是这个绑定本身，不是在写一个新表达式。走推断会把方案
     -- 实例化出的新鲜变量按 MR 默认成 Int/Float，多态 def 就被显示成单态
     -- （`h x = x + 1` 明明能 `h 2.5`，:t 却说 Int -> Int）。
-    Var n | Just sch <- M.lookup n env ->
+    Var n | Just sch <- M.lookup n env, S.null (S.filter (< 0) (sVars sch)) ->
         get >>= \st -> return (sch, resolveEff st (sInitEff sch))
     _ -> do
         r <- inferExpr env ienv e
@@ -85,7 +85,11 @@ typeOfExprWECore env ienv e = case stripAt e of
 
 inferExpr :: Checker m => TEnv -> IEnv -> E' -> m InferRes
 inferExpr env ienv e = do
-    r <- inferExprCore env ienv e
+    denv <- ask
+    r <- case e of
+        At {} -> inferExprCore env ienv e
+        _ | Just (n,ci,args) <- methodConstructor denv e -> inferMethods env ienv n ci args
+        _ -> inferExprCore env ienv e
     r1 <- resolveFieldWanted r
     (u, now) <- normalizeEff (irNow r1)
     let r2 = (applyInfer u r1) { irNow = applyEff u now }
@@ -95,6 +99,54 @@ inferExpr env ienv e = do
         At sp _ -> modify (\s -> s { spanTypes = (sp, irType r2) : spanTypes s })
         _       -> return ()
     return r2
+
+-- R1: forall is confined to an ability field. Never put a polymorphic
+-- constructor argument into ordinary HM unification. Open all fields against
+-- distinct skolems, sharing only the ability parameters across fields.
+methodConstructor :: DEnv -> E' -> Maybe (Text, CtorInfo, [E'])
+methodConstructor denv = collect []
+  where
+    collect args (At _ ex) = collect args ex
+    collect args (App f x) = collect (x:args) f
+    collect args (Var n) = do
+        ci <- M.lookup n (denvCtors denv)
+        if any (not . null . methodVars) (ciArgs ci)
+            then Just (n,ci,args) else Nothing
+    collect _ _ = Nothing
+
+inferMethods :: Checker m => TEnv -> IEnv -> Text -> CtorInfo -> [E'] -> m InferRes
+inferMethods env ienv n ci args = withNote ("in polymorphic constructor " <> tick n) $ do
+    unless (length args == length (ciArgs ci)) $
+        fieldReject Nothing "a polymorphic ability constructor must be fully applied"
+    unless (M.member n env) $ throwError (Located Nothing (UnboundVar n))
+    params <- mapM (const fresh) (S.toList (ciTvs ci))
+    let outer = M.fromList (zip (S.toList (ciTvs ci)) params)
+    (sub,ws,es,now) <- foldM (field outer) (M.empty,[],[],emptyEff) (zip (ciArgs ci) args)
+    pure (InferRes sub (map (applyWanted sub) ws) (apply sub (apply outer (ciRes ci)))
+        (foldl App (Var n) (reverse es)) (applyEff sub now))
+  where
+    field outer (su,ws,es,now) (ty,arg) = do
+        rigid <- forM (methodVars ty) $ \i -> do
+            name <- freshInternal "method"
+            pure (i,TCon name [])
+        let names = S.fromList [name | (_,TCon name []) <- rigid]
+            expected = apply (M.union (M.fromList rigid) outer) ty
+        r <- inferExpr (applyTEnv su env) ienv arg
+        let s = compose (irSub r) su
+        u <- compatible (apply s (irType r)) (apply s expected)
+            `catchError` (throwError . locAt arg)
+        let result = compose u s
+            wants = ws <> irWanted r
+        unless (null rigid) $ do
+            st <- get
+            let zonk = freezeType st . apply result
+                outside = M.elems outer <> map TVar (S.toList (ftvTEnv env))
+                          <> map wtdType wants
+            when (any (rigidEscapes names . zonk) outside) $
+                fieldReject (outerSpan arg) "method variable escapes its field"
+            unless (resolveEff st (applyEff result (irNow r)) == emptyEff) $
+                fieldReject (outerSpan arg) "polymorphic field initialization must be pure"
+        pure (result,wants,irExpr r:es,unionEff now (irNow r))
 
 inferExprCore :: Checker m => TEnv -> IEnv -> E' -> m InferRes
 inferExprCore env ienv e = case e of
@@ -486,7 +538,8 @@ resolveFieldWanted r = do
                 case M.lookup ctor (denvCtors denv) of
                     Nothing -> return (su, sols, solved)
                     Just ci -> do
-                        let ft = apply (M.fromList (zip [0 :: Int ..] args)) (ciArgs ci !! idx)
+                        fieldTy <- instantiateMethod (ciArgs ci !! idx)
+                        let ft = apply (M.fromList (zip [0 :: Int ..] args)) fieldTy
                         u <- unify (apply su outTy, ft)
                         gv <- freshInternal "g"
                         let su'  = compose u su
@@ -498,6 +551,8 @@ resolveFieldWanted r = do
                 case M.lookup ctor (denvCtors denv) of
                     Nothing -> return (su, sols, solved)
                     Just ci -> do
+                        unless (null (methodVars (ciArgs ci !! idx))) $
+                            fieldReject (wtdSpan w) "a polymorphic field cannot be updated via a generic setter"
                         let ft = apply (M.fromList (zip [0 :: Int ..] args)) (ciArgs ci !! idx)
                         u <- unify (apply su outTy, ft)
                         vv <- freshInternal "v"

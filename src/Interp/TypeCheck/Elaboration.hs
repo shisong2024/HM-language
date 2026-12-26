@@ -18,7 +18,7 @@ import qualified Data.Set as S
 
 import Interp.TypeCheck.Solver (freshHole, ftv, fresh, apply)
 import Interp.TypeCheck.Common
-import Interp.TypeCheck.Declarations (checkAbilityType)
+import Interp.TypeCheck.Declarations (checkAbilityType, checkJointKinds)
 import Interp.Pretty (tick)
 
 pureInfer :: E' -> T' -> InferRes
@@ -95,11 +95,14 @@ prepareDecl (Def n ps sg body) = do
     denv <- ask
     forM_ [(x, t) | ImplicitParam x t <- ps] $ \(x, t) ->
         withNote ("in implicit parameter " <> tick x) (checkAbilityType denv t)
+    withNote ("in the signature of " <> tick n) $
+        checkJointKinds denv ([t | ImplicitParam _ t <- ps] <>
+            [t | ExplicitParam _ (Just t) <- ps] <> maybe [] pure sg <> annotations body)
     let vars = S.toList $ S.filter (< 0) $ S.unions
             (maybe S.empty ftv sg
              : [ftv t | ImplicitParam _ t <- ps]
              <> [ftv t | ExplicitParam _ (Just t) <- ps]
-             <> annotationVars body)
+             <> map ftv (annotations body))
     freshVars <- mapM (const fresh) vars
     let su = M.fromList (zip vars freshVars)
         param = \case
@@ -107,13 +110,13 @@ prepareDecl (Def n ps sg body) = do
             ExplicitParam x mty -> ExplicitParam x (fmap (apply su) mty)
     return $ Def n (map param ps) (fmap (apply su) sg) (mapAnnotations (apply su) False body)
 
-annotationVars :: E' -> [Set TypeVar]
-annotationVars = \case
-    AnnT e t -> ftv t: annotationVars e
-    Let _ _ body -> annotationVars body
-    StrictLet _ _ body -> annotationVars body
-    Handle b _ ts _ rb os -> map ftv ts <> concatMap annotationVars (b: rb: [e | (_, _, _, e) <- os])
-    e -> concatMap annotationVars (exprChildren e)
+annotations :: E' -> [T']
+annotations = \case
+    AnnT e t -> t: annotations e
+    Let _ _ body -> annotations body
+    StrictLet _ _ body -> annotations body
+    Handle b _ ts _ rb os -> ts <> concatMap annotations (b: rb: [e | (_, _, _, e) <- os])
+    e -> concatMap annotations (exprChildren e)
 
 exprChildren :: E' -> [E']
 exprChildren = \case

@@ -130,6 +130,7 @@ printT' = go False
 -- | 显示层短名：`Data.Set.Set` → `Set`。内部合成名（`$` 前缀）原样保留。
 shortName :: Text -> Text
 shortName n
+    | Just i <- T.stripPrefix "$method@" n = "rigid" <> i
     | "$" `T.isPrefixOf` n = n
     | otherwise = case T.splitOn "." n of
         []     -> n
@@ -216,6 +217,7 @@ prettyTypeError = \case
     DeclRoleChanged n -> "Cannot change " <> tick n <> " between data and ability in a live scope."
     HandleError msg -> "Handler/effect error: " <> msg
     FieldError msg -> "Field error: " <> msg
+    KindError msg -> "Kind error: " <> msg
     InstanceFixpointNotConverged names ->
         "Implicit instances and definitions did not reach a stable interface within the round budget"
         <> (if null names then "" else
@@ -366,12 +368,26 @@ printBatch src bn lprs tps vals perr =
                             | (c, sch) <- M.toAscList (ctorSchemes d) ]
             StmtAbility d -> "ability " <> T.unwords (dName d: dParams d) <> "\n"
                 <> T.concat [ "  " <> c <> fieldNames d c <> " : "
-                              <> (\(Forall _ _ t) -> prettyT' t) sch <> "\n"
+                              <> abilityConstructor d c sch <> "\n"
                             | (c, sch) <- M.toAscList (ctorSchemes d) ]
             StmtEff n -> "effect " <> n <>"\n"
             StmtOperations d -> "effect " <> edName d <> " " <> T.unwords (edParams d) <> "\n"
             StmtType n ps t -> "type " <> T.unwords (n : ps) <> " = " <> prettyT' t <> "\n"
             StmtInfix n fx -> fixityTxt n fx <> "\n"
+
+        abilityConstructor d c (Forall _ _ ty) = case lookup c (dCtors d) of
+            Just args | any (any (< 0) . varOrder) args ->
+                let arity = length (dParams d)
+                    render t =
+                        let vs = dedup (filter (< 0) (varOrder t))
+                            ren = M.fromList (zip vs [arity..])
+                            names = T.unwords [printT' (TVar (ren M.! v)) | v <- vs]
+                            body = printT' (renumberT ren t)
+                        in if null vs then "(" <> body <> ")"
+                           else "(forall " <> names <> ". " <> body <> ")"
+                in T.intercalate " -> " (map render args ++
+                    [printT' (TCon (dName d) (map TVar [0..arity-1]))])
+            _ -> prettyT' ty
 
         implicitDef :: Text -> Int -> Text
         implicitDef n i = "implicit def " <> n <> case M.lookup i tps of

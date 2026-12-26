@@ -628,3 +628,12 @@ alphaTypeKey t = show (renT rn t)
 wantedKey :: Wanted -> (Bool, String, Maybe Text, Maybe Text)
 wantedKey w = (wtdLit w, alphaTypeKey (wtdType w), wtdName w, wtdSearch w)
 
+
+
+methodVars :: T' -> [TypeVar]
+methodVars = filter (< 0) . S.toList . ftv
+
+instantiateMethod :: MonadState Counter m => T' -> m T'
+instantiateMethod ty = do
+    sub <- mapM (\i -> do t <- fresh; pure (i,t)) (methodVars ty)
+    pure (apply (M.fromList sub) ty)

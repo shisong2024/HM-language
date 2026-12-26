@@ -311,6 +311,7 @@ data TypeError
     | DeclRoleChanged Text
     | HandleError Text
     | FieldError Text
+    | KindError Text
     -- | 实例/普通定义两层不动点在轮数预算内没稳定（DN-038）。
     | InstanceFixpointNotConverged [Text]
     deriving (Show, Eq)

@@ -411,6 +411,75 @@ main = do
 
 spec :: Spec
 spec = do
+  describe "H3R1" $ do
+    let functor = "ability Functor f = Functor { fmap' :: (a -> b) -> f a -> f b } derived;\n"
+        rejectAt i needle src = do
+            let msg = either id (stmtType i) (preludeState >>= (\s -> progRun s src))
+            msg `shouldSatisfy` T.isInfixOf needle
+        check src = do
+            [s] <- okStepsP [src]
+            return s
+    it "Compose, Fix, higher-order heads and partially applied constructors" $ do
+        st <- check $ T.unlines
+            [ "data Compose f g a = Compose (f (g a));"
+            , "data Fix f = Fix (f (Fix f));"
+            , "data Higher h f a = Higher (h f a) (f a);"
+            , "data Wrap f a = Wrap (f a);"
+            , "Higher (Wrap [true]) [false] :: Higher Wrap List Bool;"
+            , "Compose (Just [1,2]) :: Compose Maybe List Int;"
+            , "Wrap (Right true) :: Wrap (Either String) Bool;" ]
+        stmtType 4 st `shouldBe` "Higher Wrap List Bool"
+        stmtType 5 st `shouldBe` "Compose Maybe List Int"
+        stmtType 6 st `shouldBe` "Wrap (Either String) Bool"
+    it "one dictionary, independent method types and derived calls" $ do
+        st <- check $ functor <> T.unlines
+            [ "implicit def fm = Functor { fmap' = fmapMaybe } :: Functor Maybe;"
+            , "implicit def fl = Functor { fmap' = map } :: Functor List;"
+            , "def both {d :: Functor f} (xs :: f Int) (ys :: f Bool) = (d.fmap' (lambda x -> x > 0) xs, d.fmap' (lambda x -> if x then 1 else 0) ys);"
+            , "both (Just 42) (Just false);"
+            , "both [1,2] [true,false];"
+            , "fmap (lambda x -> x > 1) [1,2,3];" ]
+        stmtVal 5 st `shouldBe` "((Just true), (Just 0))"
+        stmtVal 6 st `shouldBe` "([true, true], [1, 0])"
+        stmtVal 7 st `shouldBe` "[false, true, true]"
+    it "explicit forall and separate field scopes" $ do
+        st <- check $ T.unlines
+            [ "ability Poly = Poly { one :: forall a. a -> a, two :: forall a. a -> a };"
+            , "def p = Poly { one = id, two = id };"
+            , "(p.one true, p.one 1, p.two [true]);" ]
+        stmtVal 2 st `shouldBe` "(true, 1, [true])"
+    it "keeps parameter kinds consistent across fields" $
+        rejectAt 0 "Kind error" "data Bad f a = Bad (f a) f;"
+    it "rejects an infinite kind" $
+        rejectAt 0 "infinite kind" "data Bad f = Bad (f f);"
+    it "rejects Functor Int" $
+        rejectAt 2 "Kind error" (functor <> "def bad (x :: Functor Int) = x;")
+    it "rejects a constructor with too many arguments remaining" $
+        rejectAt 2 "Kind error" (functor <> "def bad (x :: Functor Either) = x;")
+    it "shares kinds across argument annotations" $
+        rejectAt 0 "Kind error" "def bad (x :: f a) (y :: f) = x;"
+    it "rejects specialized methods" $
+        rejectAt 1 "Type mismatch" "ability P = P { run :: a -> a }; def p = P { run = lambda x -> true };"
+    it "rejects escaping skolems through captured parameters" $
+        rejectAt 1 "escapes" "ability P = P { run :: a -> a }; def p g = P { run = g };"
+    it "rejects bare constructors with polymorphic fields" $
+        rejectAt 1 "fully applied" "ability P = P { run :: a -> a }; def p = P;"
+    it "rejects a monomorphic record update" $
+        rejectAt 2 "Type mismatch" "ability P = P { run :: a -> a }; def p = P id; def bad = p { run = lambda x -> false };"
+    it "rejects effectful initialization" $
+        rejectAt 1 "initialization" "ability P = P { run :: a -> a }; def p = P (do { putStrLn \"bad\"; id });"
+    it "rejects generic updates of polymorphic fields" $
+        rejectAt 3 "generic setter" "ability P = P { run :: a -> a }; def p = P id; def update x y = x {run = y}; update p (lambda x -> true);"
+    it "rejects an integer-only fmap implementation" $
+        rejectAt 2 "escapes" (functor <> "def bad = Functor { fmap' = lambda f xs -> [f 1] } :: Functor List;")
+    it "accepts the unprimed Functor spelling across batches" $ do
+        [_,s] <- okStepsP
+            [ "ability Functor f = Functor { fmap :: (a -> b) -> f a -> f b };"
+            , "def d = Functor { fmap = fmapMaybe } :: Functor Maybe; (d.fmap id (Just true), d.fmap id (Just 1));" ]
+        stmtVal 1 s `shouldBe` "((Just true), (Just 1))"
+    it "does not leak implicit quantification into data" $
+        runProg "data Bad = Bad { op :: a -> a };" `shouldSatisfy` isLeft
+
 
   -------------------------------------------------------------------------
   describe "词法与空白" $ do

@@ -1,0 +1,11 @@
+module Container.Functor
+
+-- Keep the instances opt-in. The constructor fixes f, each use of fmap'
+-- independently instantiates its element types.
+ability Functor f = Functor {
+    fmap' :: forall a b. (a -> b) -> f a -> f b
+} derived;
+
+implicit def listFunctor = Functor { fmap' = map } :: Functor List;
+implicit def maybeFunctor = Functor { fmap' = fmapMaybe } :: Functor Maybe;
+implicit def eitherFunctor = Functor { fmap' = mapRight } :: Functor (Either e);

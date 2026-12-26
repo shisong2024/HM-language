@@ -721,10 +721,10 @@ parseDataCore sh = do
         _ -> return ()
     let vars = zip ps [0..]
     cs <- if sh then (do
-        fs <- fldBraces (string "::" <?> "::") (parseTypeWith vars)
+        fs <- fldBraces (string "::" <?> "::") (methodType vars)
         return [(n, map snd fs, map fst fs)]) <|> constructors vars
         else constructors vars
-    case [(c, i) | (c, args, _) <- cs, i <- concatMap strayTvs args] of
+    case [(c, i) | (c, args, _) <- cs, i <- concatMap strayTvs args, not sh] of
         [] -> return ()
         ((c, i): _) -> fail $ unpack (T.unwords
             ["constructor", c, "uses type variable", pack [chr (negate i)], "which is not a parameter of", n]
@@ -738,15 +738,32 @@ parseDataCore sh = do
         (M.fromList [(f, (c, i)) | (c, _, fs) <- cs, (i, f) <- zip [0 :: Int ..] fs]) der
     where
         constructors vars = lexeme (char '=' <?> "=")
-            *> sepBy1 (parseCtorDecl vars) (lexeme (char '|' <?> "|"))
+            *> sepBy1 (parseCtorDecl sh vars) (lexeme (char '|' <?> "|"))
 
 dups :: Eq a => [a] -> [a]
 dups xs = [x | (i, x) <- zip [0 :: Int ..] xs, x `elem` drop (i + 1) xs]
 
-parseCtorDecl :: [(Text, TypeVar)] -> Parser (Text, [T'], [Text])
-parseCtorDecl vars = do
+-- Only ability fields introduce local quantifiers. Declaration variables use
+-- nonnegative indices, method binders use negative indices local to one field.
+methodType :: [(Text, TypeVar)] -> Parser T'
+methodType vars = do
+    explicit <- optional (try (symbol "forall"))
+    case explicit of
+        Nothing -> parseTypeWith vars
+        Just _ -> do
+            names <- some varName
+            _ <- lexeme (char '.')
+            when (length (nub names) /= length names || any (`elem` map fst vars) names)
+                (fail "duplicate or shadowed method binder")
+            let locals = zip names [-1000,-1001..]
+            ty <- parseTypeWith (locals ++ vars)
+            when (any (> -1000) (strayTvs ty)) (fail "unbound method variable")
+            return ty
+
+parseCtorDecl :: Bool -> [(Text, TypeVar)] -> Parser (Text, [T'], [Text])
+parseCtorDecl ability vars = do
     n <- upperName
-    m <- optional (fldBraces (string "::" <?> "::") (parseTypeWith vars))
+    m <- optional (fldBraces (string "::" <?> "::") (if ability then methodType vars else parseTypeWith vars))
     case m of
         Just fs -> return (n, map snd fs, map fst fs)
         Nothing -> do
@@ -1090,7 +1107,7 @@ strayTvs = \case
     TVar i -> [i | i < 0]
     TList t -> strayTvs t
     TTuple ts -> concatMap strayTvs ts
-    TFunc a _ b -> strayTvs a <> strayTvs b
+    TFunc a e b -> strayTvs a <> strayTvs b <> concatMap strayTvs (concat (concat (M.elems (effParams e))))
     TApp h t -> strayTvs h <> strayTvs t
     TCon _ as -> concatMap strayTvs as
 

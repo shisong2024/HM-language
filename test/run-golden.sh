@@ -491,6 +491,15 @@ if command -v node >/dev/null 2>&1 && [ -f test/dupalias-clash.txt ] && [ -f tes
     fi
 fi
 
+# H3R1 requires both a successful process and matching output.
+if timeout 60 "$EXE" test/hkt.itr < /dev/null 2>&1 | tr -d '\r' |
+    sed -n '/===HKT-BEGIN===/,/===HKT-END===/p' | diff -u test/hkt.expected.txt -; then
+    echo "✓ H3R1 (List, Maybe, Either, Map, Seq)"
+else
+    echo "✗ H3R1 (test/hkt.itr)"
+    fail=1
+fi
+
 # JSON round-trip（test/parsejson.txt）：只比 BEGIN/END 之间的段落，避开 import 回显。
 if [ -f test/parsejson.txt ] && [ -f test/parsejson.expected.txt ]; then
     if diff -u test/parsejson.expected.txt \

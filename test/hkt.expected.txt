@@ -1,0 +1,7 @@
+===HKT-BEGIN===
+[Just false,Just true,Just true]
+(Just false,Just true)
+(Just true,Just 0)
+([true,true],[1,0])
+Right true
+===HKT-END===

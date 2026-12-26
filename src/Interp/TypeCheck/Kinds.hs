@@ -37,7 +37,7 @@ equate x y = do
     render Star = "Type"
     render (KVar _) = "_"
     render (KArr a b) = "(" <> render a <> " -> " <> render b <> ")"
-    bad msg = lift (Left (FieldError ("kind error: " <> msg)))
+    bad msg = lift (Left (KindError msg))
     bind i k | occurs i k = bad "infinite kind"
              | otherwise = modify' (\(j,s) -> (j,M.insert i k s))
     occurs i (KVar j) = i == j
@@ -62,7 +62,7 @@ infer names = go
         k <- case M.lookup n names of
             Just k -> pure k
             Nothing | n == "List" -> pure (KArr Star Star)
-                    | "$" `T.isPrefixOf` n -> pure Star
+                    | "$method@" `T.isPrefixOf` n || "$handlerRigid" `T.isPrefixOf` n -> pure Star
                     | otherwise -> lift (lift (Left (UnknownTypeCtor n)))
         foldM step k as
     go (TApp h a) = go h >>= (\k -> step k a)

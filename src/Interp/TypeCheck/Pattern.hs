@@ -49,10 +49,12 @@ patType = \case
         case denvCtors denv !? n of
             Nothing -> throwError $ Located Nothing $ UnknownCtor n
             Just ci -> do
+                -- Each projection/pattern opens its own method instance.
+                fields <- mapM instantiateMethod (ciArgs ci)
                 ftvs <- mapM (const fresh) (S.toList (ciTvs ci))
                 let sub   = M.fromList (zip (S.toList (ciTvs ci)) ftvs)
                     resT  = apply sub (ciRes ci)
-                    argTs = fmap (apply sub) (ciArgs ci)
+                    argTs = fmap (apply sub) fields
                 if length ps /= length argTs
                 then throwError $ Located Nothing $ CtorArityMisMatch n (length argTs) (length ps)
                 else do
