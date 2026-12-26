@@ -1,0 +1,2098 @@
+diff --git a/app/Main.hs b/app/Main.hs
+index 7dffb01..0f714b3 100644
+--- a/app/Main.hs
++++ b/app/Main.hs
+@@ -26,7 +26,7 @@ import Control.Monad.Except (runExceptT)
+ import Control.Monad.State (runState, StateT (runStateT))
+ import Control.Exception (try, IOException, SomeException, catch)
+ 
+-import System.IO (stdout, hFlush, isEOF, hSetBuffering, BufferMode (LineBuffering))
++import System.IO (stderr, stdout, hFlush, isEOF, hSetBuffering, BufferMode (LineBuffering))
+ import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
+ import System.IO.Unsafe (unsafePerformIO)
+ import Data.Time.Clock (UTCTime)
+@@ -46,7 +46,12 @@ main :: IO ()
+ main = do
+     setLocaleEncoding utf8
+     args <- getArgs
+-    base <- withPrelude initSession
++    let mode = case args of
++            ["--check-types", _] -> CheckOnly
++            ["--check-json", _]  -> CheckOnly
++            ["--check-server"]   -> CheckOnly
++            _                    -> Execute
++    base <- withPrelude mode initSession
+     case args of
+         ["--check-types", path] -> do
+             writeIORef moduleMemoOn True
+@@ -74,6 +79,12 @@ loop base s = do
+         ":modules" -> showModules s >> loop base s
+         ":reload" -> loop base =<< reloadAll base s
+         src
++            | Just e <- T.stripPrefix ":info " src -> queryInfo s (T.strip e) >> loop base s
++            | Just e <- T.stripPrefix ":instances " src -> queryInstances s (T.strip e) >> loop base s
++            | Just e <- T.stripPrefix ":resolve " src -> queryResolve s (T.strip e) >> loop base s
++            | Just e <- T.stripPrefix ":explain " src -> queryExplain s (T.strip e) >> loop base s
++            | Just e <- T.stripPrefix ":kind " src -> queryKind s e >> loop base s
++            | Just e <- T.stripPrefix ":type-full " src -> queryFull s e >> loop base s
+             | Just e <- T.stripPrefix ":t " src -> loop base =<< doTypeOf s e
+             | Just p <- T.stripPrefix ":load " src -> loop base =<< loadFile base s (T.unpack (T.strip p))
+             | Just a <- T.stripPrefix ":unimport " src ->
+@@ -90,7 +101,7 @@ runFile base path = do
+     -- DN-039：单次脚本运行是短命进程，模块缓存只在本次进程内生效（进程退出即弃），
+     -- 同一条 import 链上重复出现的模块只编译一次（Entry 仍带 mtime+size 校验）。
+     writeIORef moduleMemoOn True
+-    (_, ok) <- loadScript True base base path
++    (_, ok) <- loadScript Execute True base base path
+     unless ok $ exitWith (ExitFailure 1)
+ 
+ -- ============================================================
+@@ -107,6 +118,7 @@ data MemoEntry = MemoEntry
+     , meSize  :: Integer
+     , meDeps  :: [FilePath]          -- 直接依赖的规范路径（递归校验）
+     , meRef   :: ModuleRef
++    , meMode  :: LoadMode
+     , meView  :: Session
+     }
+ 
+@@ -155,7 +167,7 @@ checkServer base = do
+                 checkTypesFile base path
+                     `catch` \(e :: SomeException) ->
+                         emitCheckJson "" [] [] Nothing
+-                            [(Nothing, "check-server: " <> T.pack (show e))]
++                            [(Nothing, "E0901", "check-server: " <> T.pack (show e))]
+                 hFlush stdout
+                 go
+ 
+@@ -173,7 +185,7 @@ checkTypesFile base path = do
+     case src of
+         Left msg ->
+             emitCheckJson "" [] [] Nothing
+-                [(Just (1, 1, 1, 1), "Cannot read " <> T.pack path <> " : " <> msg)]
++                [(Just (1, 1, 1, 1), "E0501", "Cannot read " <> T.pack path <> " : " <> msg)]
+         Right content -> do
+             let parsedImps = [(i, l, parseImportLineText path l) | (i, l) <- importLinesWithNo content]
+             (s1, impDiags) <- loadImportsBestEffort base0 (dirOf path) parsedImps
+@@ -181,30 +193,30 @@ checkTypesFile base path = do
+                 Left perr ->
+                     let dspan = parseErrSpan perr
+                     in emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
+-                         ((dspan, "Parse Error:\n" <> stripOwnPos perr) : impDiags)
++                         ((dspan, "E0001", "Parse Error:\n" <> stripOwnPos perr) : impDiags)
+                 Right (_tb, lprs)
+                     | Just (d0, msg) <- checkBareClash [d | (_, _, Right d) <- parsedImps] (map snd lprs) ->
+                         emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
+-                            ((importSpanOfDecl parsedImps d0, msg) : impDiags)
++                            ((importSpanOfDecl parsedImps d0, "E0502", msg) : impDiags)
+                 Right (_tb, lprs) ->
+                     case expandProgram (sSyns s1)
+                             (map (renameTypeRefStmt (sBare s1) . resolveAliasStmt (sessionAliasMap s1) . snd) lprs) of
+                         Left msg -> emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
+-                                        ((Nothing, msg) : impDiags)
++                                        ((Nothing, "E0100", msg) : impDiags)
+                         Right (_syns, prs) -> do
+-                            let (tcRes, _n) = runState
++                            let (tcRes, checkedState) = runState
+                                     (runExceptT (runReaderT
+                                         (programChecker (sTEnv s1) (sImp s1) prs)
+                                         (sDEnv s1)))
+-                                    (sNext s1)
++                                    ((sNext s1) { inspection = Just emptyInspection })
+                             case tcRes of
+                                 Left terr ->
+-                                    let (msp, dmsg) = diagOfLocated content terr
++                                    let (msp, code, dmsg) = diagOfLocated content terr
+                                         msp' = case msp of
+                                             Just _  -> msp
+                                             Nothing -> secondDefSpan content lprs terr
+                                     in emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
+-                                        ((msp', dmsg) : impDiags)
++                                        ((msp', code, dmsg) : impDiags)
+                                 Right checked -> do
+                                     let defsList =
+                                             [ (line, n, prettyS' sch)
+@@ -215,8 +227,9 @@ checkTypesFile base path = do
+                                                 _ -> []
+                                             , Just (TyDef _ sch) <- [M.lookup i (cTypes checked)]
+                                             ]
+-                                    emitCheckJson content defsList
+-                                        (symbolsOf s1 (Just checked)) (Just checked) impDiags
++                                    TIO.putStrLn $ renderCheckJson
++                                        (maybe emptyInspection id (inspection checkedState))
++                                        content defsList (symbolsOf s1 (Just checked)) impDiags (Just checked)
+ 
+ -- | 逐条扫 import 语句：返回 (起始行号, 语句文本, 结束行号)。
+ -- 支持跨行：括号没配平就继续吃下一行（`import M (a,` / `  b) unqualified`，
+@@ -258,7 +271,7 @@ importLinesWithNo t = [(s, T.strip txt) | (s, txt, _) <- importSpans t]
+ -- | 尽力加载 import：失败的收集成诊断（定位到 import 行），成功的照常应用；
+ -- 坏一个 import 不再让整文件失去类型信息（B）。
+ loadImportsBestEffort :: Session -> FilePath -> [(Int, Text, Either Text ImportDecl)]
+-                      -> IO (Session, [(Maybe (Int, Int, Int, Int), Text)])
++                      -> IO (Session, [Diagnostic])
+ loadImportsBestEffort base dir = go base []
+   where
+     -- 诊断范围覆盖整条 import 语句（含跨行），红色波浪线不再缩成一个点。
+@@ -267,19 +280,19 @@ loadImportsBestEffort base dir = go base []
+         in Just (i, 1, i + length ls - 1, T.length (last ls) + 1)
+     go s acc [] = return (s, reverse acc)
+     go s acc ((i, txt, Left e) : rest) =
+-        go s ((atLine i txt, "Import Error: " <> e) : acc) rest
++        go s ((atLine i txt, "E0502", "Import Error: " <> e) : acc) rest
+     go s acc ((i, txt, Right d) : rest) = do
+         rr <- resolveImportDecl dir d
+         case rr of
+-            Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
++            Left err -> go s ((atLine i txt, "E0502", "Import Error: " <> err) : acc) rest
+             Right (disp, resolved) -> case checkImportTarget s d resolved of
+-                Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
++                Left err -> go s ((atLine i txt, "E0502", "Import Error: " <> err) : acc) rest
+                 Right () -> do
+-                    r <- loadModule False base [] (importAlias d) disp resolved
++                    r <- loadModule CheckOnly False base [] (importAlias d) disp resolved
+                     case r of
+-                        Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
++                        Left err -> go s ((atLine i txt, "E0502", "Import Error: " <> err) : acc) rest
+                         Right (ref, view) -> case applyLoaded True d s ref view of
+-                            Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
++                            Left err -> go s ((atLine i txt, "E0502", "Import Error: " <> err) : acc) rest
+                             Right s' -> go s' acc rest
+ 
+ -- | 按具体的 import 声明找那段语句的 4 元组范围。不能按别名找：DN-035 之后
+@@ -346,17 +359,17 @@ stripOwnPos msg = case T.lines msg of
+     (l0 : rest) | Just _ <- ownPos l0 -> T.unlines rest
+     _ -> msg
+ 
+-emitCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, Text)] -> Maybe CProgram
+-              -> [(Maybe (Int, Int, Int, Int), Text)] -> IO ()
++emitCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, S')] -> Maybe CProgram
++              -> [Diagnostic] -> IO ()
+ emitCheckJson content defsList symbolsList mc extraDiags =
+-    TIO.putStrLn (renderCheckJson content defsList symbolsList extraDiags mc)
++    TIO.putStrLn (renderCheckJson emptyInspection content defsList symbolsList extraDiags mc)
+ 
+ -- | 本文件可见的所有名字及其泛化 scheme：本文件定义（含构造子/操作）覆盖
+ -- prelude / import 的同名条目，供 hover 显示“定义处泛化类型”。
+-symbolsOf :: Session -> Maybe CProgram -> [(Text, Text)]
++symbolsOf :: Session -> Maybe CProgram -> [(Text, S')]
+ symbolsOf s mc =
+-    [ (n, prettyS' sch) | (n, sch) <- M.toList env, not (internalSym n) ]
+-    <> [ (mrAlias r <> T.drop (T.length (mrName r)) n, prettyS' sch)
++    [ (n, sch) | (n, sch) <- M.toList env, not (internalSym n) ]
++    <> [ (mrAlias r <> T.drop (T.length (mrName r)) n, sch)
+        | (_, r) <- M.toList (sImports s)
+        , mrAlias r /= mrName r
+        , not (T.null (mrName r))
+@@ -370,8 +383,10 @@ symbolsOf s mc =
+     -- 内部实现名不进 hover 的符号表（$fieldErr、#cons、$dictHint@… 等）；`$` 是用户算子，保留。
+     internalSym n = n /= "$" && (T.isPrefixOf "$" n || T.isPrefixOf "#" n)
+ 
++type Diagnostic = (Maybe (Int, Int, Int, Int), Text, Text)
++
+ -- | 把 Located TypeError 的 span 转成「裁过尾空白的 4 元组」诊断。
+-diagOfLocated :: Text -> Located TypeError -> (Maybe (Int, Int, Int, Int), Text)
++diagOfLocated :: Text -> Located TypeError -> Diagnostic
+ diagOfLocated content (Located msp err) =
+     ( case msp of
+         Just sp ->
+@@ -380,13 +395,14 @@ diagOfLocated content (Located msp err) =
+                 (d, e) = trimSpanEnd content a b d0 e0
+             in Just (a, b, d, e)
+         Nothing -> Nothing
+-    , prettyTypeError err )
++    , diagnosticCode err, prettyTypeError err )
+ 
+-renderCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, Text)]
+-                -> [(Maybe (Int, Int, Int, Int), Text)] -> Maybe CProgram -> Text
+-renderCheckJson content defsList symbolsList extraDiags mc =
+-       "{\"types\":[" <> T.intercalate "," (map typeObj (maybe [] cSpanTypes mc)) <> "]"
++renderCheckJson :: Inspection -> Text -> [(Int, Text, Text)] -> [(Text, S')]
++                -> [Diagnostic] -> Maybe CProgram -> Text
++renderCheckJson info content defsList symbolsList extraDiags mc =
++       "{\"version\":2,\"types\":[" <> T.intercalate "," (map typeObj (maybe [] cSpanTypes mc)) <> "]"
+     <> ",\"defs\":[" <> T.intercalate "," (map defObj defsList) <> "]"
++    <> ",\"resolutions\":[" <> T.intercalate "," (map selectionObj (M.toList (selections info))) <> "]"
+     <> ",\"symbols\":[" <> T.intercalate "," (map symObj symbolsList) <> "]"
+     <> ",\"diagnostics\":[" <> T.intercalate "," (map diagObj (extraDiags <> cDiags)) <> "]}"
+   where
+@@ -398,27 +414,50 @@ renderCheckJson content defsList symbolsList extraDiags mc =
+             <> [ diagOfLocated content loc
+                | (_, TyExpr (Left loc)) <- M.toList (cTypes cp) ]
+ 
+-    typeObj (sp, t) =
++    global = M.fromList symbolsList
++    referenceName sp = case M.lookup sp (references info) of
++        Just (n,sch) | M.lookup n global == Just sch -> quote n
++        _ -> "null"
++    evidenceFields ev =
++        "\"slot\":" <> maybe "null" quote (evSlot ev)
++        <> ",\"required\":" <> quote (displayType (evRequired ev))
++        <> ",\"selected\":" <> quote (evSelected ev)
++        <> ",\"source\":" <> quote (if evExplicit ev then "explicit" else "automatic")
++        <> ",\"children\":[" <> T.intercalate ","
++            ["{" <> evidenceFields child <> "}" | child <- evChildren ev] <> "]"
++    selectionObj ((sp,_),ev) = position sp <> "," <> evidenceFields ev <> "}"
++    position sp =
+         let (sl, sc) = spanStart sp
+             (el0, ec0) = spanEnd sp
+             (el, ec) = trimSpanEnd content sl sc el0 ec0
+         in "{\"sl\":" <> int sl <> ",\"sc\":" <> int sc
+            <> ",\"el\":" <> int el <> ",\"ec\":" <> int ec
+-           <> ",\"t\":\"" <> jsonEscape (prettyT' t) <> "\"}"
++    typeObj (sp,t) = position sp <> ",\"symbol\":" <> referenceName sp
++           <> ",\"t\":" <> quote (prettyT' t)
++           <> ",\"display\":" <> quote (compact (schemeView (Forall S.empty [] t))) <> "}"
+ 
+     defObj (ln, nm, ty) =
+         "{\"line\":" <> int ln <> ",\"name\":\"" <> jsonEscape nm
+         <> "\",\"t\":\"" <> jsonEscape ty <> "\"}"
+ 
+-    symObj (nm, ty) =
+-        "{\"name\":\"" <> jsonEscape nm <> "\",\"t\":\"" <> jsonEscape ty <> "\"}"
++    symObj (nm, sch) =
++        let view = schemeView sch
++            legacy = if any (< 0) (varOrder (sType sch)) then detailed view else prettyS' sch
++            slot (n,t,auto) = "{\"name\":" <> quote n <> ",\"type\":" <> quote t
++                       <> ",\"automatic\":" <> (if auto then "true" else "false") <> "}"
++        in "{\"name\":" <> quote nm <> ",\"t\":" <> quote legacy
++           <> ",\"display\":" <> quote (compact view) <> ",\"full\":" <> quote (detailed view)
++           <> ",\"slots\":[" <> T.intercalate "," (map slot (slots view)) <> "]}"
++
++    quote t = "\"" <> jsonEscape t <> "\""
+ 
+-    diagObj (mspan, msg) =
++    diagObj (mspan, code, msg) =
+         let (sl, sc, el, ec) = case mspan of
+                 Just s4 -> s4
+                 Nothing -> (1, 1, 1, 1)
+         in "{\"sl\":" <> int sl <> ",\"sc\":" <> int sc
+            <> ",\"el\":" <> int el <> ",\"ec\":" <> int ec
++           <> ",\"code\":\"" <> code <> "\",\"severity\":\"error\""
+            <> ",\"msg\":\"" <> jsonEscape msg <> "\"}"
+ 
+     int :: Int -> Text
+@@ -453,6 +492,60 @@ jsonEscape = T.concatMap esc
+     esc c    = T.singleton c
+ 
+ -- 批处理：类型检查 + 求值 + 提交。事务性由调用方保证（失败返回输入 session）。
++-- 检查模式连 Prelude 和传递依赖也只安装静态信息。loud 仅控制运行时回显。
++data LoadMode = CheckOnly | Execute deriving Eq
++
++report :: LoadMode -> Text -> IO ()
++report CheckOnly = TIO.hPutStrLn stderr
++report Execute = TIO.putStrLn
++
++loadBatch :: LoadMode -> Bool -> Session -> Text -> [(Int, Statement)] -> [(Int, Text)] -> IO (Session, Bool)
++loadBatch Execute = execBatch
++loadBatch CheckOnly = \_ ss src lprs _ -> case checkBatch ss src lprs of
++    Left msg -> report CheckOnly msg >> pure (ss, False)
++    Right s -> pure (s, True)
++
++checkBatch :: Session -> Text -> [(Int, Statement)] -> Either Text Session
++checkBatch ss src lprs = do
++    (syns, prs) <- expandProgram (sSyns ss)
++        (map (renameTypeRefStmt (sBare ss) . resolveAliasStmt (sessionAliasMap ss) . snd) lprs)
++    let denv = mergeDEnv (buildProgramDEnv prs) (sDEnv ss)
++        (result, n) = inferBatch ss prs
++        failAt = Left . prettyTypeErrorWith (sBatch ss) src
++        validate (TyDefFailed e) = failAt e
++        validate (TyExpr (Left e)) = failAt e
++        validate (TyDefSkipped _) = Left "skipped definition"
++        validate _ = Right ()
++    case result of
++        Left e -> failAt e
++        Right checked -> do
++            mapM_ validate (cTypes checked)
++            pure (installTypes syns prs denv checked n ss)
++
++inferBatch :: Session -> Program -> (Either (Located TypeError) CProgram, Counter)
++inferBatch ss prs = runState
++    (runExceptT (runReaderT (programChecker (sTEnv ss) (sImp ss) prs) (sDEnv ss))) (sNext ss)
++
++installTypes :: SynTable -> Program -> DEnv -> CProgram -> Counter -> Session -> Session
++installTypes pendingSyns prs denv checked n ss = ss
++    { sTEnv   = foldr M.delete (M.union nTEnv (sTEnv ss)) stale
++    , sEnv    = foldr M.delete (sEnv ss) stale
++    , sNext   = n
++    , sDEnv   = denv
++    , sFields = M.filter (not . null)
++          . M.map (filter (\fi -> fiCtor fi `notElem` stale))
++          $ sFields ss
++    , sImp    = newImp <> filter (`notElem` newImp) (sImp ss)
++    , sSyns   = pendingSyns
++    }
++  where
++    tps = cTypes checked
++    nTEnv = cTEnv checked
++    newCs = concatMap (map fst . dCtors) (dataDeclsOf prs)
++    stale = [c | d <- dataDeclsOf prs, Just cs <- [M.lookup (dName d) (denvDatas (sDEnv ss))]
++        , c <- cs, c `notElem` newCs]
++    newImp = [nm | (i, st) <- zip [0..] prs, StmtImp (Def nm _ _ _) <- [st], Just (TyDef _ _) <- [M.lookup i tps]]
++
+ execBatch :: Bool -> Session -> Text -> [(Int, Statement)] -> [(Int, Text)] -> IO (Session, Bool)
+ execBatch loud ss src lprs perr =
+     case expandProgram (sSyns ss)
+@@ -465,7 +558,7 @@ execBatch' :: SynTable -> Bool -> Session -> Text -> [(Int, Statement)] -> [(Int
+ execBatch' pendingSyns loud ss src lprs perr = do
+     let prs = map snd lprs
+         denv = mergeDEnv (buildProgramDEnv prs) (sDEnv ss)
+-        (tsRes, n) = runState (runExceptT (runReaderT (programChecker (sTEnv ss) (sImp ss) prs) (sDEnv ss))) (sNext ss)
++        (tsRes, n) = inferBatch ss prs
+         defBad = \case
+             TyDefFailed _ -> True
+             TyDefSkipped _ -> True
+@@ -485,8 +578,7 @@ execBatch' pendingSyns loud ss src lprs perr = do
+                     ) [e | TyDefFailed e <- M.elems tps]
+                 return (ss { sNext = n}, False)
+             else do
+-                let nTEnv = cTEnv checked
+-                    (resNext, resUsed) = sResume ss
++                let (resNext, resUsed) = sResume ss
+                     initialRuntime = emptyRuntime { rtResumeNext = resNext, rtResumeUsed = resUsed }
+                     host "FileIO" "readFileRaw" (VStr path) = do
+                         result <- liftIO (try (TIO.readFile (T.unpack path)) :: IO (Either IOException Text))
+@@ -506,23 +598,103 @@ execBatch' pendingSyns loud ss src lprs perr = do
+                         return (logged, False)
+                     Right (env', vals) -> do
+                         when loud $ printBatch (sBatch ss) src lprs tps vals perr
+-                        let newCs = concatMap (map fst . dCtors) (dataDeclsOf prs)
+-                            stale = [c | d <- dataDeclsOf prs, Just cs <- [M.lookup (dName d) (denvDatas (sDEnv ss))]
+-                                , c <- cs, c `notElem` newCs]
+-                            newImp = [nm | (i, st) <- zip [0..] prs, StmtImp (Def nm _ _ _) <- [st], Just (TyDef _ _) <- [M.lookup i tps]]
+-                            ok   = not (any isLeft (M.elems vals))
++                        let ok   = not (any isLeft (M.elems vals))
+                                 && not (any (\case TyExpr (Left _) -> True; _ -> False) (M.elems tps))
+-                        return (logged
+-                            { sTEnv   = foldr M.delete (M.union nTEnv (sTEnv ss)) stale
+-                            , sEnv    = foldr M.delete env' stale
+-                            , sNext   = n
+-                            , sDEnv   = denv
+-                            , sFields = M.filter (not . null)
+-                                  . M.map (filter (\fi -> fiCtor fi `notElem` stale))
+-                                  $ sFields ss
+-                            , sImp    = newImp <> filter (`notElem` newImp) (sImp ss)
+-                            , sSyns   = pendingSyns
+-                            }, ok)
++                        return (installTypes pendingSyns prs denv checked n (logged { sEnv = env' }), ok)
++
++queryType :: Session -> Text -> Either Text T'
++queryType s text = do
++    ty <- parseTypeQuery (T.dropWhileEnd (== ';') (T.strip text))
++    let stmt = StmtExpr (AnnT (Var "$query") ty)
++    (_,prs) <- expandProgram (sSyns s)
++        [renameTypeRefStmt (sBare s) (resolveAliasStmt (sessionAliasMap s) stmt)]
++    case prs of
++        [StmtExpr (AnnT _ t)] -> Right t
++        _ -> Left "Expected a type."
++
++queryKind :: Session -> Text -> IO ()
++queryKind s text = TIO.putStrLn $ case queryType s text of
++    Left e -> e
++    Right t -> case kindOf (sDEnv s) t of
++        Left e -> prettyTypeError e
++        Right k -> T.strip text <> " : " <> prettyKind k
++
++displayType :: T' -> Text
++displayType t = compact (schemeView (Forall S.empty [] t))
++
++showEvidence :: Text -> Evidence -> Text
++showEvidence indent ev =
++    indent <> maybe "" (<> " = ") (evSlot ev) <> evSelected ev <> " : " <> displayType (evRequired ev)
++    <> (if evExplicit ev then " (explicit)" else " (automatic)")
++    <> T.concat ["\n" <> showEvidence (indent <> "  ") child | child <- evChildren ev]
++
++queryInfo :: Session -> Text -> IO ()
++queryInfo s n = case lookup n (symbolsOf s Nothing) of
++    Nothing -> queryKind s n
++    Just sch -> do
++        let view = schemeView sch
++        TIO.putStrLn (n <> " :: " <> detailed view)
++        forM_ (slots view) $ \(k,t,auto) ->
++            TIO.putStrLn ("  @{" <> k <> " = ...} : " <> t <> if auto then " (generated name)" else "")
++
++queryInstances :: Session -> Text -> IO ()
++queryInstances s text = case queryType s text of
++    Right (TCon name []) -> do
++        let hits = [n <> " :: " <> detailed (schemeView sch) | n <- sImp s
++                   , Just sch <- [M.lookup n (sTEnv s)], TCon h _ <- [sType sch], h == name]
++        TIO.putStrLn (if null hits then "(no visible instances)" else T.intercalate "\n" hits)
++    Left err -> TIO.putStrLn err
++    _ -> TIO.putStrLn "Expected a constructor such as Show."
++
++queryResolve :: Session -> Text -> IO ()
++queryResolve s text = TIO.putStrLn $ either id id $ do
++    ty <- queryType s text
++    unless (null (varOrder ty)) (Left "Expected a closed type such as Show Int.")
++    case kindOf (sDEnv s) ty of
++        Left err -> Left (prettyTypeError err)
++        Right k -> unless (k == Star) (Left "Expected a fully applied type.")
++    case fst (runState (runExceptT (runReaderT
++            (resolveQuery (sTEnv s) (sImp s) ty) (sDEnv s))) (sNext s)) of
++        Left (Located _ err) -> Left (prettyTypeError err)
++        Right ev -> Right (showEvidence "" ev)
++
++queryExplain :: Session -> Text -> IO ()
++queryExplain s text = TIO.putStrLn $ either id id $ do
++    let tabs = Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)
++    expr <- runWith tabs (T.dropWhileEnd (== ';') text)
++    (_,prs) <- expandProgram (sSyns s)
++        [renameTypeRefStmt (sBare s) (resolveAliasStmt (sessionAliasMap s) (StmtExpr expr))]
++    let (result,st) = runState (runExceptT (runReaderT
++            (programChecker (sTEnv s) (sImp s) prs) (sDEnv s)))
++            ((sNext s) { inspection = Just emptyInspection })
++        failure = Left . prettyTypeErrorWith (sBatch s) text
++    case result of
++        Left err -> failure err
++        Right cp -> case M.elems (cTypes cp) of
++            [TyExpr (Left err)] -> failure err
++            [TyExpr (Right ty)] -> Right $ T.intercalate "\n" $
++                displayType ty : map (showEvidence "  ") (maybe [] (M.elems . selections) (inspection st))
++            _ -> Left "Expected an expression."
++
++queryFull :: Session -> Text -> IO ()
++queryFull s text = TIO.putStrLn $ either id id $ do
++    let tabs = Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)
++    expr <- runWith tabs (T.dropWhileEnd (== ';') (T.strip text))
++    (_,prs) <- expandProgram (sSyns s)
++        [renameTypeRefStmt (sBare s) (resolveAliasStmt (sessionAliasMap s) (StmtExpr expr))]
++    case prs of
++        [StmtExpr expr'] | Just n <- bareName expr', Just sch <- M.lookup n (sTEnv s), any (< 0) (sVars sch) -> Right (detailed (schemeView sch))
++        [StmtExpr e] -> case fst (runState (runExceptT (runReaderT
++                (typeOfExprWE (sTEnv s) [sImp s] e) (sDEnv s))) (sNext s)) of
++            Left err -> Left (prettyTypeErrorWith (sBatch s) text err)
++            Right (sch,now) -> Right (detailed (schemeView sch) <>
++                if now == emptyEff then "" else "\nEffects: " <> prettyEff now)
++        _ -> Left "Expected an expression."
++
++  where
++    bareName (At _ e) = bareName e
++    bareName (Var n) = Just n
++    bareName _ = Nothing
+ 
+ doTypeOf :: Session -> Text -> IO Session
+ doTypeOf s e = case runWith (Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)) (T.dropWhileEnd (== ';') (T.strip e)) of
+@@ -558,30 +730,30 @@ doTypeOf s e = case runWith (Tabs (sFixities s) (sFields s) (sessionAliasMap s)
+ -- ============================================================
+ 
+ loadFile :: Session -> Session -> FilePath -> IO Session
+-loadFile base s path = fst <$> loadScript False base s path
++loadFile base s path = fst <$> loadScript Execute False base s path
+ 
+-loadScript :: Bool -> Session -> Session -> FilePath -> IO (Session, Bool)
+-loadScript loud base s0 path = do
++loadScript :: LoadMode -> Bool -> Session -> Session -> FilePath -> IO (Session, Bool)
++loadScript mode loud base s0 path = do
+     src <- readFileSafe path
+     case src of
+         Left msg -> do
+-            TIO.putStrLn ("Cannot read " <> T.pack path <> " : " <> msg <> ".")
++            report mode ("Cannot read " <> T.pack path <> " : " <> msg <> ".")
+             return (s0, False)
+         Right content -> do
+             let dir = dirOf path
+             case traverse (parseImportLineText path) (importLines content) of
+-                Left err -> TIO.putStrLn err >> return (s0, False)
++                Left err -> report mode err >> return (s0, False)
+                 Right imps -> do
+                     (s1, ok1) <- foldM (loadOne dir) (s0, True) imps
+                     if not ok1 then return (s1, False) else do
+                         let body = stripModuleHeader (blanckImportLines content)
+                         case runProgWithAt path (Tabs (sFixities s1) (sFields s1) (sessionAliasMap s1) (sBare s1)) body of
+-                            Left perr -> TIO.putStrLn ("Parse Error:\n" <> perr) >> return (s1, False)
++                            Left perr -> report mode ("Parse Error:\n" <> perr) >> return (s1, False)
+                             Right (_tb, lprs)
+                                 | Just (_, msg) <- checkBareClash imps (map snd lprs) ->
+-                                    TIO.putStrLn ("Import Error: " <> msg) >> return (s1, False)
++                                    report mode ("Import Error: " <> msg) >> return (s1, False)
+                             Right (tb, lprs) -> do
+-                                (s2, ok2) <- execBatch loud
++                                (s2, ok2) <- loadBatch mode loud
+                                     (s1 { sFixities = tbFix tb, sFields = tbFld tb, sBatch = T.pack path })
+                                     body lprs []
+                                 return (s2, ok2)
+@@ -590,15 +762,15 @@ loadScript loud base s0 path = do
+     loadOne dir (s, _) d = do
+         rr <- resolveImportDecl dir d
+         case rr of
+-            Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
++            Left err -> report mode ("Import Error: " <> err) >> return (s, False)
+             Right (disp, resolved) -> case checkImportTarget s d resolved of
+-                Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
++                Left err -> report mode ("Import Error: " <> err) >> return (s, False)
+                 Right () -> do
+-                    r <- loadModule loud base [] (importAlias d) disp resolved
++                    r <- loadModule mode loud base [] (importAlias d) disp resolved
+                     case r of
+-                        Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
++                        Left err -> report mode ("Import Error: " <> err) >> return (s, False)
+                         Right (ref, view) -> case applyLoaded True d s ref view of
+-                            Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
++                            Left err -> report mode ("Import Error: " <> err) >> return (s, False)
+                             Right s' -> return (s', True)
+ 
+ -- ============================================================
+@@ -607,8 +779,8 @@ loadScript loud base s0 path = do
+ 
+ -- | 加载一个模块。base 是 Prelude/builtins 视图（不含调用者定义）。
+ -- 返回 (模块引用, 只含导出的会话视图)。
+-loadModule :: Bool -> Session -> [FilePath] -> Text -> FilePath -> FilePath -> IO (Either Text (ModuleRef, Session))
+-loadModule loud base stack alias display resolved = do
++loadModule :: LoadMode -> Bool -> Session -> [FilePath] -> Text -> FilePath -> FilePath -> IO (Either Text (ModuleRef, Session))
++loadModule mode loud base stack alias display resolved = do
+     on <- readIORef moduleMemoOn
+     hit <- if on then do
+                 memo <- readIORef moduleMemo
+@@ -616,7 +788,7 @@ loadModule loud base stack alias display resolved = do
+                     Nothing -> return Nothing
+                     Just e  -> do
+                         ok <- memoValid memo S.empty key
+-                        return (if ok then Just e else Nothing)
++                        return (if ok && meMode e == mode then Just e else Nothing)
+            else return Nothing
+     case hit of
+         Just e -> return (Right (meRef e, meView e))
+@@ -644,7 +816,7 @@ loadModule loud base stack alias display resolved = do
+                                 case rr of
+                                     Left err -> return (Left err)
+                                     Right (d2, rp) ->
+-                                        loadModule loud base (key : stack) (importAlias d) d2 rp) imps
++                                        loadModule mode loud base (key : stack) (importAlias d) d2 rp) imps
+                 case sequence depResults of
+                     Left err -> return (Left err)
+                     Right views
+@@ -678,10 +850,15 @@ loadModule loud base stack alias display resolved = do
+                         (env { sFixities = tbFix tb
+                              , sFields   = tbFld tb
+                              , sBatch    = T.pack disp })
+-                (modS, ok) <- execBatch loud env1 body (zip (map fst lprs) prs) []
+-                if not ok
+-                    then return $ Left ("module " <> T.pack disp <> " did not type check")
+-                    else do
++                let located = zip (map fst lprs) prs
++                result <- case mode of
++                    CheckOnly -> pure (checkBatch env1 body located)
++                    Execute -> do
++                        (modS, ok) <- execBatch loud env1 body located []
++                        pure $ if ok then Right modS else Left "did not type check"
++                case result of
++                    Left msg -> return $ Left ("module " <> T.pack disp <> ": " <> msg)
++                    Right modS -> do
+                         let ex0 = moduleExports modS prs
+                         exR <- case mh of
+                             Just (_, Just keep) -> return $ case validateExports mname ex0 keep of
+@@ -700,7 +877,7 @@ loadModule loud base stack alias display resolved = do
+                                         Nothing -> return ()
+                                         Just (t, sz) -> modifyIORef' moduleMemo
+                                             (M.insert key (MemoEntry t sz
+-                                                [mrCanonical r0 | (r0, _) <- views] ref vw))
++                                                [mrCanonical r0 | (r0, _) <- views] ref mode vw))
+                                 return $ Right (ref, vw)
+     -- 同一个规范名被两个不同文件声明：合并视图会静默串味，直接报错。
+     canonClashes views =
+@@ -986,7 +1163,7 @@ doImport base s t = case parseImportLineText "<repl>" t of
+         case checkImportTarget target d rp of
+             Left err -> TIO.putStrLn ("Import Error: " <> err) >> return target
+             Right () -> do
+-                r <- loadModule False b [] al disp rp
++                r <- loadModule Execute False b [] al disp rp
+                 case r of
+                     Left err -> TIO.putStrLn ("Import Error: " <> err) >> return target
+                     Right (ref, view) -> case applyLoaded True d target ref view of
+@@ -1000,7 +1177,7 @@ reloadAll base s = do
+     foldM step cleared refs
+   where
+     step acc (a, ref) = do
+-        r <- loadModule False base [] a (mrPath ref) (mrCanonical ref)
++        r <- loadModule Execute False base [] a (mrPath ref) (mrCanonical ref)
+         case r of
+             Left err -> TIO.putStrLn ("Reload Error: " <> err) >> return acc
+             Right (ref', view) -> case applyView True False acc ref' view of
+@@ -1317,6 +1494,12 @@ help :: IO ()
+ help = mapM_ TIO.putStrLn
+     [ "Commands:"
+     , "  :help          show this help"
++    , "  :info <name>   show scheme and implicit slots"
++    , "  :instances <constructor>   list visible candidates"
++    , "  :resolve <closed type>   explain dictionary search"
++    , "  :explain <expr>   check without evaluating and show selections"
++    , "  :kind <type>   inspect a constructor or application"
++    , "  :type-full <expr>   show quantifiers and implicit slots"
+     , "  :t <expr>      only do type check"
+     , "  :load <file>   load file into this session"
+     , "  import \"p\" as M  import a module (isolated compilation)"
+@@ -1331,16 +1514,16 @@ help = mapM_ TIO.putStrLn
+ preludePath :: FilePath
+ preludePath = "utils/prelude.itr"
+ 
+-withPrelude :: Session -> IO Session
+-withPrelude s = do
++withPrelude :: LoadMode -> Session -> IO Session
++withPrelude mode s = do
+     r <- readFileSafe preludePath
+     case r of
+         Left msg -> do
+-            TIO.putStrLn ("warning: cannot read " <> T.pack preludePath <> " ("
++            report mode ("warning: cannot read " <> T.pack preludePath <> " ("
+                 <> msg <> "); continuing without Prelude")
+             return s
+         Right tx -> do
+-            (s', _) <- loadScript False s s preludePath
++            (s', _) <- loadScript mode False s s preludePath
+             case runProgWith (Tabs (sFixities s') (sFields s') (sessionAliasMap s') (sBare s')) (blanckImportLines tx) of
+                 Left _ -> return s'
+                 Right (tb, lprs) ->
+diff --git a/editor/vscode-interp/README.md b/editor/vscode-interp/README.md
+index 6a05406..d3c19f2 100644
+--- a/editor/vscode-interp/README.md
++++ b/editor/vscode-interp/README.md
+@@ -1,4 +1,4 @@
+-# Interp Language — VS Code 扩展（最基础版）
++# Interp Language — VS Code 扩展
+ 
+ 给 `interp` 语言的编辑器支持：**语法高亮（TextMate）** + **关键字/内建类型补全** + **snippets** + **括号/注释/缩进配置** + **悬停显示表达式/模式变量类型** + **错误波浪线（含保存与编辑后重查）**。
+ 
+@@ -89,11 +89,18 @@ code --install-extension interp-lang-0.2.3.vsix
+ 
+ ## 类型悬停 & 诊断
+ 
++- `interp.typeDisplay` 默认 `compact`。选 `full` 可以看量词和自动生成的槽名，选 `debug` 可以看检查器的原始类型。定义处和使用处的类型分开展示。
++- 悬停在 `show [Just 1]` 的 `show` 上，可查看 `showList`、`showMaybe`、`showInt` 的依赖关系。显式参数的选择显示在对应的 `@{...}` 参数上。仍待泛化的参数只显示约束。
++- `interp.checkDelay` 默认 450 毫秒，设为 0 可关闭输入后的自动检查。打开、保存与悬停仍可触发检查。不同项目使用各自的检查进程，旧版本的结果会被丢弃。
++- Problems 面板显示诊断代码。检查器不可用时显示 E0901，建议核对 `interp.executable` 和源文件目录的写权限。
++- 配套 REPL 提供 `:kind List`、`:type-full show`、`:info show`、`:instances Show`、`:resolve Show [Maybe Int]` 和 `:explain show [Just 1]`。最后两条只查询，不执行用户表达式。
++
++
+ - 把鼠标停在任意表达式（变量、字面量、函数应用、`r.name`…）上，显示它在**该处**的类型；取包含光标的**最内层** span。
+ - `--` 注释里的词**不弹** hover（注释里提到函数名也不会误触）。
+ - 打开/保存文件时会跑一次检查，把带 span 的类型与错误缓存下来；**hover 读缓存**，不会每次悬停都起进程。
+ - 检查走**常驻进程** `interp --check-server`（stdin 每行一个路径、每个请求回一行 JSON）：进程内复用 prelude 与已检查模块（按文件 mtime 失效），保存后的温启动只重查目标文件——UDGraph 这类重依赖文件从 ~11s 降到 ~3s，普通脚本几十到几百 ms。进程异常退出/超时会自动回退单次 `--check-types`。
+-- **未保存的编辑也会反映**：扩展把脏缓冲区写到同目录临时文件再检查（import 解析不受影响），hover 用的就是这份临时内容；波浪线在打开/保存/下一次检查时刷新。
++- **未保存的编辑也会反映**：扩展把脏缓冲区写到同目录临时文件再检查（import 解析不受影响），hover 用的就是这份临时内容；波浪线在最新检查完成时刷新。
+ - 出错时显示红色波浪线（来自同一份 JSON 的 `diagnostics`）。**语法错误、程序级类型错误、导入失败**也会以诊断形式出现（带位置）；其中**导入失败不再让整文件失去类型**——失败的 import 报诊断，其余代码照常检查、仍可 hover。
+ 
+ ### 可执行文件路径
+@@ -113,7 +120,7 @@ code --install-extension interp-lang-0.2.3.vsix
+ 
+ - 纯词法着色，可能有少量误判（例如把某处大写名当类型、把符号串当运算符）；这是 TextMate 的固有精度，够用即可。
+ - Oniguruma 正则与 JS 正则略有差异；本语法只用两者通用的子集。
+-- 悬停/波浪线基于 `--check-types`；未保存编辑会被写入临时副本一起检查。尚无定义跳转与语义补全。
++- 悬停/波浪线基于 `--check-types`；未保存编辑会被写入临时副本一起检查。尚无定义跳转与语义补全。导入模块读取磁盘版本。
+ - hover 覆盖：**表达式**（变量/字面量/应用/`r.name`…）、**`def` 名**、**模式里的绑定变量**（`(Person n a)` 的 `n`/`a`）与**构造子名**（走符号表）。
+ 
+ 改完 `syntaxes/*.json` 后，在开发宿主里执行命令 **“Developer: Reload Window”** 即可刷新，无需重启 F5。
+diff --git a/editor/vscode-interp/extension.js b/editor/vscode-interp/extension.js
+index a1b2b99..8a2bc51 100644
+--- a/editor/vscode-interp/extension.js
++++ b/editor/vscode-interp/extension.js
+@@ -14,10 +14,10 @@ const DIAG = vscode.languages.createDiagnosticCollection('interp');
+ const CONTROL = ['let', 'in', 'if', 'then', 'else', 'match', 'with',
+   'guard', 'do', 'handle', 'return', 'lambda', 'impossible'];
+ const DECL = ['def', 'data', 'type', 'ability', 'effect',
+-  'implicit', 'infix', 'infixl', 'infixr', 'import', 'as',
++  'implicit', 'derived', 'forall', 'infix', 'infixl', 'infixr', 'import', 'as',
+   'module', 'hiding', 'unqualified'];
+ const CONSTS = ['true', 'false'];
+-const BUILTIN_TYPES = ['Int', 'Bool', 'String', 'Float'];
++const BUILTIN_TYPES = ['Int', 'Bool', 'String', 'Float', 'List'];
+ 
+ function completionItem(label, kind, detail) {
+   const ci = new vscode.CompletionItem(label, kind);
+@@ -51,8 +51,8 @@ function findRoot(filePath) {
+     if (parent === dir) break;
+     dir = parent;
+   }
+-  const wf = vscode.workspace.workspaceFolders;
+-  return wf && wf.length ? wf[0].uri.fsPath : path.dirname(filePath);
++  const wf = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(filePath));
++  return wf ? wf.uri.fsPath : path.dirname(filePath);
+ }
+ 
+ function exePath(root) {
+@@ -86,26 +86,25 @@ let tmpSeq = 0;
+ // 常驻检查进程（interp --check-server）：stdin 每行一个路径，stdout 每个请求一行 JSON。
+ // 进程内复用 prelude 与模块缓存（模块按 mtime 失效），保存后的温启动只查目标文件。
+ // 进程死掉或超时就回退到单次 --check-types。
+-let server = null; // { proc, root, buf, pending: [{resolve, timer}] }
++const servers = new Map();
+ 
+-function killServer() {
+-  if (!server) return;
+-  const st = server;
+-  server = null;
++function stop(st) {
++  if (servers.get(st.root) === st) servers.delete(st.root);
+   st.pending.splice(0).forEach((p) => { clearTimeout(p.timer); p.resolve(null); });
+-  try { st.proc.stdin.end(); } catch (e) { /* ignore */ }
+-  try { st.proc.kill(); } catch (e) { /* ignore */ }
++  if (st.proc.exitCode === null && !st.proc.killed) st.proc.kill();
+ }
+ 
+ function serverFor(root) {
+-  if (server && server.root === root && server.proc && server.proc.exitCode === null) return server;
+-  killServer();
++  const old = servers.get(root);
++  if (old && old.proc.exitCode === null) return old;
+   const st = {
+     proc: cp.spawn(exePath(root), ['--check-server'], { cwd: root, windowsHide: true }),
+     root, buf: '', pending: []
+   };
++  st.proc.stdout.setEncoding('utf8');
++  st.proc.stderr.resume();
+   st.proc.stdout.on('data', (d) => {
+-    st.buf += d.toString('utf8');
++    st.buf += d;
+     let i;
+     while ((i = st.buf.indexOf('\n')) >= 0) {
+       const line = st.buf.slice(0, i);
+@@ -115,19 +114,17 @@ function serverFor(root) {
+       if (p) { clearTimeout(p.timer); p.resolve(line); }
+     }
+   });
+-  st.proc.on('exit', () => {
+-    if (server === st) server = null;
+-    st.pending.splice(0).forEach((p) => { clearTimeout(p.timer); p.resolve(null); });
+-  });
+-  st.proc.on('error', () => { /* exit 会跟着触发，pending 在 exit 里收尾 */ });
+-  server = st;
++  servers.set(root, st);
++  st.proc.on('exit', () => stop(st));
++  st.proc.on('error', () => stop(st));
++  st.proc.stdin.on('error', () => stop(st));
+   return st;
+ }
+ 
+ function oneShot(root, target) {
+   return new Promise((resolve) => {
+     cp.execFile(exePath(root), ['--check-types', target],
+-      { cwd: root, windowsHide: true, maxBuffer: 16 << 20 },
++      { cwd: root, windowsHide: true, timeout: 60000, maxBuffer: 16 << 20 },
+       (err, stdout) => {
+         const lines = String(stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+         const jsonLine = lines.filter((l) => l.startsWith('{')).pop();
+@@ -145,12 +142,12 @@ function serverCheck(root, target) {
+     entry.timer = setTimeout(() => {
+       const i = st.pending.indexOf(entry);
+       if (i >= 0) st.pending.splice(i, 1);
+-      killServer();
++      stop(st);
+       resolve(null);
+     }, 60000);
+     entry.resolve = (line) => resolve(line);
+     st.pending.push(entry);
+-    try { st.proc.stdin.write(target + '\n'); } catch (e) { resolve(null); }
++    try { st.proc.stdin.write(target + '\n'); } catch (e) { stop(st); }
+   }).then((line) => {
+     if (line == null) return oneShot(root, target);
+     try { return JSON.parse(line); } catch (e) { return oneShot(root, target); }
+@@ -166,36 +163,70 @@ function runCheck(filePath, text, dirty) {
+   if (dirty && typeof text === 'string') {
+     const name = '.interp-check-' + process.pid + '-' + (tmpSeq++) + '.itr';
+     tmp = path.join(path.dirname(filePath), name);
+-    try { fs.writeFileSync(tmp, text, 'utf8'); target = tmp; }
+-    catch (e) { tmp = null; target = filePath; }
++    try { fs.writeFileSync(tmp, text, { encoding: 'utf8', flag: 'wx' }); target = tmp; }
++    catch (e) { return Promise.reject(e); }
+   }
+-  return serverCheck(root, target).then((data) => {
++  return serverCheck(root, target).finally(() => {
+     if (tmp) { try { fs.unlinkSync(tmp); } catch (e) { /* ignore */ } }
+-    return data;
+   });
+ }
+ 
+-const cache = new Map(); // uri -> { version, data }
++const cache = new Map(); // uri -> { version, promise }
+ 
+ function publishDiagnostics(document, data) {
+   if (!data || !Array.isArray(data.diagnostics)) { DIAG.delete(document.uri); return; }
+   DIAG.set(document.uri, data.diagnostics.map((d) => {
+     const range = new vscode.Range(d.sl - 1, d.sc - 1, d.el - 1, d.ec - 1);
+-    return new vscode.Diagnostic(range, d.msg || 'type error', vscode.DiagnosticSeverity.Error);
++    const diag = new vscode.Diagnostic(range, d.msg || 'type error',
++      d.severity === 'warning' ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Error);
++    diag.source = 'interp';
++    if (d.code) diag.code = d.code;
++    return diag;
+   }));
+ }
+ 
+-// Reuse the cached result for the same document version; re-run otherwise
+-// (a buffer edit bumps document.version, so unsaved edits are reflected).
+-async function check(document, force) {
++// Request identity also protects against close/reopen and forced checks of
++// the same version. An outdated reply must not update either hover or Problems.
++const timers = new Map();
++function check(document, force) {
++  if (document.languageId !== 'interp' || document.uri.scheme !== 'file' || document.isClosed)
++    return Promise.resolve(null);
+   const key = document.uri.toString();
+-  const c = cache.get(key);
+-  if (!force && c && c.version === document.version) return c.data;
+-  if (document.languageId !== 'interp' || !document.uri.fsPath) return null;
+-  const data = await runCheck(document.uri.fsPath, document.getText(), document.isDirty);
+-  cache.set(key, { version: document.version, data });
+-  publishDiagnostics(document, data);
+-  return data;
++  const version = document.version;
++  const old = cache.get(key);
++  if (!force && old && old.version === version) return old.promise;
++  const entry = { version };
++  cache.set(key, entry);
++  entry.promise = runCheck(document.uri.fsPath, document.getText(), document.isDirty)
++    .catch(() => null).then((data) => {
++      if (cache.get(key) !== entry || document.version !== version || document.isClosed) return null;
++      if (!data || !Array.isArray(data.diagnostics)) {
++        cache.delete(key);
++        publishDiagnostics(document, { diagnostics: [{ sl: 1, sc: 1, el: 1, ec: 1,
++          code: 'E0901', severity: 'warning',
++          msg: 'Interp check failed. Check interp.executable and workspace permissions.' }] });
++        return null;
++      }
++      publishDiagnostics(document, data);
++      return data;
++    });
++  return entry.promise;
++}
++
++function cancelTimer(key) {
++  clearTimeout(timers.get(key));
++  timers.delete(key);
++}
++
++function schedule(doc) {
++  if (doc.languageId !== 'interp' || doc.uri.scheme !== 'file') return;
++  const key = doc.uri.toString();
++  cancelTimer(key);
++  const delay = config().get('checkDelay', 450);
++  if (delay > 0) timers.set(key, setTimeout(() => {
++    timers.delete(key);
++    check(doc, false);
++  }, delay));
+ }
+ 
+ /* ---------------- hover ---------------- */
+@@ -225,7 +256,7 @@ function contains(t, line, col) {
+   const s = [t.sl, t.sc];
+   const e = [t.el, t.ec];
+   const le = (a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] <= b[1]);
+-  return le(s, [line, col]) && le([line, col], e);
++  return le(s, [line, col]) && !le(e, [line, col]);
+ }
+ 
+ function size(t) {
+@@ -256,64 +287,74 @@ function defAt(document, defs, position) {
+   const col = position.character;
+   if (col < start || col >= end) return null;
+   for (const d of defs) {
+-    if (d.line === lineNo) {
+-      return { t: d.t, sl: lineNo, sc: start + 1, el: lineNo, ec: end + 1 };
++    if (d.line === lineNo && d.name === m[1].replace(/^\(|\)$/g, "")) {
++      return { name: d.name, t: d.t, sl: lineNo, sc: start + 1, el: lineNo, ec: end + 1 };
+     }
+   }
+   return null;
+ }
+ 
+-function hoverFor(typeText, def, sl, sc, el, ec) {
++function display(item, mode) {
++  if (mode === 'debug') return item.t;
++  return (mode === 'full' && item.full) || item.display || item.t;
++}
++
++function treeLines(ev, prefix = '') {
++  const slot = ev.slot ? ev.slot + ' = ' : '';
++  const source = ev.source === 'explicit' ? '显式' : '自动';
++  return [prefix + slot + ev.selected + ' : ' + ev.required + ' (' + source + ')',
++    ...(ev.children || []).flatMap(child => treeLines(child, prefix + '  '))];
++}
++
++function hoverFor(item, sym, range, selected) {
+   const md = new vscode.MarkdownString();
+-  const showDef = !!(def && def.t && def.t !== typeText);
+-  md.appendMarkdown('**类型**' + (showDef ? '（此处实例化）' : '') +
+-    '\n\n```interp\n' + typeText + '\n```');
+-  if (showDef) {
+-    md.appendMarkdown('\n\n**定义 `' + def.name + '`（泛化）**\n\n```interp\n' + def.t + '\n```');
++  const mode = config().get('typeDisplay', 'compact');
++  const block = (title, body) => {
++    md.appendMarkdown('**' + title + '**\n\n');
++    md.appendCodeblock(body, 'interp');
++  };
++  const type = display(item, mode);
++  block('类型', type);
++  if (sym && display(sym, mode) !== type) block('定义处类型', display(sym, mode));
++  if (sym && sym.slots && sym.slots.length) {
++    block('隐式参数', sym.slots.map(s =>
++      '@{' + s.name + ' = ...} : ' + s.type + (s.automatic ? ' (自动命名)' : '')).join('\n'));
+   }
+-  return new vscode.Hover(md, new vscode.Range(sl - 1, sc - 1, el - 1, ec - 1));
++  if (selected.length) block('此处的实例', selected.flatMap(ev => treeLines(ev)).join('\n'));
++  return new vscode.Hover(md, range);
+ }
+ 
+-// 光标所在标识符 → 可见名字的泛化 scheme（symbols 含 prelude / import / 本文件；
+-// 按名字匹配，无局部遮蔽解析，同名局部变量会误配）。
+-function symbolSchemeAt(document, data, position) {
++function symbolSchemeAt(document, data, position, t) {
++  const find = name => (data.symbols || []).find(s => s.name === name) ||
++    (data.defs || []).find(s => s.name === name);
++  // A null reference is intentional, e.g. a parameter shadowing a global.
++  if (t && 'symbol' in t) return t.symbol ? find(t.symbol) : null;
+   const range = document.getWordRangeAtPosition(position);
+   if (!range) return null;
+   const word = document.getText(range);
+-  if (!word) return null;
+-  const find = (nm) =>
+-    (Array.isArray(data.symbols) ? data.symbols.find((s) => s.name === nm) : null) ||
+-    (Array.isArray(data.defs) ? data.defs.find((s) => s.name === nm) : null);
+-  let hit = find(word);
+-  if (hit) return hit;
+-  // 限定名 M.name：光标前紧邻 “大写别名.” → 用 “M.name” 再查（区分于 r.name 字段访问）。
+-  const lineText = document.lineAt(position.line).text;
+-  const before = lineText.slice(0, range.start.character);
+-  const m = /([A-Z][A-Za-z0-9_']*)\.$/.exec(before);
+-  if (m) {
+-    hit = find(m[1] + '.' + word);
+-    if (hit) return hit;
+-  }
+-  return null;
++  // Preserve constructor hovers in declarations without guessing local bindings.
++  if (data.version >= 2 && !/^[A-Z]/.test(word)) return null;
++  const before = document.lineAt(position.line).text.slice(0, range.start.character);
++  const alias = /([A-Z][A-Za-z0-9_']*)\.$/.exec(before);
++  if (alias) return find(alias[1] + '.' + word);
++  return before.endsWith('.') ? null : find(word);
+ }
+ 
+ async function provideHover(document, position) {
+   if (inComment(document, position)) return null;
+   const data = await check(document, false);
+   if (!data) return null;
+-  const sym = symbolSchemeAt(document, data, position);
+-  if (Array.isArray(data.types)) {
+-    const t = typeAt(data.types, position);
+-    if (t) return hoverFor(t.t, sym, t.sl, t.sc, t.el, t.ec);
+-  }
+-  const d = defAt(document, data.defs, position);
+-  if (d) return hoverFor(d.t, null, d.sl, d.sc, d.el, d.ec);
+-  // 没有表达式类型（例如语法错/无 span），但名字可见 → 只显示泛化 scheme。
+-  if (sym) {
+-    const md = new vscode.MarkdownString('**类型**\n\n```interp\n' + sym.t + '\n```');
+-    return new vscode.Hover(md, document.getWordRangeAtPosition(position));
+-  }
+-  return null;
++  const t = typeAt(data.types || [], position);
++  const d = !t && defAt(document, data.defs, position);
++  const sym = d ? (data.symbols || []).find(s => s.name === d.name) :
++    symbolSchemeAt(document, data, position, t);
++  const selected = (data.resolutions || []).filter(r =>
++    contains(r, position.line + 1, position.character + 1));
++  const loc = t || d || selected[0];
++  if (!loc && !sym) return null;
++  const range = loc ? new vscode.Range(loc.sl - 1, loc.sc - 1, loc.el - 1, loc.ec - 1)
++    : document.getWordRangeAtPosition(position);
++  return hoverFor(t || sym || d || { t: loc.required }, sym, range, selected);
+ }
+ 
+ /* ---------------- activate ---------------- */
+@@ -325,14 +366,21 @@ function activate(context) {
+     vscode.languages.registerHoverProvider('interp', { provideHover })
+   );
+   context.subscriptions.push(
++    vscode.workspace.onDidChangeTextDocument(({ document }) => schedule(document)),
+     vscode.workspace.onDidSaveTextDocument((doc) => {
++      cancelTimer(doc.uri.toString());
+       // 任一 .itr 保存都可能改变别的文件的 import 结果：整体丢弃结果缓存。
+       // 服务端进程内模块缓存按 mtime 失效，不会拿到旧模块。
+-      if (doc.languageId === 'interp') cache.clear();
++      if (doc.languageId !== 'interp') return;
++      cache.clear();
++      const root = findRoot(doc.uri.fsPath);
++      if (doc.uri.fsPath === path.join(root, 'utils', 'prelude.itr') && servers.has(root))
++        stop(servers.get(root));
+       check(doc, true);
+     }),
+     vscode.workspace.onDidOpenTextDocument((doc) => check(doc, false)),
+     vscode.workspace.onDidCloseTextDocument((doc) => {
++      cancelTimer(doc.uri.toString());
+       cache.delete(doc.uri.toString());
+       DIAG.delete(doc.uri);
+     })
+@@ -341,7 +389,9 @@ function activate(context) {
+ }
+ 
+ function deactivate() {
+-  killServer();
++  for (const key of timers.keys()) cancelTimer(key);
++  cache.clear();
++  for (const st of servers.values()) stop(st);
+   DIAG.dispose();
+ }
+ 
+diff --git a/editor/vscode-interp/package.json b/editor/vscode-interp/package.json
+index f9def55..431d458 100644
+--- a/editor/vscode-interp/package.json
++++ b/editor/vscode-interp/package.json
+@@ -46,6 +46,18 @@
+     "configuration": {
+       "title": "Interp",
+       "properties": {
++        "interp.typeDisplay": {
++          "type": "string",
++          "enum": ["compact", "full", "debug"],
++          "default": "compact",
++          "description": "Hover type format. Full shows quantifiers and slot names. Debug shows compiler types."
++        },
++        "interp.checkDelay": {
++          "type": "number",
++          "default": 450,
++          "minimum": 0,
++          "description": "编辑后延迟检查的毫秒数，0 表示只在打开、保存和悬停时检查。"
++        },
+         "interp.executable": {
+           "type": "string",
+           "default": "",
+diff --git a/editor/vscode-interp/syntaxes/interp.tmLanguage.json b/editor/vscode-interp/syntaxes/interp.tmLanguage.json
+index 28e8602..8c76e2c 100644
+--- a/editor/vscode-interp/syntaxes/interp.tmLanguage.json
++++ b/editor/vscode-interp/syntaxes/interp.tmLanguage.json
+@@ -102,7 +102,7 @@
+       "name": "keyword.control.interp"
+     },
+     "keyword-decl": {
+-      "match": "\\b(implicit|infixl|infixr|infix)\\b",
++      "match": "\\b(implicit|derived|forall|infixl|infixr|infix)\\b",
+       "name": "keyword.declaration.interp"
+     },
+     "constant-boolean": {
+@@ -114,7 +114,7 @@
+       "name": "constant.numeric.integer.interp"
+     },
+     "builtin-type": {
+-      "match": "\\b(Int|Bool|String|Float)\\b",
++      "match": "\\b(Int|Bool|String|Float|List)\\b",
+       "name": "support.type.builtin.interp"
+     },
+     "operator-special": {
+diff --git a/src/Interp/Builtin.hs b/src/Interp/Builtin.hs
+index 4dc08fa..aaa6c01 100644
+--- a/src/Interp/Builtin.hs
++++ b/src/Interp/Builtin.hs
+@@ -166,7 +166,7 @@ emptyDEnv :: DEnv
+ emptyDEnv = DEnv (Right M.empty) M.empty M.empty S.empty (S.fromList ["Console", "FileIO"]) M.empty M.empty
+ 
+ emptyCounter :: Int -> Counter
+-emptyCounter n = Counter n M.empty [] M.empty S.empty S.empty S.empty []
++emptyCounter n = Counter n M.empty [] M.empty S.empty S.empty S.empty [] Nothing
+ 
+ consoleEff :: Eff
+ consoleEff = Eff (S.singleton "Console") S.empty
+diff --git a/src/Interp/Parser.hs b/src/Interp/Parser.hs
+index fc1c455..93a2799 100644
+--- a/src/Interp/Parser.hs
++++ b/src/Interp/Parser.hs
+@@ -592,6 +592,11 @@ parseEffRowWith vars = do
+     return $ EffRow (S.fromList (map fst labels)) S.empty
+         (M.fromListWith (++) [(n, [ts]) | (n, ts) <- labels, not (null ts)]) M.empty
+ 
++parseTypeQuery :: Text -> Either Text T'
++parseTypeQuery text = case runParser (space *> parseType <* eof) "" text of
++    Left e -> Left (pack (errorBundlePretty e))
++    Right t -> Right t
++
+ parseType :: Parser T'
+ parseType = parseTypeWith []
+ 
+diff --git a/src/Interp/Pretty.hs b/src/Interp/Pretty.hs
+index 771f798..a783c90 100644
+--- a/src/Interp/Pretty.hs
++++ b/src/Interp/Pretty.hs
+@@ -90,7 +90,10 @@ prettyEvalError = \case
+     ResumeAlreadyUsed _ -> "A continuation may be resumed at most once."
+ 
+ printT' :: T' -> Text
+-printT' = go False
++printT' = renderType (("a" <>) . pack . show) (("e" <>) . pack . show)
++
++renderType :: (Int -> Text) -> (Int -> Text) -> T' -> Text
++renderType tv ev = go False
+     where
+         go :: Bool -> T' -> Text
+         go needParen = \case
+@@ -100,7 +103,7 @@ printT' = go False
+             TFloat -> "Float"
+             TList tp -> "[" <> go False tp <> "]"
+             TTuple tps -> "(" <> T.intercalate ", " (fmap (go False) tps) <> ")"
+-            TVar i -> "a" <> pack (show i)
++            TVar i -> tv i
+             t@TFunc {} -> parenIf needParen (arrowSpine t)
+             TApp h t -> parenIf needParen (go False h <> " " <> go True t)
+             TCon n x
+@@ -120,7 +123,7 @@ printT' = go False
+                     t@TFunc {} -> go True t
+                     _          -> go False a)
+                 <> " ->"
+-                <> (if e == emptyEff then " " else " " <> prettyEff e <> " ")
++                <> (if e == emptyEff then " " else " " <> renderEffect (go False) ev e <> " ")
+                 <> arrowSpine b
+             t -> go False t
+ 
+@@ -141,6 +144,41 @@ shortName n
+ prettyT' :: T' -> Text
+ prettyT' = printT' . normalizeT
+ 
++-- Stable checker categories. Context notes never change the primary code.
++diagnosticCode :: TypeError -> Text
++diagnosticCode = \case
++    ViaInstance _ _ e -> diagnosticCode e
++    WithNote _ e -> diagnosticCode e
++    CalleeNote _ _ e -> diagnosticCode e
++    TypeMismatch {} -> "E0102"
++    NumericLitMismatch {} -> "E0103"
++    UnboundVar {} -> "E0104"
++    KindError {} -> "E0201"
++    TypeCtorArityMisMatch {} -> "E0202"
++    UnknownTypeCtor {} -> "E0203"
++    NoImplicit {} -> "E0301"
++    AmbiguousImp {} -> "E0302"
++    AmbiguousImpType {} -> "E0303"
++    UnknownDictArg {} -> "E0304"
++    DuplicateDictArg {} -> "E0305"
++    AmbiguousDictArg {} -> "E0306"
++    DictArgMismatch {} -> "E0307"
++    ImpResolutionCycle {} -> "E0308"
++    ImpResolutionDepth {} -> "E0309"
++    NotAnAbility {} -> "E0310"
++    InvalidImpCandidate {} -> "E0311"
++    DictInterfaceUnavailable -> "E0312"
++    ImpCandidateHasContext {} -> "E0313"
++    DictConstrainDidNotConverge -> "E0314"
++    EffMismatch {} -> "E0401"
++    EffUndetermined {} -> "E0402"
++    UnknownEff {} -> "E0403"
++    HandleError {} -> "E0404"
++    DuplicateEff {} -> "E0405"
++    NonExhaustivePat {} -> "E0601"
++    DuplicatePatVar {} -> "E0602"
++    _ -> "E0100"
++
+ prettyTypeError :: TypeError -> Text
+ prettyTypeError = \case
+     UnboundVar t -> T.unwords [t, "is an unbound variable."]
+@@ -178,6 +216,7 @@ prettyTypeError = \case
+     CalleeNotChecked n ->
+         tick n <> " has no type because its definition did not check, so this "
+             <> "expression was not checked either."
++    ViaInstance t n e -> prettyTypeError e <> "\n  required by " <> prettyT' t <> " via " <> tick n
+     NoImplicit t ->
+         "No implicit value of type " <> prettyT' t <> " is available."
+     AmbiguousImp t names ->
+@@ -476,12 +515,15 @@ hex4 n = T.justifyRight 4 '0' (T.pack (digits n))
+         go k = "0123456789ABCDEF" !! (k `mod` 16) : go (k `div` 16)
+ 
+ prettyEff :: Eff -> Text
+-prettyEff e = "{" <> T.intercalate ", " (concatMap label (S.toAscList (effLabs e)) <>
+-    ["e" <> pack (show i) <> excluded i | i <- S.toAscList (effVars e)]) <> "}"
++prettyEff = renderEffect printT' (("e" <>) . pack . show)
++
++renderEffect :: (T' -> Text) -> (Int -> Text) -> Eff -> Text
++renderEffect render ev e = "{" <> T.intercalate ", " (concatMap label (S.toAscList (effLabs e)) <>
++    [ev i <> excluded i | i <- S.toAscList (effVars e)]) <> "}"
+     where
+         -- 同名 effect 可以有多个实例（保守 A）：逐条打出来，别只打第一条。
+         label n = case M.lookup n (effParams e) of
+-            Just (xs@(_: _)) -> [shortName n <> " " <> T.unwords (map printT' ts) | ts <- xs]
++            Just (xs@(_: _)) -> [shortName n <> " " <> T.unwords (map render ts) | ts <- xs]
+             _ -> [shortName n]
+         excluded i = case M.lookup i (effExclusions e) of
+             Just ns | not (S.null ns) -> " \\ " <> T.intercalate "," (S.toAscList ns)
+@@ -508,4 +550,74 @@ spanEnd :: Span -> (Int, Int)
+ spanEnd (Span _ e) = (unPos (sourceLine e), unPos (sourceColumn e))
+ 
+ tick :: Text -> Text
+-tick n = "`" <> n <> "`"
+\ No newline at end of file
++tick n = "`" <> n <> "`"
++prettyKind :: Kind -> Text
++prettyKind Star = "Type"
++prettyKind (KVar _) = "_"
++prettyKind (KArr a b) = domain <> " -> " <> prettyKind b
++  where domain = case a of
++            KArr {} -> "(" <> prettyKind a <> ")"
++            _ -> prettyKind a
++
++-- Rendering is a projection of a single scheme. Slot names and the kind of
++-- each binder must survive formatting; never parse a rendered type in the IDE.
++data SchemeView = SchemeView
++    { compact :: Text
++    , detailed :: Text
++    , slots :: [(Text, Text, Bool)]
++    }
++
++schemeView :: S' -> SchemeView
++schemeView sch = SchemeView (signature False) (signature True) parameters
++  where
++    ty = sType sch
++    ps = sPreds sch
++    rows = sDictCall sch : sInitEff sch : concat [[a,b] | (a,b) <- sEffCs sch]
++    ts = ty : map predType ps ++ concatMap (concat . concat . M.elems . effParams) rows
++    vs = dedup (concatMap varOrder ts)
++    es = dedup (concatMap effVarOrder ts ++ concatMap (S.toAscList . effVars) rows)
++    heads = S.fromList (concatMap constructors ts)
++    constructors (TApp (TVar v) x) = v : constructors x
++    constructors (TApp h x) = constructors h ++ constructors x
++    constructors (TList x) = constructors x
++    constructors (TCon _ xs) = concatMap constructors xs
++    constructors (TTuple xs) = concatMap constructors xs
++    constructors (TFunc a _ b) = constructors a ++ constructors b
++    constructors _ = []
++    family alphabet = [T.singleton c <> (if i == 0 then "" else pack (show i))
++                      | i <- [0 :: Int ..], c <- alphabet]
++    names = M.fromList (zip (filter (`S.member` heads) vs) (family "fgh") ++
++                        zip (filter (`S.notMember` heads) vs) (family "abcdijklmnpqrstuvwxyz"))
++    effects = M.fromList (zip es (family "e"))
++    tv v = M.findWithDefault ("a" <> pack (show v)) v names
++    ev v = M.findWithDefault ("e" <> pack (show v)) v effects
++    render = renderType tv ev
++    effect = renderEffect render ev
++    forallOf [] = ""
++    forallOf xs = "forall " <> T.unwords xs <> ". "
++    quant = forallOf (map tv (sortOn (`S.notMember` heads) (filter (>= 0) vs)) ++ map ev es)
++    -- Only ability constructors carry field-local (negative) variables.
++    body t | any (< 0) (varOrder t), TFunc a _ b <- t =
++        let local = filter (< 0) (dedup (varOrder a))
++        in "(" <> forallOf (map tv local) <> render a <> ") -> " <> body b
++    body t = render t
++    parameters = [(n,render (predType p),auto p) | p <- ps, Just n <- [predName p],
++                  not ("$" `T.isPrefixOf` n)]
++    auto AutoImplicit {} = True
++    auto _ = False
++    constraint full p = case predName p of
++        Just n | (full || not (auto p)), not ("$" `T.isPrefixOf` n) ->
++            n <> " :: " <> render (predType p)
++        _ -> render (predType p)
++    context full = case [constraint full p | p <- ps, full || not (auto p) ||
++                                                      not (null (varOrder (predType p)))] of
++        [] -> ""
++        xs -> "{" <> T.intercalate ", " xs <> "} => "
++    suffix = case sEffCs sch of
++        [] -> ""
++        cs -> " where effects " <> T.intercalate ", " [effect a <> " = " <> effect b | (a,b) <- cs]
++    signature full =
++        let prefix = (if full then quant else "") <> context full
++            result = body ty <> suffix
++        in if T.length prefix + T.length result > 78 && not (T.null prefix)
++           then T.stripEnd prefix <> "\n    " <> result else prefix <> result
+diff --git a/src/Interp/TypeCheck.hs b/src/Interp/TypeCheck.hs
+index c6693f8..56a7acb 100644
+--- a/src/Interp/TypeCheck.hs
++++ b/src/Interp/TypeCheck.hs
+@@ -2,6 +2,8 @@
+ module Interp.TypeCheck 
+     ( typeChecker
+     , typeOfExprWE
++    , kindOf
++    , resolveQuery
+     , programChecker
+     , sccChecker
+     , buildDEnv
+@@ -30,6 +32,7 @@ import qualified Data.Text as T
+ 
+ import Interp.TypeCheck.Common
+ import Interp.TypeCheck.Solver
++import Interp.TypeCheck.Kinds (kindOf)
+ import Interp.TypeCheck.Declarations
+ import Interp.TypeCheck.Elaboration
+ import Interp.TypeCheck.Implicit
+@@ -56,6 +59,10 @@ sccChecker env bs = do
+         sms  = [(n, generalize env' [] (apply ts tp)) | (n, tp) <- zip ns tps]
+     return (ts, M.fromList sms)
+ 
++resolveQuery :: Checker m => TEnv -> IFrame -> T' -> m Evidence
++resolveQuery env frame ty = snd <$> resolveDetailed env
++    (Wanted 0 ty [frame] Nothing Nothing Nothing Nothing False)
++
+ programChecker :: Checker m => TEnv -> IFrame -> Program -> m CProgram
+ programChecker outT outI p = withInferRollback $ do
+     old <- ask
+diff --git a/src/Interp/TypeCheck/Implicit.hs b/src/Interp/TypeCheck/Implicit.hs
+index 3fa35b1..7367dde 100644
+--- a/src/Interp/TypeCheck/Implicit.hs
++++ b/src/Interp/TypeCheck/Implicit.hs
+@@ -4,7 +4,7 @@ module Interp.TypeCheck.Implicit where
+ import Interp.Types
+ 
+ import Control.Monad.Reader (ask)
+-import Control.Monad.Except (throwError)
++import Control.Monad.Except (throwError, catchError)
+ import Control.Monad (unless, when, forM, foldM)
+ import Control.Monad.State (get)
+ 
+@@ -184,15 +184,16 @@ solveWanteds mode tenv ws0 = do
+         , srFailed = [(w, err) | (_, w, err) <- failedSorted]
+         }
+   where
++    solveConcrete w = do
++        r <- tryInfer (resolveDetailed tenv w)
++        case r of
++            Left err -> return (StepKeep (Just err))
++            Right (expr,tree) -> recordSelection (wtdSpan w) tree >> return (StepSolved expr)
+     attempt declared w = case mode of
+-        ResolveAll -> do
+-            r <- tryInfer (resolveWanted tenv w)
+-            return $ either (\e -> StepKeep (Just e)) StepSolved r
++        ResolveAll -> solveConcrete w
+         CloseBoundary
+             -- 无名且闭合：R1 递归构造字典（对应旧 concreteWs）。
+-            | not (deferWanted w) -> do
+-                r <- tryInfer (resolveWanted tenv w)
+-                return $ either (\e -> StepKeep (Just e)) StepSolved r
++            | not (deferWanted w) -> solveConcrete w
+             -- 具名/自动名且闭合：旧 deferWanted 就把它们留作延迟（成为命名谓词），不进 R1。
+             | isClosedType (wtdType w) -> return (StepKeep Nothing)
+             -- 字面量 want / 具名 given / 与 given 同型：不进规则，留残差。
+@@ -253,7 +254,12 @@ refineFrom wtd hs = case nub [n | (n, _, _) <- hs] of
+     _ -> return wtd
+ 
+ resolveWanted :: Checker m => TEnv -> Wanted -> m E'
+-resolveWanted tenv = resolve []
++resolveWanted tenv w = fst <$> resolveDetailed tenv w
++
++-- Produce the trace alongside the exact expression used to fill the hole.
++-- This never performs a second search or changes candidate precedence.
++resolveDetailed :: Checker m => TEnv -> Wanted -> m (E',Evidence)
++resolveDetailed tenv = resolve []
+     where
+         resolve path wtd = do
+             denv <- ask
+@@ -290,7 +296,11 @@ resolveWanted tenv = resolve []
+             let (name, predicates) = (fst predicates0, map (applyPred (effTypeSub st1)) (snd predicates0))
+             args <- forM predicates $ \p -> resolve (target: path) wtd
+                 { wtdType = predType p, wtdName = predName p, wtdBind = Nothing, wtdSearch = predSearchName p }
+-            return $ foldl App (Var name) args 
++                `catchError` \(Located sp err) ->
++                    throwError (Located sp (ViaInstance target name err))
++            let required = apply (effTypeSub st1) target
++            return (foldl App (Var name) (map fst args),
++                    Evidence (wtdName wtd) required name False (map snd args))
+ 
+         match = matchCandidate tenv
+ 
+diff --git a/src/Interp/TypeCheck/Infer.hs b/src/Interp/TypeCheck/Infer.hs
+index 173360e..c79a91c 100644
+--- a/src/Interp/TypeCheck/Infer.hs
++++ b/src/Interp/TypeCheck/Infer.hs
+@@ -64,8 +64,13 @@ typeChecker env e = do
+ typeOfExprWE :: Checker m => TEnv -> IEnv -> E' -> m (S', Eff)
+ typeOfExprWE outT outI e = withInferRollback $ typeOfExprWECore outT outI e
+ 
++-- A type annotation must still be checked, even when it wraps a single name.
++queryHead :: E' -> E'
++queryHead (At _ e) = queryHead e
++queryHead e = e
++
+ typeOfExprWECore :: Checker m => TEnv -> IEnv -> E' -> m (S', Eff)
+-typeOfExprWECore env ienv e = case stripAt e of
++typeOfExprWECore env ienv e = case queryHead e of
+     -- `:t 名字` 问的是这个绑定本身，不是在写一个新表达式。走推断会把方案
+     -- 实例化出的新鲜变量按 MR 默认成 Int/Float，多态 def 就被显示成单态
+     -- （`h x = x + 1` 明明能 `h 2.5`，:t 却说 Int -> Int）。
+@@ -75,7 +80,7 @@ typeOfExprWECore env ienv e = case stripAt e of
+         r <- inferExpr env ienv e
+         -- Inspecting a binding is not defining a wrapper around it: keep its
+         -- public slots, including distinct explicitly named slots of one type.
+-        let wanted = case stripAt e of
++        let wanted = case queryHead e of
+                 Var _ -> [w { wtdBind = wtdName w } | w <- irWanted r]
+                 _ -> irWanted r
+         (sch, _) <- closeBinding True S.empty env (irType r) wanted (irExpr r) (irNow r)
+@@ -96,7 +101,12 @@ inferExpr env ienv e = do
+     -- 编辑器 hover：记录每个带 span 的节点的推断类型（原始类型变量，最后由
+     -- programCheckerCore 用该批的最终替换统一 apply + normalizeT）。
+     case e of
+-        At sp _ -> modify (\s -> s { spanTypes = (sp, irType r2) : spanTypes s })
++        At sp inner -> modify $ \s -> s
++            { spanTypes = (sp, irType r2) : spanTypes s
++            , inspection = fmap (\info -> case inner of
++                Var n | Just sch <- M.lookup n env -> info
++                    { references = M.insert sp (n,sch) (references info) }
++                _ -> info) (inspection s) }
+         _       -> return ()
+     return r2
+ 
+@@ -723,6 +733,12 @@ inferDictCall env ienv head0 ordinary dicts = do
+             let expected' = apply (effTypeSub stD) expected
+             u <- unify (actual, expected') `catchError` \(Located _ reason) ->
+                 throwError $ Located (Just (daSpan d)) (DictArgMismatch (daName d) actual expected' reason)
++            let label = case stripAt (daExpr d) of
++                    Var v -> v
++                    DictCall h _ _ -> fromMaybe "<expression>" (dictHeadName h)
++                    _ -> "<expression>"
++            recordSelection (Just (daSpan d))
++                (Evidence (Just (daName d)) (apply u expected') label True [])
+             tmp <- freshInternal "dict"
+             return (compose u su0, ws <> irWanted rd,
+                 M.insert (dsHole slot) (Var tmp) solved, bs <> [(tmp, irExpr rd)], unionEff  now (irNow rd))
+@@ -1059,6 +1075,8 @@ constLitWant w = wtdLit w && case wtdType w of
+ -- 字面量的具体类型没有实例时，仍报 NumericLitMismatch（保持文案）。
+ litWantFail :: Wanted -> Located TypeError -> Located TypeError
+ litWantFail w e@(Located sp err) = case (wtdLit w, err) of
++    (True, ViaInstance t n inner) -> case litWantFail w (Located sp inner) of
++        Located _ cause -> Located sp (ViaInstance t n cause)
+     (True, NoImplicit _)       -> Located sp (NumericLitMismatch (litArg (wtdType w)))
+     (True, AmbiguousImpType _) -> Located sp (NumericLitMismatch (litArg (wtdType w)))
+     _ -> e
+diff --git a/src/Interp/TypeCheck/Kinds.hs b/src/Interp/TypeCheck/Kinds.hs
+index 1e5328e..e93cb6e 100644
+--- a/src/Interp/TypeCheck/Kinds.hs
++++ b/src/Interp/TypeCheck/Kinds.hs
+@@ -1,8 +1,9 @@
+ {-# LANGUAGE OverloadedStrings, FlexibleContexts #-}
+-module Interp.TypeCheck.Kinds (inferKinds, checkKinds) where
++module Interp.TypeCheck.Kinds (inferKinds, checkKinds, kindOf) where
+ 
+ import Control.Monad (foldM, forM, forM_, replicateM)
+ import Control.Monad.State.Strict
++import Control.Monad.Except (catchError)
+ import qualified Data.Map.Strict as M
+ import Data.Text (Text)
+ import qualified Data.Text as T
+@@ -24,6 +25,11 @@ resolve s k@(KVar i) = maybe k (resolve s) (M.lookup i s)
+ resolve s (KArr a b) = KArr (resolve s a) (resolve s b)
+ resolve _ Star = Star
+ 
++render :: Kind -> Text
++render Star = "Type"
++render (KVar _) = "_"
++render (KArr a b) = "(" <> render a <> " -> " <> render b <> ")"
++
+ equate :: Kind -> Kind -> K ()
+ equate x y = do
+     (_,s) <- get
+@@ -34,9 +40,6 @@ equate x y = do
+         (k,KVar i) -> bind i k
+         (a,b) -> bad ("incompatible kinds " <> render a <> " and " <> render b)
+   where
+-    render Star = "Type"
+-    render (KVar _) = "_"
+-    render (KArr a b) = "(" <> render a <> " -> " <> render b <> ")"
+     bad msg = lift (Left (KindError msg))
+     bind i k | occurs i k = bad "infinite kind"
+              | otherwise = modify' (\(j,s) -> (j,M.insert i k s))
+@@ -64,20 +67,33 @@ infer names = go
+             Nothing | n == "List" -> pure (KArr Star Star)
+                     | "$method@" `T.isPrefixOf` n || "$handlerRigid" `T.isPrefixOf` n -> pure Star
+                     | otherwise -> lift (lift (Left (UnknownTypeCtor n)))
+-        foldM step k as
+-    go (TApp h a) = go h >>= (\k -> step k a)
++        foldM (step n) k as
++    go (TApp h a) = go h >>= (\k -> step "type application" k a)
+     go (TFunc a e b) = do
+         mapM_ proper (concat (concat (M.elems (effParams e))))
+         proper a >> proper b >> pure Star
+     go (TTuple ts) = mapM_ proper ts >> pure Star
+     go (TList t) = proper t >> pure Star
+     go _ = pure Star
+-    step k a = do
++    step name k a = do
+         ka <- go a
+         r <- lift new
+-        lift (equate k (KArr ka r))
++        (_,sub) <- lift get
++        lift $ catchError (equate k (KArr ka r)) $ \err ->
++            lift $ Left $ case (err,resolve sub k) of
++                (KindError msg,KArr expected _) ->
++                    KindError (name <> " expects an argument of kind " <> render expected
++                        <> ", got " <> render (resolve sub ka) <> ". " <> msg)
++                (KindError msg,Star) -> KindError (name <> " is already fully applied. " <> msg)
++                _ -> err
+         pure r
+ 
++kindOf :: DEnv -> T' -> Either TypeError Kind
++kindOf denv t = do
++    names <- denvKinds denv
++    (k,(_,s)) <- runStateT (evalStateT (infer names t) M.empty) (0,M.empty)
++    pure (resolve s k)
++
+ checkKinds :: KEnv -> [T'] -> Either TypeError ()
+ checkKinds names ts = evalStateT (evalStateT checks M.empty) (0,M.empty)
+   where checks = forM_ ts $ \t -> infer names t >>= lift . equate Star
+diff --git a/src/Interp/TypeCheck/Solver.hs b/src/Interp/TypeCheck/Solver.hs
+index 604f569..1cbbe92 100644
+--- a/src/Interp/TypeCheck/Solver.hs
++++ b/src/Interp/TypeCheck/Solver.hs
+@@ -21,6 +21,12 @@ import Data.Maybe (isJust)
+ import Interp.TypeCheck.Declarations (checkTypeCons)
+ import Data.List (nub)
+ 
++recordSelection :: MonadState Counter m => Maybe Span -> Evidence -> m ()
++recordSelection Nothing _ = pure ()
++recordSelection (Just sp) evidence = modify $ \st -> st
++    { inspection = fmap (\info -> info { selections =
++        M.insert (sp,evSlot evidence) evidence (selections info) }) (inspection st) }
++
+ fresh :: MonadState Counter m => m T'
+ fresh = TVar <$> freshHole
+ 
+diff --git a/src/Interp/Types.hs b/src/Interp/Types.hs
+index ddbed61..d411d2d 100644
+--- a/src/Interp/Types.hs
++++ b/src/Interp/Types.hs
+@@ -64,7 +64,7 @@ data E'
+ data Opr    = OCmp CmpOpr deriving (Show, Eq)
+ data CmpOpr = OpEq | OpNe deriving (Show, Eq)
+ data Assoc  = AssocL | AssocR | AssocN deriving (Show, Eq)
+-data Span   = Span SourcePos SourcePos deriving (Show, Eq)
++data Span   = Span SourcePos SourcePos deriving (Show, Eq, Ord)
+ 
+ type Lev = Int
+ 
+@@ -256,6 +256,21 @@ type Depth   = Int
+ type HoleId  = Int
+ type HoleSol = Map HoleId E'
+ 
++-- Kept only for inspection requests. The map keys are source occurrences,
++-- not solver IDs (which change during retries and SCC inference).
++data Evidence = Evidence
++    { evSlot :: Maybe Text, evRequired :: T', evSelected :: Text
++    , evExplicit :: Bool, evChildren :: [Evidence]
++    } deriving (Show, Eq)
++
++data Inspection = Inspection
++    { selections :: Map (Span,Maybe Text) Evidence
++    , references :: Map Span (Text,S')
++    } deriving (Show, Eq)
++
++emptyInspection :: Inspection
++emptyInspection = Inspection mempty mempty
++
+ data Counter = Counter
+     { nextId :: Int
+     , effDefs :: Map Int Eff
+@@ -269,6 +284,7 @@ data Counter = Counter
+     -- ^ 编辑器 hover 用：记录带 span 的表达式在推断时得到的类型（原始、未替换；
+     --   由 programCheckerCore 用最终替换 + normalizeT 归一化后放进 CProgram.cSpanTypes）。
+     , spanTypes :: [(Span, T')]
++    , inspection :: Maybe Inspection
+     } deriving (Show, Eq)
+ 
+ data TypeError
+@@ -289,6 +305,7 @@ data TypeError
+     | CalleeNote Text S' TypeError
+     | WithNote Text TypeError
+     | CalleeNotChecked Text
++    | ViaInstance T' Text TypeError
+     | NoImplicit T'
+     | AmbiguousImp T' [Text]
+     | AmbiguousImpType T'
+diff --git a/test/check-isolation.py b/test/check-isolation.py
+new file mode 100644
+index 0000000..44383ab
+--- /dev/null
++++ b/test/check-isolation.py
+@@ -0,0 +1,54 @@
++"""Run with python3 test/check-isolation.py PATH_TO_INTERP from the repo root."""
++import json
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++
++exe = Path(sys.argv[1]).resolve(strict=True)
++prelude = Path("utils/prelude.itr").read_bytes()
++
++
++def run(*args, stdin=""):
++    return subprocess.run([exe, *args], input=stdin, text=True, encoding="utf-8",
++                          capture_output=True, cwd=root, timeout=40, check=True).stdout
++
++
++def clean(output, count):
++    assert not marker.exists(), "checker performed FileIO"
++    assert "RAN" not in output, output[:120]
++    lines = output.splitlines()
++    assert len(lines) == count, [line[:100] for line in lines]
++    return [json.loads(line) for line in lines]
++
++
++def good(doc):
++    assert not doc["diagnostics"], doc["diagnostics"]
++    assert any(t["t"] == "Int" for t in doc["types"]), doc["types"]
++
++
++with tempfile.TemporaryDirectory(dir=".") as tmp:
++    root = Path(tmp).resolve()
++    (root / "utils").mkdir()
++    (root / "utils/prelude.itr").write_bytes(prelude + b'\nputStrLn "PRELUDE_RAN";\n')
++    marker = root / "marker.txt"
++    (root / "Leaf.itr").write_text('''module Leaf;
++putStrLn "LEAF_RAN";
++writeFileRaw ("marker.txt", "ok");
++def x = 42;
++''')
++    (root / "Mid.itr").write_text('module Mid;\nimport "Leaf.itr" as L;\ndef y = L.x;\n')
++    (root / "Main.itr").write_text('import "Mid.itr" as M;\nM.y;\n')
++    (root / "Direct.itr").write_text('import "Leaf.itr" as L;\nL.x;\n')
++    (root / "Bad.itr").write_text('module Bad;\ndef x = missingValue;\n')
++    (root / "Error.itr").write_text('import "Bad.itr" as B;\nB.x;\n')
++    for flag, file in [("--check-types", "Direct.itr"), ("--check-json", "Main.itr")]:
++        good(clean(run(flag, file), 1)[0])
++    docs = clean(run("--check-server", stdin="Main.itr\nMain.itr\nError.itr\nDirect.itr\n"), 4)
++    for i in (0, 1, 3):
++        good(docs[i])
++    assert "missingValue" in str(docs[2]["diagnostics"]), docs[2]["diagnostics"]
++    output = run("Main.itr")
++    assert "PRELUDE_RAN" in output and "LEAF_RAN" in output, output[:200]
++    assert marker.read_text() == "ok"
++print("PASS: static imports, Prelude, server cache, diagnostics, execution control")
+diff --git a/test/check-types.expected.json b/test/check-types.expected.json
+index 031d388..2e8db97 100644
+--- a/test/check-types.expected.json
++++ b/test/check-types.expected.json
+@@ -5,175 +5,225 @@
+       "sc": 16,
+       "el": 2,
+       "ec": 17,
+-      "t": "String"
++      "symbol": null,
++      "t": "String",
++      "display": "String"
+     },
+     {
+       "sl": 2,
+       "sc": 18,
+       "el": 2,
+       "ec": 19,
+-      "t": "Int"
++      "symbol": null,
++      "t": "Int",
++      "display": "Int"
+     },
+     {
+       "sl": 2,
+       "sc": 23,
+       "el": 2,
+       "ec": 24,
+-      "t": "String"
++      "symbol": null,
++      "t": "String",
++      "display": "String"
+     },
+     {
+       "sl": 3,
+       "sc": 17,
+       "el": 3,
+       "ec": 18,
+-      "t": "a0 -> {e0} a0"
++      "symbol": null,
++      "t": "a0 -> {e0} a0",
++      "display": "a -> {e} a"
+     },
+     {
+       "sl": 3,
+       "sc": 17,
+       "el": 3,
+       "ec": 24,
+-      "t": "a0"
++      "symbol": null,
++      "t": "a0",
++      "display": "a"
+     },
+     {
+       "sl": 3,
+       "sc": 19,
+       "el": 3,
+       "ec": 24,
+-      "t": "a0"
++      "symbol": null,
++      "t": "a0",
++      "display": "a"
+     },
+     {
+       "sl": 3,
+       "sc": 20,
+       "el": 3,
+       "ec": 21,
+-      "t": "a0 -> {e0} a0"
++      "symbol": null,
++      "t": "a0 -> {e0} a0",
++      "display": "a -> {e} a"
+     },
+     {
+       "sl": 3,
+       "sc": 20,
+       "el": 3,
+       "ec": 23,
+-      "t": "a0"
++      "symbol": null,
++      "t": "a0",
++      "display": "a"
+     },
+     {
+       "sl": 3,
+       "sc": 22,
+       "el": 3,
+       "ec": 23,
+-      "t": "a0"
++      "symbol": null,
++      "t": "a0",
++      "display": "a"
+     },
+     {
+       "sl": 4,
+       "sc": 1,
+       "el": 4,
+       "ec": 8,
+-      "t": "P -> String"
++      "symbol": "getName",
++      "t": "P -> String",
++      "display": "P -> String"
+     },
+     {
+       "sl": 4,
+       "sc": 1,
+       "el": 4,
+       "ec": 21,
+-      "t": "String"
++      "symbol": null,
++      "t": "String",
++      "display": "String"
+     },
+     {
+       "sl": 4,
+       "sc": 9,
+       "el": 4,
+       "ec": 21,
+-      "t": "P"
++      "symbol": null,
++      "t": "P",
++      "display": "P"
+     },
+     {
+       "sl": 4,
+       "sc": 10,
+       "el": 4,
+       "ec": 11,
+-      "t": "String -> Int -> P"
++      "symbol": "P",
++      "t": "String -> Int -> P",
++      "display": "String -> Int -> P"
+     },
+     {
+       "sl": 4,
+       "sc": 10,
+       "el": 4,
+       "ec": 20,
+-      "t": "P"
++      "symbol": null,
++      "t": "P",
++      "display": "P"
+     },
+     {
+       "sl": 4,
+       "sc": 12,
+       "el": 4,
+       "ec": 17,
+-      "t": "String"
++      "symbol": null,
++      "t": "String",
++      "display": "String"
+     },
+     {
+       "sl": 4,
+       "sc": 18,
+       "el": 4,
+       "ec": 20,
+-      "t": "Int"
++      "symbol": null,
++      "t": "Int",
++      "display": "Int"
+     },
+     {
+       "sl": 5,
+       "sc": 1,
+       "el": 5,
+       "ec": 6,
+-      "t": "(Int -> {e0} Int) -> Int -> {e0} Int"
++      "symbol": "twice",
++      "t": "(Int -> {e0} Int) -> Int -> {e0} Int",
++      "display": "(Int -> {e} Int) -> Int -> {e} Int"
+     },
+     {
+       "sl": 5,
+       "sc": 1,
+       "el": 5,
+       "ec": 29,
+-      "t": "Int"
++      "symbol": null,
++      "t": "Int",
++      "display": "Int"
+     },
+     {
+       "sl": 5,
+       "sc": 7,
+       "el": 5,
+       "ec": 26,
+-      "t": "Int -> Int"
++      "symbol": null,
++      "t": "Int -> Int",
++      "display": "Int -> Int"
+     },
+     {
+       "sl": 5,
+       "sc": 8,
+       "el": 5,
+       "ec": 25,
+-      "t": "Int -> Int"
++      "symbol": null,
++      "t": "Int -> Int",
++      "display": "Int -> Int"
+     },
+     {
+       "sl": 5,
+       "sc": 20,
+       "el": 5,
+       "ec": 21,
+-      "t": "Int"
++      "symbol": null,
++      "t": "Int",
++      "display": "Int"
+     },
+     {
+       "sl": 5,
+       "sc": 20,
+       "el": 5,
+       "ec": 25,
+-      "t": "Int"
++      "symbol": null,
++      "t": "Int",
++      "display": "Int"
+     },
+     {
+       "sl": 5,
+       "sc": 22,
+       "el": 5,
+       "ec": 23,
+-      "t": "Int -> Int -> Int"
++      "symbol": "+",
++      "t": "Int -> Int -> Int",
++      "display": "Int -> Int -> Int"
+     },
+     {
+       "sl": 5,
+       "sc": 24,
+       "el": 5,
+       "ec": 25,
+-      "t": "Int"
++      "symbol": null,
++      "t": "Int",
++      "display": "Int"
+     },
+     {
+       "sl": 5,
+       "sc": 27,
+       "el": 5,
+       "ec": 29,
+-      "t": "Int"
++      "symbol": null,
++      "t": "Int",
++      "display": "Int"
+     }
+   ],
+   "defs": [
+diff --git a/test/check.sh b/test/check.sh
+index 5c8c48f..1acd4ad 100644
+--- a/test/check.sh
++++ b/test/check.sh
+@@ -37,6 +37,11 @@ if [ -z "$TEST_EXE" ] || [ ! -x "$TEST_EXE" ]; then
+ fi
+ step "hspec" "$TEST_EXE" --seed 42
+ 
++INTERP_BIN="${INTERP:-$(cabal list-bin exe:interp)}"
++step "static check isolation" python3 test/check-isolation.py "$INTERP_BIN"
++step "type and ability queries" python3 test/qol.py "$INTERP_BIN"
++step "editor" node test/editor-qol.js
++
+ step "golden" bash test/run-golden.sh
+ 
+ step "bench (RUNS=1 smoke)" env RUNS=1 bash bench/run.sh
+diff --git a/test/editor-qol.js b/test/editor-qol.js
+new file mode 100644
+index 0000000..a82aeeb
+--- /dev/null
++++ b/test/editor-qol.js
+@@ -0,0 +1,98 @@
++// Run the actual extension callbacks without starting a VS Code window.
++const assert = require('node:assert/strict');
++const fs = require('node:fs');
++const path = require('node:path');
++const vm = require('node:vm');
++const events = require('node:events');
++const stream = require('node:stream');
++const file = path.resolve(__dirname, '../editor/vscode-interp/extension.js');
++const results = [];
++const pending = [];
++const vscode = {
++  languages: { createDiagnosticCollection: () => ({ set: (_, ds) => results.push(ds), dispose() {} }) },
++  DiagnosticSeverity: { Warning: 1, Error: 0 },
++  Range: class {},
++  MarkdownString: class {
++    value = '';
++    appendMarkdown(s) { this.value += s; }
++    appendCodeblock(s) { this.value += s; }
++  },
++  Hover: class { constructor(md) { this.value = md.value; } },
++  Diagnostic: class { constructor(r, message) { this.message = message; } },
++  workspace: { getConfiguration: () => ({ get: (_, fallback) => fallback }) }
++};
++const ctx = {
++  module: {}, setTimeout, clearTimeout, process,
++  require: name => name === 'vscode' ? vscode : require(name)
++};
++vm.runInNewContext(fs.readFileSync(file, 'utf8') +
++  '\nmodule.exports.test = {runCheck, provideHover, display, check, schedule, serverFor, swap: f => { runCheck = f; }, mock: f => { cp.spawn = f; }};', ctx);
++const { provideHover, display, check, schedule, serverFor, swap, mock } = ctx.module.exports.test;
++const doc = { getWordRangeAtPosition: () => null, version: 1, getText: () => '', languageId: 'interp',
++  uri: { scheme: 'file', fsPath: file, toString: () => 'test' } };
++const reply = msg => ({ diagnostics: [{ sl:1, sc:1, el:1, ec:2, msg, code:'E0301' }] });
++
++(async () => {
++  swap(() => new Promise(resolve => pending.push(resolve)));
++  const old = check(doc, false);
++  doc.version++;
++  const next = check(doc, false);
++  assert.equal(check(doc, false), next);
++  pending[1](reply('fresh'));
++  await next;
++  pending[0](reply('stale'));
++  assert.equal(await old, null);
++  assert.equal(results.length, 1);
++  assert.equal(results[0][0].code, 'E0301');
++  assert.equal(results[0][0].message, 'fresh');
++  const closing = check(doc, true);
++  doc.isClosed = true;
++  pending[2](reply('closed'));
++  assert.equal(await closing, null);
++  doc.isClosed = false;
++  swap(async () => null);
++  await check(doc, true);
++  assert.equal(results.at(-1)[0].code, 'E0901');
++  let edits = 0;
++  swap(async () => { edits++; return reply('edit'); });
++  schedule(doc); schedule(doc);
++  await new Promise(resolve => setTimeout(resolve, 520));
++  assert.equal(edits, 1);
++  doc.lineAt = () => ({text: 'map map'});
++  const pos = {line: 0, character: 0};
++  const symbol = {name:'map', t:'raw', display:'f a', full:'forall f a. f a',
++    slots:[{name:'show0', type:'Show a', automatic:true}]};
++  assert.equal(display(symbol, 'full'), symbol.full);
++  assert.equal(display(symbol, 'debug'), symbol.t);
++  const loc = {sl:1, sc:1, el:1, ec:4};
++  swap(async () => ({version:2, diagnostics:[], symbols:[symbol],
++    types:[{...loc, t:'Int', symbol:null}, {...loc, sc:5, ec:8, t:'Int', symbol:'map'}],
++    resolutions:[{...loc, sc:5, ec:8, selected:'showList', required:'Show [Int]',
++      children:[{selected:'showInt', required:'Show Int'}]}]}));
++  doc.version++;
++  assert.doesNotMatch((await provideHover(doc, pos)).value, /show0|f a/);
++  assert.equal(await provideHover(doc, {...pos, character:3}), null);
++  const hover = await provideHover(doc, {...pos, character:4});
++  assert.match(hover.value, /f a.*show0.*showList.*showInt/s);
++  mock(() => Object.assign(new events.EventEmitter(), {
++    stdin: new stream.PassThrough(), stdout: new stream.PassThrough(),
++    stderr: new stream.PassThrough(), exitCode: null, kill() { this.killed = true; }
++  }));
++  const first = serverFor('one');
++  assert.notEqual(serverFor('two'), first);
++  assert.equal(serverFor('one'), first);
++  const root = path.resolve(__dirname, '..');
++  const server = serverFor(root);
++  const dirty = ctx.module.exports.test.runCheck(path.join(__dirname, 'probe.itr'), '未保存', true);
++  const target = server.proc.stdin.read().toString().trim();
++  assert.equal(path.dirname(target), __dirname);
++  assert.equal(fs.readFileSync(target, 'utf8'), '未保存');
++  const bytes = Buffer.from('{"msg":"中文"}\n');
++  server.proc.stdout.write(bytes.subarray(0, 10));
++  server.proc.stdout.write(bytes.subarray(10));
++  assert.equal((await dirty).msg, '中文');
++  assert.equal(fs.existsSync(target), false);
++  ctx.module.exports.deactivate();
++  assert.equal(first.proc.killed, true);
++  console.log('PASS editor request order, deduplication, close, error, debounce, separate roots, hover, dirty buffer, UTF-8');
++})().catch(e => { console.error(e); process.exitCode = 1; });
+diff --git a/test/qol.py b/test/qol.py
+new file mode 100644
+index 0000000..441b779
+--- /dev/null
++++ b/test/qol.py
+@@ -0,0 +1,71 @@
++"""Exercise the editor protocol and REPL against a built interpreter."""
++import json
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++
++exe = Path(sys.argv[1]).resolve(strict=True)
++
++
++def run(*args, stdin=""):
++    return subprocess.run([exe, *args], input=stdin, text=True, encoding="utf-8",
++                          capture_output=True, timeout=60, check=True).stdout
++
++
++defs = '''def renderPair x y = (show x, show y);
++def custom = Show { show' = lambda x -> "custom" } :: Show Int;
++'''
++with tempfile.TemporaryDirectory(dir=".") as tmp:
++    path = Path(tmp).resolve().relative_to(Path.cwd()) / "probe.itr"
++    path.write_text(defs + '''renderPair @{show0 = custom} 1 2;
++show [Just 1];
++data Ticket = Ticket Int;
++show [Just (Ticket 1)];
++def local map = map 1;
++''', encoding="utf-8")
++    doc = json.loads(run("--check-json", str(path)))
++    assert doc["version"] == 2
++    sym = next(s for s in doc["symbols"] if s["name"] == "renderPair")
++    assert [s["name"] for s in sym["slots"]] == ["show0", "show1"], sym
++    assert "show0" in sym["full"] and "show0" not in sym["display"], sym
++    assert any(t["sl"] == 7 and t["sc"] == 17 and t["symbol"] is None for t in doc["types"])
++    assert any(t["symbol"] == "renderPair" for t in doc["types"])
++    evs = doc["resolutions"]
++    assert {(r["slot"], r["selected"], r["source"]) for r in evs if r["sl"] == 3} == {
++        ("show0", "custom", "explicit"), ("show1", "showInt", "automatic")}
++    tree = next(r for r in evs if r["sl"] == 4)
++    for name in ["showList", "showMaybe", "showInt"]:
++        assert tree["selected"] == name, tree
++        tree = next(iter(tree["children"]), None)
++    assert tree is None
++    err, = doc["diagnostics"]
++    assert (err["sl"], err["code"], err["severity"]) == (6, "E0301", "error"), err
++    assert all(x in err["msg"] for x in ["Show Ticket", "showList", "showMaybe"]), err
++    path.write_text('import Container.Functor as F;\ndef bad (x :: F.Functor Int) = x;\n')
++    kind, = json.loads(run("--check-types", str(path)))["diagnostics"]
++    assert kind["code"] == "E0201" and "got Type" in kind["msg"], kind
++
++out = run(stdin='''import Container.Functor as F;
++:kind F.Functor
++:type-full F.Functor
++:instances Show
++:resolve Show [Maybe Int]
++:resolve Show a
++:explain putStrLn "SHOULD_NOT_RUN"
++''' + defs + ''':info renderPair
++:explain renderPair @{show0 = custom} 1 2
++renderPair @{show0 = custom} 1 2;
++show @{s = showList @{show0 = custom}} [1,2];
++show [1,2];
++:q
++''')
++for part in ["(Type -> Type) -> Type", "forall f. (forall a b. (a -> b) -> f a -> f b)",
++             "showList :: forall", "show0 = showMaybe", "show0 = showInt", "closed type",
++             "@{show1 = ...}", "show0 = custom : Show Int (explicit)",
++             'Value: ("custom", "2")', 'Value: "[custom,custom]"', 'Value: "[1,2]"']:
++    assert part in out, (part, out)
++assert "SHOULD_NOT_RUN" not in out
++out = run(stdin=":type-full id :: Int -> Int\n:t id :: Bool\n:q\n")
++assert "Int -> Int" in out and "Type Error" in out, out
++print("PASS editor JSON, scoped types, kind errors, resolution trees, explicit slots and REPL")

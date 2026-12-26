@@ -1,0 +1,5 @@
+PASS editor JSON, scoped types, kind errors, resolution trees, explicit slots and REPL
+PASS: static imports, Prelude, server cache, diagnostics, execution control
+PASS editor request order, deduplication, close, error, debounce, separate roots, hover, dirty buffer, UTF-8
+verified 4e2b87a
+verified 66b006c

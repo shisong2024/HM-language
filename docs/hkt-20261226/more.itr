@@ -1,0 +1,12 @@
+ability Monad m = Monad {
+    pure' :: a -> m a,
+    bind' :: m a -> (a -> m b) -> m b
+} derived;
+def bindMaybe x f = match x with None -> None | Just v -> f v;
+implicit def im = Monad { pure' = Just, bind' = bindMaybe } :: Monad Maybe;
+bind (Just 1) (lambda x -> Just (x > 0));
+pure true :: Maybe Bool;
+ability Bifunctor f = Bifunctor { bimap' :: (a -> b) -> (c -> d) -> f a c -> f b d } derived;
+def bi f g x = match x with Left a -> Left (f a) | Right b -> Right (g b);
+implicit def bb = Bifunctor { bimap' = bi } :: Bifunctor Either;
+bimap (lambda x -> x > 0) (lambda x -> if x then 1 else 0) (Left 5 :: Either Int Bool);

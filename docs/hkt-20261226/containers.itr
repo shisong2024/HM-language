@@ -1,0 +1,25 @@
+import Container.Functor as F;
+import Container.Map as M;
+import Container.Seq as Q;
+
+implicit def functorMap = F.Functor { fmap' = M.map } :: F.Functor (M.Map k);
+
+def mapSeq f xs = match Q.viewL xs with
+      None -> empty
+    | Just (x,rest) -> Q.cons (f x) (mapSeq f rest);
+implicit def functorSeq = F.Functor { fmap' = mapSeq } :: F.Functor Q.Seq;
+
+def tree = M.insert 1 10 (M.insert 2 20 (M.insert 3 30 M.Leaf));
+def flags = F.fmap (lambda n -> n > 15) tree;
+def xs = F.fmap (lambda n -> n > 1) (Q.cons 1 (Q.singleton 2));
+
+def example {d :: F.Functor f} (xs :: f Int) (ys :: f Bool) =
+    (d.fmap' (lambda x -> x > 0) xs, d.fmap' (lambda x -> if x then 1 else 0) ys);
+
+putStrLn "===HKT-BEGIN===";
+putStrLn (show [M.lookup 1 flags, M.lookup 2 flags, M.lookup 3 flags]);
+putStrLn (show (Q.index 0 xs, Q.index 1 xs));
+putStrLn (show (example (Just 42) (Just false)));
+putStrLn (show (example [1,2] [true,false]));
+putStrLn (show (F.fmap (lambda n -> n > 1) (Right 3 :: Either String Int)));
+putStrLn "===HKT-END===";

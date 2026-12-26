@@ -1,0 +1,1070 @@
+diff --git a/app/Main.hs b/app/Main.hs
+index 702e058..7dffb01 100644
+--- a/app/Main.hs
++++ b/app/Main.hs
+@@ -784,7 +784,8 @@ restrictSession ex s = s
+     { sTEnv     = rk (sTEnv s) (meVals ex `S.union` meImps ex)
+     , sEnv      = rk (sEnv s) (meVals ex `S.union` meImps ex)
+     , sDEnv     = (sDEnv s)
+-        { denvCtors      = rk (denvCtors (sDEnv s)) (meCtors ex)
++        { denvKinds      = (\ks -> rk ks (meTypes ex)) <$> denvKinds (sDEnv s)
++        , denvCtors      = rk (denvCtors (sDEnv s)) (meCtors ex)
+         , denvDatas      = rk (denvDatas (sDEnv s)) (meTypes ex)
+         , denvAbilities  = S.intersection (denvAbilities (sDEnv s)) (meAbils ex)
+         , denvEffs       = S.intersection (denvEffs (sDEnv s)) (meEffs ex)
+@@ -815,7 +816,8 @@ applyView register allowDupAlias target ref view = do
+             { sTEnv     = M.union (sTEnv view) (sTEnv target)
+             , sEnv      = M.union (sEnv view) (sEnv target)
+             , sDEnv     = DEnv
+-                { denvCtors      = M.union (denvCtors vd) (denvCtors td)
++                { denvKinds = M.union <$> denvKinds vd <*> denvKinds td
++                , denvCtors      = M.union (denvCtors vd) (denvCtors td)
+                 , denvDatas      = M.union (denvDatas vd) (denvDatas td)
+                 , denvAbilities  = S.union (denvAbilities vd) (denvAbilities td)
+                 , denvEffs       = S.union (denvEffs vd) (denvEffs td)
+@@ -946,7 +948,8 @@ deleteExports ex s = s
+     { sTEnv     = M.withoutKeys (sTEnv s) (meVals ex)
+     , sEnv      = M.withoutKeys (sEnv s) (meVals ex)
+     , sDEnv     = (sDEnv s)
+-        { denvCtors      = M.withoutKeys (denvCtors (sDEnv s)) (meCtors ex)
++        { denvKinds      = (\ks -> M.withoutKeys ks (meTypes ex)) <$> denvKinds (sDEnv s)
++        , denvCtors      = M.withoutKeys (denvCtors (sDEnv s)) (meCtors ex)
+         , denvDatas      = M.withoutKeys (denvDatas (sDEnv s)) (meTypes ex)
+         , denvAbilities  = denvAbilities (sDEnv s) `S.difference` meAbils ex
+         , denvEffs       = denvEffs (sDEnv s) `S.difference` meEffs ex
+@@ -1018,6 +1021,7 @@ showModules s = do
+ 
+ typeRefs :: T' -> S.Set Text
+ typeRefs = \case
++    TApp h t -> typeRefs h <> typeRefs t
+     TCon n ts -> S.insert n (S.unions (map typeRefs ts))
+     TList t -> typeRefs t
+     TTuple ts -> S.unions (map typeRefs ts)
+@@ -1029,6 +1033,7 @@ typeLabels = \case
+     TFunc a e b -> S.unions [typeLabels a, effLabs e, typeLabels b]
+     TList t -> typeLabels t
+     TTuple ts -> S.unions (map typeLabels ts)
++    TApp h t -> typeLabels h <> typeLabels t
+     TCon _ ts -> S.unions (map typeLabels ts)
+     _ -> S.empty
+ 
+diff --git a/docs/H3R1.md b/docs/H3R1.md
+new file mode 100644
+index 0000000..74983f5
+--- /dev/null
++++ b/docs/H3R1.md
+@@ -0,0 +1,42 @@
++# H3R1 研究分支使用说明
++
++基于 4e2b87a，以 research/hkt 工作树为准。此处的 H3 和 R1 是本项目的范围编号。主分支尚未采用这两项扩展。
++
++## 第一个例子
++
++在项目根目录运行脚本。声明头的 f 在整份字典中共享。a、b 属于字段，每次投影独立实例化。
++
++```haskell
++ability Functor f = Functor { fmap :: (a -> b) -> f a -> f b };
++def d = Functor { fmap = fmapMaybe } :: Functor Maybe;
++(d.fmap id (Just true), d.fmap id (Just 1));
++```
++
++运行结果为 `((Just true), (Just 1))`。未写 forall 时，字段里未由声明头绑定的小写单字母变量自动量化。显式写法为 `forall a b. (a -> b) -> f a -> f b`。显式绑定名不能重复或遮蔽字典参数。
++
++若要直接调用全局函数，沿用尾撇字段加 derived 的约定。[Container.Functor](../utils/Container/Functor.itr) 按需导入，提供 List、Maybe、Either 实例。以下程序与上面的自定义声明分开运行。
++
++```haskell
++import Container.Functor as F;
++F.fmap (lambda x -> x > 1) [1,2,3];
++```
++
++[跨模块样例](../test/hkt.itr) 还包含固定键的 Map 和通过 viewL、cons 递归实现的 Seq 实例。Seq 示例用于验证接口，并未针对超长序列优化。Map 样例检查三个节点的值类型从 Int 变为 Bool。
++
++## 实现边界
++
++- H3 支持 Type、有限箭头 kind、应用和部分应用。List a 与 [a] 共用原有列表表示。List 成为保留的内建类型名。命名类型延续 TCon 表示，变量头的应用由 TApp 表示，代入后归一化。没有 kind 多态、类型级 lambda、类型族或高阶搜索。类型别名仍需写满实参。
++- [Kinds.hs](../src/Interp/TypeCheck/Kinds.hs) 先分配本批所有声明头，再检查各构造器，支持互递归。未受约束的 kind 变量默认 Type。模块导入、导出和撤销同步处理 kind 信息。
++- R1 仅在 ability 字段引入 forall。构造时为每个方法分配独立刚性变量，拒绝泄漏到外部参数、闭包环境或隐式约束的实现。多态字段初始化必须无立即效果。投影会重新实例化，模式拆包只获得该次打开的一个实例。多态字典构造器必须一次给齐字段，通用 setter 不允许替换多态字段。
++- 普通 data 的字段、函数形参及任意嵌套位置没有开放 forall。示例中无效果标记的回调要求纯函数。没有新增显式效果变量。运行时继续使用现有记录和字典，未改动求值器。
++
++## 验证
++
++```bash
++cabal build --enable-optimization=2 all test:interp-test
++"$(cabal list-bin test:interp-test)" --seed 42
++INTERP="$(cabal list-bin exe:interp)" bash test/run-golden.sh
++"$(cabal list-bin exe:interp)" --check-types test/hkt.itr
++```
++
++在 WSL 调用 Windows Cabal 时，先用 wslpath -u 转换 list-bin 的输出，并去掉末尾回车。金标沿用主目录现有的 test.txt 等本地输入。独立运行专项测试可向测试程序传入 `--match H3R1`。
+diff --git a/interp.cabal b/interp.cabal
+index a7ce4fa..d32e699 100644
+--- a/interp.cabal
++++ b/interp.cabal
+@@ -17,6 +17,7 @@ library
+                       Interp.Synonym
+                       Interp.Computation
+     other-modules:    Interp.TypeCheck.Common
++                      Interp.TypeCheck.Kinds
+                       Interp.TypeCheck.Solver
+                       Interp.TypeCheck.Declarations
+                       Interp.TypeCheck.Pattern
+diff --git a/src/Interp/Builtin.hs b/src/Interp/Builtin.hs
+index 1a6434a..4dc08fa 100644
+--- a/src/Interp/Builtin.hs
++++ b/src/Interp/Builtin.hs
+@@ -163,7 +163,7 @@ initSession = Session
+     }
+ 
+ emptyDEnv :: DEnv
+-emptyDEnv = DEnv M.empty M.empty S.empty (S.fromList ["Console", "FileIO"]) M.empty M.empty
++emptyDEnv = DEnv (Right M.empty) M.empty M.empty S.empty (S.fromList ["Console", "FileIO"]) M.empty M.empty
+ 
+ emptyCounter :: Int -> Counter
+ emptyCounter n = Counter n M.empty [] M.empty S.empty S.empty S.empty []
+diff --git a/src/Interp/Parser.hs b/src/Interp/Parser.hs
+index 7d55425..fc1c455 100644
+--- a/src/Interp/Parser.hs
++++ b/src/Interp/Parser.hs
+@@ -62,7 +62,7 @@ reserved =
+     ]
+ 
+ reservedType :: [Text]
+-reservedType = ["Int", "Bool", "String", "Float"]
++reservedType = ["List", "Int", "Bool", "String", "Float"]
+ 
+ isVarFirst :: Char -> Bool
+ isVarFirst c = isLower c || c == '_'
+@@ -600,7 +600,9 @@ parseTypeApp vars = do
+     h <- parseTypeAtom vars
+     rest <- many (parseTypeAtom vars)
+     case (h, rest) of
+-        (TCon n as, rs) -> return (TCon n (as ++ rs))
++        (TCon {}, _) -> return (foldl typeApp h rest)
++        (TVar _, _) -> return (foldl typeApp h rest)
++        (TApp {}, _) -> return (foldl typeApp h rest)
+         (_, []) -> return h
+         _ -> fail "type application on a non-type-constructor"
+ 
+@@ -719,10 +721,10 @@ parseDataCore sh = do
+         _ -> return ()
+     let vars = zip ps [0..]
+     cs <- if sh then (do
+-        fs <- fldBraces (string "::" <?> "::") (parseTypeWith vars)
++        fs <- fldBraces (string "::" <?> "::") (methodType vars)
+         return [(n, map snd fs, map fst fs)]) <|> constructors vars
+         else constructors vars
+-    case [(c, i) | (c, args, _) <- cs, i <- concatMap strayTvs args] of
++    case [(c, i) | (c, args, _) <- cs, i <- concatMap strayTvs args, not sh] of
+         [] -> return ()
+         ((c, i): _) -> fail $ unpack (T.unwords
+             ["constructor", c, "uses type variable", pack [chr (negate i)], "which is not a parameter of", n]
+@@ -736,15 +738,32 @@ parseDataCore sh = do
+         (M.fromList [(f, (c, i)) | (c, _, fs) <- cs, (i, f) <- zip [0 :: Int ..] fs]) der
+     where
+         constructors vars = lexeme (char '=' <?> "=")
+-            *> sepBy1 (parseCtorDecl vars) (lexeme (char '|' <?> "|"))
++            *> sepBy1 (parseCtorDecl sh vars) (lexeme (char '|' <?> "|"))
+ 
+ dups :: Eq a => [a] -> [a]
+ dups xs = [x | (i, x) <- zip [0 :: Int ..] xs, x `elem` drop (i + 1) xs]
+ 
+-parseCtorDecl :: [(Text, TypeVar)] -> Parser (Text, [T'], [Text])
+-parseCtorDecl vars = do
++-- Only ability fields introduce local quantifiers. Declaration variables use
++-- nonnegative indices, method binders use negative indices local to one field.
++methodType :: [(Text, TypeVar)] -> Parser T'
++methodType vars = do
++    explicit <- optional (try (symbol "forall"))
++    case explicit of
++        Nothing -> parseTypeWith vars
++        Just _ -> do
++            names <- some varName
++            _ <- lexeme (char '.')
++            when (length (nub names) /= length names || any (`elem` map fst vars) names)
++                (fail "duplicate or shadowed method binder")
++            let locals = zip names [-1000,-1001..]
++            ty <- parseTypeWith (locals ++ vars)
++            when (any (> -1000) (strayTvs ty)) (fail "unbound method variable")
++            return ty
++
++parseCtorDecl :: Bool -> [(Text, TypeVar)] -> Parser (Text, [T'], [Text])
++parseCtorDecl ability vars = do
+     n <- upperName
+-    m <- optional (fldBraces (string "::" <?> "::") (parseTypeWith vars))
++    m <- optional (fldBraces (string "::" <?> "::") (if ability then methodType vars else parseTypeWith vars))
+     case m of
+         Just fs -> return (n, map snd fs, map fst fs)
+         Nothing -> do
+@@ -1088,7 +1107,8 @@ strayTvs = \case
+     TVar i -> [i | i < 0]
+     TList t -> strayTvs t
+     TTuple ts -> concatMap strayTvs ts
+-    TFunc a _ b -> strayTvs a <> strayTvs b
++    TFunc a e b -> strayTvs a <> strayTvs b <> concatMap strayTvs (concat (concat (M.elems (effParams e))))
++    TApp h t -> strayTvs h <> strayTvs t
+     TCon _ as -> concatMap strayTvs as
+ 
+ ---
+diff --git a/src/Interp/Pretty.hs b/src/Interp/Pretty.hs
+index 958b679..771f798 100644
+--- a/src/Interp/Pretty.hs
++++ b/src/Interp/Pretty.hs
+@@ -102,6 +102,7 @@ printT' = go False
+             TTuple tps -> "(" <> T.intercalate ", " (fmap (go False) tps) <> ")"
+             TVar i -> "a" <> pack (show i)
+             t@TFunc {} -> parenIf needParen (arrowSpine t)
++            TApp h t -> parenIf needParen (go False h <> " " <> go True t)
+             TCon n x
+                 | Just f <- T.stripPrefix "$get_" n, [rho, alpha] <- x ->
+                     parenIf needParen ("{" <> f <> " : " <> go False alpha <> " | " <> go False rho <> "}")
+@@ -129,6 +130,7 @@ printT' = go False
+ -- | 显示层短名：`Data.Set.Set` → `Set`。内部合成名（`$` 前缀）原样保留。
+ shortName :: Text -> Text
+ shortName n
++    | Just i <- T.stripPrefix "$method@" n = "rigid" <> snd (T.breakOnEnd ":" i)
+     | "$" `T.isPrefixOf` n = n
+     | otherwise = case T.splitOn "." n of
+         []     -> n
+@@ -215,6 +217,7 @@ prettyTypeError = \case
+     DeclRoleChanged n -> "Cannot change " <> tick n <> " between data and ability in a live scope."
+     HandleError msg -> "Handler/effect error: " <> msg
+     FieldError msg -> "Field error: " <> msg
++    KindError msg -> "Kind error: " <> msg
+     InstanceFixpointNotConverged names ->
+         "Implicit instances and definitions did not reach a stable interface within the round budget"
+         <> (if null names then "" else
+@@ -365,13 +368,27 @@ printBatch src bn lprs tps vals perr =
+                             | (c, sch) <- M.toAscList (ctorSchemes d) ]
+             StmtAbility d -> "ability " <> T.unwords (dName d: dParams d) <> "\n"
+                 <> T.concat [ "  " <> c <> fieldNames d c <> " : "
+-                              <> (\(Forall _ _ t) -> prettyT' t) sch <> "\n"
++                              <> abilityConstructor d c sch <> "\n"
+                             | (c, sch) <- M.toAscList (ctorSchemes d) ]
+             StmtEff n -> "effect " <> n <>"\n"
+             StmtOperations d -> "effect " <> edName d <> " " <> T.unwords (edParams d) <> "\n"
+             StmtType n ps t -> "type " <> T.unwords (n : ps) <> " = " <> prettyT' t <> "\n"
+             StmtInfix n fx -> fixityTxt n fx <> "\n"
+ 
++        abilityConstructor d c (Forall _ _ ty) = case lookup c (dCtors d) of
++            Just args | any (any (< 0) . varOrder) args ->
++                let arity = length (dParams d)
++                    render t =
++                        let vs = dedup (filter (< 0) (varOrder t))
++                            ren = M.fromList (zip vs [arity..])
++                            names = T.unwords [printT' (TVar (ren M.! v)) | v <- vs]
++                            body = printT' (renumberT ren t)
++                        in if null vs then "(" <> body <> ")"
++                           else "(forall " <> names <> ". " <> body <> ")"
++                in T.intercalate " -> " (map render args ++
++                    [printT' (TCon (dName d) (map TVar [0..arity-1]))])
++            _ -> prettyT' ty
++
+         implicitDef :: Text -> Int -> Text
+         implicitDef n i = "implicit def " <> n <> case M.lookup i tps of
+             Just (TyDef _ sch) -> " : " <> prettyS' sch <> "\n"
+@@ -396,6 +413,7 @@ renumberT m = go
+                 }) (go r)
+             TVar i -> TVar (M.findWithDefault i i m)
+             TString -> TString
++            TApp h t -> typeApp (go h) (go t)
+             TCon n args -> TCon n (fmap go args)
+ 
+ varOrder :: T' -> [TypeVar]
+@@ -408,6 +426,7 @@ varOrder = \case
+     TList t -> varOrder t
+     TTuple ts -> concatMap varOrder ts
+     TFunc g e r -> varOrder g <> concatMap varOrder (concat (concat (M.elems (effParams e)))) <> varOrder r
++    TApp h t -> varOrder h <> varOrder t
+     TCon _ args -> concatMap varOrder args
+ 
+ normalizeT :: T' -> T'
+@@ -473,6 +492,7 @@ effVarOrder = \case
+     TFunc a e b -> effVarOrder a <> S.toAscList (effVars e) <> effVarOrder b
+     TList t -> effVarOrder t
+     TTuple ts -> concatMap effVarOrder ts
++    TApp h t -> effVarOrder h <> effVarOrder t
+     TCon _ ts -> concatMap effVarOrder ts
+     _ -> []
+ 
+diff --git a/src/Interp/Qualify.hs b/src/Interp/Qualify.hs
+index bd84234..f14ad1d 100644
+--- a/src/Interp/Qualify.hs
++++ b/src/Interp/Qualify.hs
+@@ -109,6 +109,7 @@ qualifyProgram a prs = map (stmt (topsOf prs)) prs
+ 
+         typ :: Tops -> T' -> T'
+         typ t = \case
++            TApp h a -> typeApp (typ t h) (typ t a)
+             TCon n ts -> TCon (qual (tTypes t) n) (map (typ t) ts)
+             TList u   -> TList (typ t u)
+             TTuple ts -> TTuple (map (typ t) ts)
+@@ -202,6 +203,7 @@ renameTypeRefStmt m = stmt
+ 
+         typ :: T' -> T'
+         typ = \case
++            TApp h a -> typeApp (typ h) (typ a)
+             TCon n ts -> TCon (rn n) (map typ ts)
+             TList u -> TList (typ u)
+             TTuple ts -> TTuple (map typ ts)
+@@ -295,6 +297,7 @@ resolveAliasStmt am = stmt
+ 
+     typ :: T' -> T'
+     typ = \case
++        TApp h a -> typeApp (typ h) (typ a)
+         TCon n ts -> TCon (rn n) (map typ ts)
+         TList u -> TList (typ u)
+         TTuple ts -> TTuple (map typ ts)
+diff --git a/src/Interp/Synonym.hs b/src/Interp/Synonym.hs
+index 49427cd..871d26f 100644
+--- a/src/Interp/Synonym.hs
++++ b/src/Interp/Synonym.hs
+@@ -91,6 +91,7 @@ expandT tab = go S.empty
+             TFunc a e b -> do
+                 args <- mapM (mapM (mapM (go seen))) (effParams e)
+                 TFunc <$> go seen a <*> pure (e { effParams = args }) <*> go seen b 
++            TApp h t -> typeApp <$> go seen h <*> go seen t
+             TCon n args -> case M.lookup n tab of
+                 Nothing -> TCon n <$> mapM (go seen) args
+                 Just (ps, rhs)
+@@ -113,6 +114,7 @@ subst m = \case
+     TList t   -> TList (subst m t)
+     TTuple ts -> TTuple (map (subst m) ts)
+     TFunc a e b -> TFunc (subst m a) (e { effParams = M.map (map (map (subst m))) (effParams e) }) (subst m b)
++    TApp h t -> typeApp (subst m h) (subst m t)
+     TCon n as -> TCon n (map (subst m) as)
+ 
+ tshow :: Show a => a -> Text
+diff --git a/src/Interp/TypeCheck.hs b/src/Interp/TypeCheck.hs
+index 33c6546..c6693f8 100644
+--- a/src/Interp/TypeCheck.hs
++++ b/src/Interp/TypeCheck.hs
+@@ -558,5 +558,6 @@ candidateHeadsOverlap (Forall av _ at) (Forall bv _ bt) =
+                 (TList x,TList y) -> solve allowed su x y
+                 (TTuple xs,TTuple ys) -> pairs xs ys
+                 (TCon n xs,TCon m ys) | n == m -> pairs xs ys
++                (l,r) | Just (f,x) <- splitApp l, Just (g,y) <- splitApp r -> pairs [f,x] [g,y]
+                 (TFunc x e y,TFunc u f v) | e == f -> pairs [x,y] [u,v]
+                 _ -> Nothing
+\ No newline at end of file
+diff --git a/src/Interp/TypeCheck/Declarations.hs b/src/Interp/TypeCheck/Declarations.hs
+index af86227..b239cae 100644
+--- a/src/Interp/TypeCheck/Declarations.hs
++++ b/src/Interp/TypeCheck/Declarations.hs
+@@ -2,6 +2,7 @@
+ module Interp.TypeCheck.Declarations where
+ 
+ import Interp.Types
++import Interp.TypeCheck.Kinds
+ 
+ import Control.Monad (forM_, unless)
+ import Control.Monad.Except (MonadError (throwError))
+@@ -13,7 +14,7 @@ import qualified Data.Map as M
+ import qualified Data.Set as S
+ 
+ import Control.Monad.Reader (MonadReader (ask))
+-import Interp.Parser (dataDeclsOf)
++import Interp.Parser (dataDeclsOf, strayTvs)
+ import Interp.TypeCheck.Common
+ 
+ typeCtorArity :: DEnv -> Text -> Maybe Int
+@@ -26,22 +27,17 @@ typeCtorArity denv n = case M.lookup n (denvDatas denv) of
+     _ -> Nothing
+ 
+ checkTypeCons :: MonadError (Located TypeError) m => DEnv -> T' -> m ()
+-checkTypeCons denv = \case
+-    TInt -> return ()
+-    TBool -> return ()
+-    TString -> return ()
+-    TFloat -> return ()
+-    TVar _ -> return ()
+-    TList t -> checkTypeCons denv t
+-    TTuple ts -> mapM_ (checkTypeCons denv) ts
+-    TFunc a e b -> checkEffRow denv e >> checkTypeCons denv a >> checkTypeCons denv b
+-    TCon n as -> do
+-        case M.lookup n (denvDatas denv) of
+-            Nothing -> throwError $ Located Nothing $ UnknownTypeCtor n
+-            Just _ -> case typeCtorArity denv n of
+-                Just k | k /= length as -> throwError $ Located Nothing $ TypeCtorArityMisMatch n k (length as)
+-                _ -> return ()
+-        mapM_ (checkTypeCons denv) as
++checkTypeCons denv ty = do
++    checkEffTypes denv ty
++    case ty of
++        TCon n as | Just k <- typeCtorArity denv n, k /= length as ->
++            throwError $ Located Nothing $ TypeCtorArityMisMatch n k (length as)
++        _ -> pure ()
++    checkJointKinds denv [ty]
++
++checkJointKinds :: MonadError (Located TypeError) m => DEnv -> [T'] -> m ()
++checkJointKinds denv ts = either (throwError . Located Nothing) pure
++    (denvKinds denv >>= (\names -> checkKinds names ts))
+ 
+ checkAbilityType :: MonadError (Located TypeError) m => DEnv -> T' -> m ()
+ checkAbilityType denv ty = do
+@@ -64,12 +60,15 @@ checkEffTypes denv = \case
+     TFunc a e b -> checkEffRow denv e >> checkEffTypes denv a >> checkEffTypes denv b
+     TList a -> checkEffTypes denv a
+     TTuple as -> mapM_ (checkEffTypes denv) as
++    TApp h a -> checkEffTypes denv h >> checkEffTypes denv a
+     TCon _ as -> mapM_ (checkEffTypes denv) as
+     _ -> return ()
+ 
+ buildDEnv :: [DataDecl] -> DEnv
+-buildDEnv ds = DEnv
+-    { denvCtors = M.fromList [(c, ctorInfo d args) | d <- ds, (c, args) <- dCtors d]
++buildDEnv ds = env where
++  env = DEnv
++    { denvKinds = inferKinds M.empty (denvDatas env) (denvCtors env)
++    , denvCtors = M.fromList [(c, ctorInfo d args) | d <- ds, (c, args) <- dCtors d]
+     , denvDatas = M.fromList [(dName d, map fst (dCtors d)) | d <- ds]
+     , denvAbilities = S.empty
+     , denvEffs = S.fromList ["Console", "FileIO"]
+@@ -89,7 +88,8 @@ mergeDEnv new old =
+     let redefined = M.keysSet (denvDatas new)
+         stale = concat [cs | (n, cs) <- M.toList (denvDatas old), S.member n redefined]
+     in DEnv
+-        { denvCtors = M.union (denvCtors new) (foldr M.delete (denvCtors old) stale)
++        { denvKinds = denvKinds old >>= \ks -> inferKinds ks (denvDatas new) (denvCtors new)
++        , denvCtors = M.union (denvCtors new) (foldr M.delete (denvCtors old) stale)
+         , denvDatas = M.union (denvDatas new) (denvDatas old)
+         , denvAbilities = S.union (denvAbilities new) (denvAbilities old `S.difference` redefined)
+         , denvEffs = S.union (denvEffs new) (denvEffs old)
+@@ -106,7 +106,7 @@ ctorInfo d args = let tvs = S.fromList [0..length (dParams d) - 1] in CtorInfo
+ 
+ ctorSchemes :: DataDecl -> TEnv
+ ctorSchemes d = M.fromList
+-    [ (c, Forall (ciTvs ci) [] (foldr pureFunc (ciRes ci) (ciArgs ci)))
++    [ (c, Forall (ciTvs ci <> S.fromList (concatMap strayTvs args)) [] (foldr pureFunc (ciRes ci) (ciArgs ci)))
+     | (c, args) <- dCtors d, let ci = ctorInfo d args]
+ 
+ checkDataDecls :: (MonadReader DEnv m, MonadError (Located TypeError) m) => [DataDecl] -> m ()
+diff --git a/src/Interp/TypeCheck/Elaboration.hs b/src/Interp/TypeCheck/Elaboration.hs
+index 2f6f0e1..a0a1f7a 100644
+--- a/src/Interp/TypeCheck/Elaboration.hs
++++ b/src/Interp/TypeCheck/Elaboration.hs
+@@ -18,7 +18,7 @@ import qualified Data.Set as S
+ 
+ import Interp.TypeCheck.Solver (freshHole, ftv, fresh, apply)
+ import Interp.TypeCheck.Common
+-import Interp.TypeCheck.Declarations (checkAbilityType)
++import Interp.TypeCheck.Declarations (checkAbilityType, checkJointKinds)
+ import Interp.Pretty (tick)
+ 
+ pureInfer :: E' -> T' -> InferRes
+@@ -95,11 +95,14 @@ prepareDecl (Def n ps sg body) = do
+     denv <- ask
+     forM_ [(x, t) | ImplicitParam x t <- ps] $ \(x, t) ->
+         withNote ("in implicit parameter " <> tick x) (checkAbilityType denv t)
++    withNote ("in the signature of " <> tick n) $
++        checkJointKinds denv ([t | ImplicitParam _ t <- ps] <>
++            [t | ExplicitParam _ (Just t) <- ps] <> maybe [] pure sg <> annotations body)
+     let vars = S.toList $ S.filter (< 0) $ S.unions
+             (maybe S.empty ftv sg
+              : [ftv t | ImplicitParam _ t <- ps]
+              <> [ftv t | ExplicitParam _ (Just t) <- ps]
+-             <> annotationVars body)
++             <> map ftv (annotations body))
+     freshVars <- mapM (const fresh) vars
+     let su = M.fromList (zip vars freshVars)
+         param = \case
+@@ -107,13 +110,13 @@ prepareDecl (Def n ps sg body) = do
+             ExplicitParam x mty -> ExplicitParam x (fmap (apply su) mty)
+     return $ Def n (map param ps) (fmap (apply su) sg) (mapAnnotations (apply su) False body)
+ 
+-annotationVars :: E' -> [Set TypeVar]
+-annotationVars = \case
+-    AnnT e t -> ftv t: annotationVars e
+-    Let _ _ body -> annotationVars body
+-    StrictLet _ _ body -> annotationVars body
+-    Handle b _ ts _ rb os -> map ftv ts <> concatMap annotationVars (b: rb: [e | (_, _, _, e) <- os])
+-    e -> concatMap annotationVars (exprChildren e)
++annotations :: E' -> [T']
++annotations = \case
++    AnnT e t -> t: annotations e
++    Let _ _ body -> annotations body
++    StrictLet _ _ body -> annotations body
++    Handle b _ ts _ rb os -> ts <> concatMap annotations (b: rb: [e | (_, _, _, e) <- os])
++    e -> concatMap annotations (exprChildren e)
+ 
+ exprChildren :: E' -> [E']
+ exprChildren = \case
+diff --git a/src/Interp/TypeCheck/Implicit.hs b/src/Interp/TypeCheck/Implicit.hs
+index e9f8744..3fa35b1 100644
+--- a/src/Interp/TypeCheck/Implicit.hs
++++ b/src/Interp/TypeCheck/Implicit.hs
+@@ -362,6 +362,8 @@ matchCandidateType allowed= go M.empty
+         go su (TTuple as) (TTuple bs) = manyTypes su as bs
+         go su (TCon a as) (TCon b bs)
+             | a == b = manyTypes su as bs
++        go su pat act | Just (f,x) <- splitApp pat, Just (g,y) <- splitApp act =
++            manyTypes su [f,x] [g,y]
+         go su (TFunc a e b) (TFunc x f y)
+             | e == f = go su a x >>= \su' -> go su' b y
+         go su a b = if a == b then Just su else Nothing
+diff --git a/src/Interp/TypeCheck/Infer.hs b/src/Interp/TypeCheck/Infer.hs
+index 7e38455..173360e 100644
+--- a/src/Interp/TypeCheck/Infer.hs
++++ b/src/Interp/TypeCheck/Infer.hs
+@@ -69,7 +69,7 @@ typeOfExprWECore env ienv e = case stripAt e of
+     -- `:t 名字` 问的是这个绑定本身，不是在写一个新表达式。走推断会把方案
+     -- 实例化出的新鲜变量按 MR 默认成 Int/Float，多态 def 就被显示成单态
+     -- （`h x = x + 1` 明明能 `h 2.5`，:t 却说 Int -> Int）。
+-    Var n | Just sch <- M.lookup n env ->
++    Var n | Just sch <- M.lookup n env, S.null (S.filter (< 0) (sVars sch)) ->
+         get >>= \st -> return (sch, resolveEff st (sInitEff sch))
+     _ -> do
+         r <- inferExpr env ienv e
+@@ -85,7 +85,11 @@ typeOfExprWECore env ienv e = case stripAt e of
+ 
+ inferExpr :: Checker m => TEnv -> IEnv -> E' -> m InferRes
+ inferExpr env ienv e = do
+-    r <- inferExprCore env ienv e
++    denv <- ask
++    r <- case e of
++        At {} -> inferExprCore env ienv e
++        _ | Just (n,ci,args) <- methodConstructor denv e -> inferMethods env ienv n ci args
++        _ -> inferExprCore env ienv e
+     r1 <- resolveFieldWanted r
+     (u, now) <- normalizeEff (irNow r1)
+     let r2 = (applyInfer u r1) { irNow = applyEff u now }
+@@ -96,6 +100,56 @@ inferExpr env ienv e = do
+         _       -> return ()
+     return r2
+ 
++-- R1: forall is confined to an ability field. Never put a polymorphic
++-- constructor argument into ordinary HM unification. Open all fields against
++-- distinct skolems, sharing only the ability parameters across fields.
++methodConstructor :: DEnv -> E' -> Maybe (Text, CtorInfo, [E'])
++methodConstructor denv = collect []
++  where
++    collect args (At _ ex) = collect args ex
++    collect args (App f x) = collect (x:args) f
++    collect args (Var n) = do
++        ci <- M.lookup n (denvCtors denv)
++        if any (not . null . methodVars) (ciArgs ci)
++            then Just (n,ci,args) else Nothing
++    collect _ _ = Nothing
++
++inferMethods :: Checker m => TEnv -> IEnv -> Text -> CtorInfo -> [E'] -> m InferRes
++inferMethods env ienv n ci args = withNote ("in polymorphic constructor " <> tick n) $ do
++    unless (length args == length (ciArgs ci)) $
++        fieldReject Nothing "a polymorphic ability constructor must be fully applied"
++    unless (M.member n env) $ throwError (Located Nothing (UnboundVar n))
++    params <- mapM (const fresh) (S.toList (ciTvs ci))
++    let outer = M.fromList (zip (S.toList (ciTvs ci)) params)
++    (sub,ws,es,now) <- foldM (field outer) (M.empty,[],[],emptyEff) (zip (ciArgs ci) args)
++    pure (InferRes sub (map (applyWanted sub) ws) (apply sub (apply outer (ciRes ci)))
++        (foldl App (Var n) (reverse es)) (applyEff sub now))
++  where
++    field outer (su,ws,es,now) (ty,arg) = do
++        -- A globally fresh identity for unification, a field-local index for
++        -- diagnostics and hover. Never expose the session counter to users.
++        rigid <- forM (zip [0 :: Int ..] (methodVars ty)) $ \(index,i) -> do
++            name <- freshInternal "method"
++            pure (i,TCon (name <> ":" <> pack (show index)) [])
++        let names = S.fromList [name | (_,TCon name []) <- rigid]
++            expected = apply (M.union (M.fromList rigid) outer) ty
++        r <- inferExpr (applyTEnv su env) ienv arg
++        let s = compose (irSub r) su
++        u <- compatible (apply s (irType r)) (apply s expected)
++            `catchError` (throwError . locAt arg)
++        let result = compose u s
++            wants = ws <> irWanted r
++        unless (null rigid) $ do
++            st <- get
++            let zonk = freezeType st . apply result
++                outside = M.elems outer <> map TVar (S.toList (ftvTEnv env))
++                          <> map wtdType wants
++            when (any (rigidEscapes names . zonk) outside) $
++                fieldReject (outerSpan arg) "method variable escapes its field"
++            unless (resolveEff st (applyEff result (irNow r)) == emptyEff) $
++                fieldReject (outerSpan arg) "polymorphic field initialization must be pure"
++        pure (result,wants,irExpr r:es,unionEff now (irNow r))
++
+ inferExprCore :: Checker m => TEnv -> IEnv -> E' -> m InferRes
+ inferExprCore env ienv e = case e of
+     ILit n -> do
+@@ -486,7 +540,8 @@ resolveFieldWanted r = do
+                 case M.lookup ctor (denvCtors denv) of
+                     Nothing -> return (su, sols, solved)
+                     Just ci -> do
+-                        let ft = apply (M.fromList (zip [0 :: Int ..] args)) (ciArgs ci !! idx)
++                        fieldTy <- instantiateMethod (ciArgs ci !! idx)
++                        let ft = apply (M.fromList (zip [0 :: Int ..] args)) fieldTy
+                         u <- unify (apply su outTy, ft)
+                         gv <- freshInternal "g"
+                         let su'  = compose u su
+@@ -498,6 +553,8 @@ resolveFieldWanted r = do
+                 case M.lookup ctor (denvCtors denv) of
+                     Nothing -> return (su, sols, solved)
+                     Just ci -> do
++                        unless (null (methodVars (ciArgs ci !! idx))) $
++                            fieldReject (wtdSpan w) "a polymorphic field cannot be updated via a generic setter"
+                         let ft = apply (M.fromList (zip [0 :: Int ..] args)) (ciArgs ci !! idx)
+                         u <- unify (apply su outTy, ft)
+                         vv <- freshInternal "v"
+@@ -958,6 +1015,7 @@ openRows = \case
+         TFunc x ex <$> openRows b
+     TList t -> TList <$> openRows t
+     TTuple ts -> TTuple <$> mapM openRows ts
++    TApp h t -> typeApp <$> openRows h <*> openRows t
+     TCon c ts -> TCon c <$> mapM openRows ts
+     t -> return t
+ 
+@@ -1283,6 +1341,7 @@ rigidEscapes :: Set Text -> T' -> Bool
+ rigidEscapes names = go
+     where
+         go = \case
++            TApp h t -> go h || go t
+             TCon n ts -> S.member n names || any go ts
+             TFunc a e b -> go a || go b || any (any (any go)) (M.elems (effParams e))
+             TList t -> go t
+diff --git a/src/Interp/TypeCheck/Kinds.hs b/src/Interp/TypeCheck/Kinds.hs
+new file mode 100644
+index 0000000..1e5328e
+--- /dev/null
++++ b/src/Interp/TypeCheck/Kinds.hs
+@@ -0,0 +1,102 @@
++{-# LANGUAGE OverloadedStrings, FlexibleContexts #-}
++module Interp.TypeCheck.Kinds (inferKinds, checkKinds) where
++
++import Control.Monad (foldM, forM, forM_, replicateM)
++import Control.Monad.State.Strict
++import qualified Data.Map.Strict as M
++import Data.Text (Text)
++import qualified Data.Text as T
++import Interp.Types
++
++type KEnv = M.Map Text Kind
++type Scope = M.Map TypeVar Kind
++type Sub = M.Map Int Kind
++type K = StateT (Int, Sub) (Either TypeError)
++
++new :: K Kind
++new = do
++    (i,s) <- get
++    put (i+1,s)
++    pure (KVar i)
++
++resolve :: Sub -> Kind -> Kind
++resolve s k@(KVar i) = maybe k (resolve s) (M.lookup i s)
++resolve s (KArr a b) = KArr (resolve s a) (resolve s b)
++resolve _ Star = Star
++
++equate :: Kind -> Kind -> K ()
++equate x y = do
++    (_,s) <- get
++    case (resolve s x, resolve s y) of
++        (a,b) | a == b -> pure ()
++        (KArr a b,KArr c d) -> equate a c >> equate b d
++        (KVar i,k) -> bind i k
++        (k,KVar i) -> bind i k
++        (a,b) -> bad ("incompatible kinds " <> render a <> " and " <> render b)
++  where
++    render Star = "Type"
++    render (KVar _) = "_"
++    render (KArr a b) = "(" <> render a <> " -> " <> render b <> ")"
++    bad msg = lift (Left (KindError msg))
++    bind i k | occurs i k = bad "infinite kind"
++             | otherwise = modify' (\(j,s) -> (j,M.insert i k s))
++    occurs i (KVar j) = i == j
++    occurs i (KArr a b) = occurs i a || occurs i b
++    occurs _ Star = False
++
++-- All occurrences of one annotation variable share a kind. Method-local
++-- variables use a new scope per field, declaration parameters share a scope.
++infer :: KEnv -> T' -> StateT Scope K Kind
++infer names = go
++  where
++    proper t = go t >>= lift . equate Star
++    go (TVar i) = do
++        scope <- get
++        case M.lookup i scope of
++            Just k -> pure k
++            Nothing -> do
++                k <- lift new
++                put (M.insert i k scope)
++                pure k
++    go (TCon n as) = do
++        k <- case M.lookup n names of
++            Just k -> pure k
++            Nothing | n == "List" -> pure (KArr Star Star)
++                    | "$method@" `T.isPrefixOf` n || "$handlerRigid" `T.isPrefixOf` n -> pure Star
++                    | otherwise -> lift (lift (Left (UnknownTypeCtor n)))
++        foldM step k as
++    go (TApp h a) = go h >>= (\k -> step k a)
++    go (TFunc a e b) = do
++        mapM_ proper (concat (concat (M.elems (effParams e))))
++        proper a >> proper b >> pure Star
++    go (TTuple ts) = mapM_ proper ts >> pure Star
++    go (TList t) = proper t >> pure Star
++    go _ = pure Star
++    step k a = do
++        ka <- go a
++        r <- lift new
++        lift (equate k (KArr ka r))
++        pure r
++
++checkKinds :: KEnv -> [T'] -> Either TypeError ()
++checkKinds names ts = evalStateT (evalStateT checks M.empty) (0,M.empty)
++  where checks = forM_ ts $ \t -> infer names t >>= lift . equate Star
++
++-- Allocate all heads before visiting bodies, including mutually recursive ADTs.
++inferKinds :: KEnv -> M.Map Text [Text] -> M.Map Text CtorInfo -> Either TypeError KEnv
++inferKinds old datas ctors = flip evalStateT (0,M.empty) $ do
++    params <- forM datas $ \cs -> case [as | c <- cs, Just ci <- [M.lookup c ctors],
++                                            TCon _ as <- [ciRes ci]] of
++        as:_ -> replicateM (length as) new
++        [] -> pure []
++    let heads = M.map (foldr KArr Star) params
++        names = M.union heads old
++    forM_ (M.toList datas) $ \(n,cs) -> do
++        let scope = M.fromList (zip [0..] (params M.! n))
++        forM_ [t | c <- cs, Just ci <- [M.lookup c ctors], t <- ciArgs ci] $ \t ->
++            evalStateT (infer names t) scope >>= equate Star
++    (_,s) <- get
++    pure (M.union (M.map (close . resolve s) heads) old)
++  where
++    close (KArr a b) = KArr (close a) (close b)
++    close _ = Star
+diff --git a/src/Interp/TypeCheck/Pattern.hs b/src/Interp/TypeCheck/Pattern.hs
+index 8216fab..b76eda7 100644
+--- a/src/Interp/TypeCheck/Pattern.hs
++++ b/src/Interp/TypeCheck/Pattern.hs
+@@ -49,10 +49,12 @@ patType = \case
+         case denvCtors denv !? n of
+             Nothing -> throwError $ Located Nothing $ UnknownCtor n
+             Just ci -> do
++                -- Each projection/pattern opens its own method instance.
++                fields <- mapM instantiateMethod (ciArgs ci)
+                 ftvs <- mapM (const fresh) (S.toList (ciTvs ci))
+                 let sub   = M.fromList (zip (S.toList (ciTvs ci)) ftvs)
+                     resT  = apply sub (ciRes ci)
+-                    argTs = fmap (apply sub) (ciArgs ci)
++                    argTs = fmap (apply sub) fields
+                 if length ps /= length argTs
+                 then throwError $ Located Nothing $ CtorArityMisMatch n (length argTs) (length ps)
+                 else do
+@@ -111,6 +113,7 @@ exhaustive denv t ps0 = any irrefutable ps || case t of
+             PTuple qs -> length ts == length qs && all irrefutable qs
+             _ -> False
+         ) ps || and [exhaustive denv tj (col j) | (j, tj) <- zip [0..] ts]
++    TApp {} -> False
+     TCon n act -> case denvDatas denv !? n of
+         Nothing -> True
+         Just ctors -> all (covered act) ctors
+diff --git a/src/Interp/TypeCheck/Solver.hs b/src/Interp/TypeCheck/Solver.hs
+index 8ee71db..604f569 100644
+--- a/src/Interp/TypeCheck/Solver.hs
++++ b/src/Interp/TypeCheck/Solver.hs
+@@ -40,6 +40,7 @@ apply ts = \case
+     TFunc argt eff rest -> TFunc (apply ts argt) (applyEff ts eff) (apply ts rest)
+     TList tp -> TList (apply ts tp)
+     TTuple tps -> TTuple (fmap (apply ts) tps)
++    TApp h t -> typeApp (apply ts h) (apply ts t)
+     TCon n arg -> TCon n (fmap (apply ts) arg)
+ 
+ applyPred :: TSub -> Pred -> Pred
+@@ -116,6 +117,10 @@ unifyCore = \case
+     (TCon n1 a1, TCon n2 a2) | n1 == n2 && length a1 == length a2 ->
+         let step ts (x, y) = unify (apply ts x, apply ts y) >>= \ts1 -> return $ compose ts1 ts in
+         foldM step M.empty (zip a1 a2)
++    (l,r) | Just (f,x) <- splitApp l, Just (g,y) <- splitApp r -> do
++        u <- unify (f,g)
++        v <- unify (apply u x, apply u y)
++        return (compose v u)
+     (TTuple t1, TTuple t2) -> do
+         if length t1 /= length t2 then throwError $ Located Nothing $ TypeMismatch (TTuple t1) (TTuple t2)
+         else let step ts (x, y) = unify (apply ts x, apply ts y) >>= \ts1 -> return (compose ts1 ts) in
+@@ -210,6 +215,8 @@ tryMergeT frozen x y = case (x, y) of
+     (TList a, TList b) -> tryMergeT frozen a b
+     (TTuple as, TTuple bs) | length as == length bs -> foldM step M.empty (zip as bs)
+     (TCon n as, TCon m bs) | n == m, length as == length bs -> foldM step M.empty (zip as bs)
++    (l,r) | Just (f,a) <- splitApp l, Just (g,b) <- splitApp r ->
++        foldM step M.empty [(f,g),(a,b)]
+     (TFunc a1 e1 r1, TFunc a2 e2 r2) -> do
+         s0 <- tryMergeT frozen a1 a2
+         s1 <- tryMergeEff frozen (applyEff s0 e1) (applyEff s0 e2)
+@@ -337,6 +344,7 @@ occursIn i = \case
+     TList tp -> i `occursIn` tp
+     TTuple tps -> any (occursIn i) tps
+     TFunc at _ rt -> i `occursIn` at || i `occursIn` rt
++    TApp h t -> occursIn i h || occursIn i t
+     TCon _ args -> any (occursIn i) args
+ 
+ instantiate :: MonadState Counter m => S' -> m ([Pred], T')
+@@ -367,6 +375,7 @@ ftv = \case
+     TList tp -> ftv tp
+     TTuple tps -> S.unions (fmap ftv tps)
+     TFunc arg e res -> S.unions [ftv arg, ftvEff e, ftv res]
++    TApp h t -> ftv h <> ftv t
+     TCon _ args -> S.unions (fmap ftv args)
+ 
+ ftvPred :: Pred -> Set TypeVar
+@@ -395,6 +404,7 @@ freezeType st = go . apply (effTypeSub st)
+             TFunc a e b -> TFunc (go a) (resolveEff st e) (go b)
+             TList t -> TList $ go t
+             TTuple ts -> TTuple $ map go ts
++            TApp h t -> typeApp (go h) (go t)
+             TCon n ts -> TCon n $ map go ts
+             t -> t
+ 
+@@ -478,6 +488,7 @@ relevantRelations st vs = nub [(a, b)
+ typeEffectVars :: T' -> Set Int
+ typeEffectVars = \case
+     TFunc a e b -> S.unions [typeEffectVars a, effVars e, typeEffectVars b]
++    TApp h t -> typeEffectVars h <> typeEffectVars t
+     TList t -> typeEffectVars t
+     TTuple ts -> S.unions $ map typeEffectVars ts
+     TCon _ ts -> S.unions $ map typeEffectVars ts
+@@ -486,6 +497,7 @@ typeEffectVars = \case
+ inputEffectVars :: T' -> Set Int
+ inputEffectVars = \case
+     TFunc a _ b -> typeEffectVars a `S.union` inputEffectVars b
++    TApp h t -> inputEffectVars h <> inputEffectVars t
+     TList t -> inputEffectVars t
+     TTuple ts -> S.unions $ map inputEffectVars ts
+     TCon _ ts -> S.unions $ map inputEffectVars ts
+@@ -575,6 +587,7 @@ alphaSchemeFull sch =
+ inorder :: T' -> [Int]
+ inorder = \case
+     TVar i -> [i]
++    TApp h t -> inorder h <> inorder t
+     TList t -> inorder t
+     TTuple ts -> concatMap inorder ts
+     TFunc a e b -> inorder a <> inorderEff e <> inorder b
+@@ -597,6 +610,7 @@ renT rn = \case
+     TList t -> TList (renT rn t)
+     TTuple ts -> TTuple (map (renT rn) ts)
+     TFunc a e b -> TFunc (renT rn a) ((applyEff rn e) { effExclusions = M.empty }) (renT rn b)
++    TApp h t -> typeApp (renT rn h) (renT rn t)
+     TCon c ts -> TCon c (map (renT rn) ts)
+     t -> t
+ 
+@@ -614,3 +628,12 @@ alphaTypeKey t = show (renT rn t)
+ wantedKey :: Wanted -> (Bool, String, Maybe Text, Maybe Text)
+ wantedKey w = (wtdLit w, alphaTypeKey (wtdType w), wtdName w, wtdSearch w)
+ 
++
++
++methodVars :: T' -> [TypeVar]
++methodVars = filter (< 0) . S.toList . ftv
++
++instantiateMethod :: MonadState Counter m => T' -> m T'
++instantiateMethod ty = do
++    sub <- mapM (\i -> do t <- fresh; pure (i,t)) (methodVars ty)
++    pure (apply (M.fromList sub) ty)
+diff --git a/src/Interp/Types.hs b/src/Interp/Types.hs
+index 87716a3..ddbed61 100644
+--- a/src/Interp/Types.hs
++++ b/src/Interp/Types.hs
+@@ -185,10 +185,26 @@ data T'
+     | TList T'
+     | TTuple [T']
+     | TFunc T' Eff T'
+-    | TCon Text [T'] 
++    | TApp T' T'
++    | TCon Text [T']
+     deriving (Show, Eq, Ord)
+ 
+-{-# COMPLETE TInt, TBool, TString, TFloat, TVar, TList, TTuple, TFunc, TCon #-}
++{-# COMPLETE TInt, TBool, TString, TFloat, TVar, TList, TTuple, TFunc, TApp, TCon #-}
++
++-- Keep existing saturated named types and list syntax canonical. Only
++-- variable-headed applications need an explicit spine in the solver.
++typeApp :: T' -> T' -> T'
++typeApp (TCon "List" []) t = TList t
++typeApp (TCon n ts) t = TCon n (ts ++ [t])
++typeApp h t = TApp h t
++
++splitApp :: T' -> Maybe (T', T')
++splitApp (TApp h t) = Just (h,t)
++splitApp (TList t) = Just (TCon "List" [], t)
++splitApp (TCon n ts) | not (null ts) = Just (TCon n (init ts), last ts)
++splitApp _ = Nothing
++
++data Kind = Star | KArr Kind Kind | KVar Int deriving (Eq,Show)
+ 
+ data StmtTy 
+     = TyDef Text S'
+@@ -295,6 +311,7 @@ data TypeError
+     | DeclRoleChanged Text
+     | HandleError Text
+     | FieldError Text
++    | KindError Text
+     -- | 实例/普通定义两层不动点在轮数预算内没稳定（DN-038）。
+     | InstanceFixpointNotConverged [Text]
+     deriving (Show, Eq)
+@@ -416,7 +433,8 @@ data CtorInfo = CtorInfo
+     } deriving (Show, Eq)
+ 
+ data DEnv = DEnv
+-    { denvCtors      :: Map Text CtorInfo
++    { denvKinds :: Either TypeError (Map Text Kind)
++    , denvCtors      :: Map Text CtorInfo
+     , denvDatas      :: Map Text [Text]
+     , denvAbilities  :: Set Text
+     , denvEffs       :: Set Text
+diff --git a/test/Spec.hs b/test/Spec.hs
+index 88b2030..800f718 100644
+--- a/test/Spec.hs
++++ b/test/Spec.hs
+@@ -411,6 +411,77 @@ main = do
+ 
+ spec :: Spec
+ spec = do
++  describe "H3R1" $ do
++    let functor = "ability Functor f = Functor { fmap' :: (a -> b) -> f a -> f b } derived;\n"
++        rejectAt i needle src = do
++            let msg = either id (stmtType i) (preludeState >>= (\s -> progRun s src))
++            msg `shouldSatisfy` T.isInfixOf needle
++        check src = do
++            [s] <- okStepsP [src]
++            return s
++    it "Compose, Fix, higher-order heads and partially applied constructors" $ do
++        st <- check $ T.unlines
++            [ "data Compose f g a = Compose (f (g a));"
++            , "data Fix f = Fix (f (Fix f));"
++            , "data Higher h f a = Higher (h f a) (f a);"
++            , "data Wrap f a = Wrap (f a);"
++            , "Higher (Wrap [true]) [false] :: Higher Wrap List Bool;"
++            , "Compose (Just [1,2]) :: Compose Maybe List Int;"
++            , "Wrap (Right true) :: Wrap (Either String) Bool;" ]
++        stmtType 4 st `shouldBe` "Higher Wrap List Bool"
++        stmtType 5 st `shouldBe` "Compose Maybe List Int"
++        stmtType 6 st `shouldBe` "Wrap (Either String) Bool"
++    it "one dictionary, independent method types and derived calls" $ do
++        st <- check $ functor <> T.unlines
++            [ "implicit def fm = Functor { fmap' = fmapMaybe } :: Functor Maybe;"
++            , "implicit def fl = Functor { fmap' = map } :: Functor List;"
++            , "def both {d :: Functor f} (xs :: f Int) (ys :: f Bool) = (d.fmap' (lambda x -> x > 0) xs, d.fmap' (lambda x -> if x then 1 else 0) ys);"
++            , "both (Just 42) (Just false);"
++            , "both [1,2] [true,false];"
++            , "fmap (lambda x -> x > 1) [1,2,3];" ]
++        stmtVal 5 st `shouldBe` "((Just true), (Just 0))"
++        stmtVal 6 st `shouldBe` "([true, true], [1, 0])"
++        stmtVal 7 st `shouldBe` "[false, true, true]"
++    it "explicit forall and separate field scopes" $ do
++        st <- check $ T.unlines
++            [ "ability Poly = Poly { one :: forall a. a -> a, two :: forall a. a -> a };"
++            , "def p = Poly { one = id, two = id };"
++            , "(p.one true, p.one 1, p.two [true]);" ]
++        stmtVal 2 st `shouldBe` "(true, 1, [true])"
++    it "keeps parameter kinds consistent across fields" $
++        rejectAt 0 "Kind error" "data Bad f a = Bad (f a) f;"
++    it "rejects an infinite kind" $
++        rejectAt 0 "infinite kind" "data Bad f = Bad (f f);"
++    it "rejects Functor Int" $
++        rejectAt 2 "Kind error" (functor <> "def bad (x :: Functor Int) = x;")
++    it "rejects a constructor with too many arguments remaining" $
++        rejectAt 2 "Kind error" (functor <> "def bad (x :: Functor Either) = x;")
++    it "shares kinds across argument annotations" $
++        rejectAt 0 "Kind error" "def bad (x :: f a) (y :: f) = x;"
++    it "rejects specialized methods" $
++        rejectAt 1 "Type mismatch" "ability P = P { run :: a -> a }; def p = P { run = lambda x -> true };"
++    it "rejects escaping skolems through captured parameters" $
++        rejectAt 1 "escapes" "ability P = P { run :: a -> a }; def p g = P { run = g };"
++    it "rejects bare constructors with polymorphic fields" $
++        rejectAt 1 "fully applied" "ability P = P { run :: a -> a }; def p = P;"
++    it "rejects a monomorphic record update" $
++        rejectAt 2 "Type mismatch" "ability P = P { run :: a -> a }; def p = P id; def bad = p { run = lambda x -> false };"
++    it "rejects effectful initialization" $
++        rejectAt 1 "initialization" "ability P = P { run :: a -> a }; def p = P (do { putStrLn \"bad\"; id });"
++    it "rejects generic updates of polymorphic fields" $
++        rejectAt 3 "generic setter" "ability P = P { run :: a -> a }; def p = P id; def update x y = x {run = y}; update p (lambda x -> true);"
++    it "rejects an integer-only fmap implementation" $
++        rejectAt 2 "escapes" (functor <> "def bad = Functor { fmap' = lambda f xs -> [f 1] } :: Functor List;")
++    it "accepts the unprimed Functor spelling across batches" $ do
++        [_,s] <- okStepsP
++            [ "ability Functor f = Functor { fmap :: (a -> b) -> f a -> f b };"
++            , "def d = Functor { fmap = fmapMaybe } :: Functor Maybe; (d.fmap id (Just true), d.fmap id (Just 1));" ]
++        stmtVal 1 s `shouldBe` "((Just true), (Just 1))"
++    it "does not silently allow an effectful callback" $
++        rejectAt 3 "Effect mismatch" (functor <> "implicit def fl = Functor map :: Functor List; fmap putStrLn [\"x\"];")
++    it "does not leak implicit quantification into data" $
++        runProg "data Bad = Bad { op :: a -> a };" `shouldSatisfy` isLeft
++
+ 
+   -------------------------------------------------------------------------
+   describe "词法与空白" $ do
+diff --git a/test/hkt.expected.txt b/test/hkt.expected.txt
+new file mode 100644
+index 0000000..9ddf20c
+--- /dev/null
++++ b/test/hkt.expected.txt
+@@ -0,0 +1,7 @@
++===HKT-BEGIN===
++[Just false,Just true,Just true]
++(Just false,Just true)
++(Just true,Just 0)
++([true,true],[1,0])
++Right true
++===HKT-END===
+diff --git a/test/hkt.itr b/test/hkt.itr
+new file mode 100644
+index 0000000..12c5399
+--- /dev/null
++++ b/test/hkt.itr
+@@ -0,0 +1,25 @@
++import Container.Functor as F;
++import Container.Map as M;
++import Container.Seq as Q;
++
++implicit def functorMap = F.Functor { fmap' = M.map } :: F.Functor (M.Map k);
++
++def mapSeq f xs = match Q.viewL xs with
++      None -> empty
++    | Just (x,rest) -> Q.cons (f x) (mapSeq f rest);
++implicit def functorSeq = F.Functor { fmap' = mapSeq } :: F.Functor Q.Seq;
++
++def tree = M.insert 1 10 (M.insert 2 20 (M.insert 3 30 M.Leaf));
++def flags = F.fmap (lambda n -> n > 15) tree;
++def xs = F.fmap (lambda n -> n > 1) (Q.cons 1 (Q.singleton 2));
++
++def example {d :: F.Functor f} (xs :: f Int) (ys :: f Bool) =
++    (d.fmap' (lambda x -> x > 0) xs, d.fmap' (lambda x -> if x then 1 else 0) ys);
++
++putStrLn "===HKT-BEGIN===";
++putStrLn (show [M.lookup 1 flags, M.lookup 2 flags, M.lookup 3 flags]);
++putStrLn (show (Q.index 0 xs, Q.index 1 xs));
++putStrLn (show (example (Just 42) (Just false)));
++putStrLn (show (example [1,2] [true,false]));
++putStrLn (show (F.fmap (lambda n -> n > 1) (Right 3 :: Either String Int)));
++putStrLn "===HKT-END===";
+diff --git a/test/run-golden.sh b/test/run-golden.sh
+index 32bfc03..d5a2d73 100644
+--- a/test/run-golden.sh
++++ b/test/run-golden.sh
+@@ -491,6 +491,15 @@ if command -v node >/dev/null 2>&1 && [ -f test/dupalias-clash.txt ] && [ -f tes
+     fi
+ fi
+ 
++# H3R1 requires both a successful process and matching output.
++if timeout 60 "$EXE" test/hkt.itr < /dev/null 2>&1 | tr -d '\r' |
++    sed -n '/===HKT-BEGIN===/,/===HKT-END===/p' | diff -u test/hkt.expected.txt -; then
++    echo "✓ H3R1 (List, Maybe, Either, Map, Seq)"
++else
++    echo "✗ H3R1 (test/hkt.itr)"
++    fail=1
++fi
++
+ # JSON round-trip（test/parsejson.txt）：只比 BEGIN/END 之间的段落，避开 import 回显。
+ if [ -f test/parsejson.txt ] && [ -f test/parsejson.expected.txt ]; then
+     if diff -u test/parsejson.expected.txt \
+diff --git a/utils/Container/Functor.itr b/utils/Container/Functor.itr
+new file mode 100644
+index 0000000..be9fafa
+--- /dev/null
++++ b/utils/Container/Functor.itr
+@@ -0,0 +1,11 @@
++module Container.Functor
++
++-- Keep the instances opt-in. The constructor fixes f, each use of fmap'
++-- independently instantiates its element types.
++ability Functor f = Functor {
++    fmap' :: forall a b. (a -> b) -> f a -> f b
++} derived;
++
++implicit def listFunctor = Functor { fmap' = map } :: Functor List;
++implicit def maybeFunctor = Functor { fmap' = fmapMaybe } :: Functor Maybe;
++implicit def eitherFunctor = Functor { fmap' = mapRight } :: Functor (Either e);

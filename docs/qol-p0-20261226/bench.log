@@ -1,0 +1,16 @@
+解释器：test/out/final.exe
+RUNS=1  RTS=1
+
+    fib        run 1:   4224 ms
+  fib        best   4224 ms   alloc 16277 MB   ok
+
+    float-sum  run 1:    835 ms
+  float-sum  best    835 ms   alloc 1523 MB   ok
+
+    list-ops   run 1:   1040 ms
+  list-ops   best   1040 ms   alloc 2275 MB   ok
+
+    pipeline   run 1:   4221 ms
+  pipeline   best   4221 ms   alloc 9484 MB   ok
+
+已写入 bench/results-latest.txt

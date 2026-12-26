@@ -1,8 +1,8 @@
 # Language Reference：当前语言参考
 
-更新：2026-11-24。主版本基线为 HEAD `9e56a12`；具体边界见[文档入口](README.md)。未来方案与决策见 [Design Notes](DesignNotes.md)。
+更新：2026-12-26。主源码基线为 `2ab0e8a`；具体边界见[文档入口](README.md)。未来方案与决策见 [Design Notes](DesignNotes.md)。
 
-主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float、数值字面量重载与 Num/Fractional/Floating 数值塔（prelude）、同名 effect 的多实例（DN-025）、def 类型签名与多态递归（DN-027）、无前提实例兑现含变量的字典目标（DN-028）、`impossible` 兜底臂（DN-029）、跨模块记录构造与 import 跨行（DN-030）。当前源码：`cabal build`、`cabal test`（396 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。
+主源码已采用 R0–R5、ability/固定 effect 基础版、参数化 effect/深层 handler/do（commit `2df939b effects and handlers`）、模块系统（隔离编译 + 名字导入 + 导出列表 + 选择性/hiding/unqualified，Stage 1/2）、Float、数值字面量重载与 Num/Fractional/Floating 数值塔（prelude）、同名 effect 的多实例（DN-025）、def 类型签名与多态递归（DN-027）、无前提实例兑现含变量的字典目标（DN-028）、`impossible` 兜底臂（DN-029）、跨模块记录构造与 import 跨行（DN-030）。高阶类型构造器和 ability 多态方法见[H3R1 用法与边界](H3R1.md)。
 
 第 6、7 节描述 ability/固定 effect 基础版。第 10 节的参数化 effect/handler/do 也已进入主源码，`cabal run interp` 直接支持；[36](../TODO/36-参数化Effect与深层Handler完整代码.md) 保留其完整代码、原理与验证记录。
 
@@ -18,13 +18,19 @@ cabal run interp -- example.txt
 
 启动时读取相对路径 `utils/prelude.itr`。`Unit`、`Maybe`、`Ord`、`Show` 等类型及常用函数由当前 Prelude 提供，不能当作都由类型检查器内建。
 
-编辑器工具可调用 `interp --check-types <file>`：只做解析 / 导入 / 类型检查、**不求值**，输出一行 JSON（带 Span 的表达式类型、定义 scheme、可见名字 scheme、带 Span 的诊断），供 VS Code 扩展做悬停与波浪线。实现见 [CodeGuide §9.7](CodeGuide.md)。
+编辑器工具可调用 `interp --check-types <file>`：只做解析 / 导入 / 类型检查、**不求值**，输出一行 JSON（带 Span 的表达式类型、定义 scheme、可见名字 scheme、带 Span 的诊断），供 VS Code 扩展做悬停与波浪线。检查协议 v2 保留原有 `t` 字段，提供 `display`、符号的 `full` 和 `slots`、调用处的 `resolutions`、诊断的 `code` 与 `severity`。检查模式对 Prelude 与传递导入也只做静态检查。见 [VS Code 插件说明](../editor/vscode-interp/README.md)。
 
 程序声明与表达式通常以 `;` 结束。REPL 的 `:t` 接受省略末尾分号。空白不构成缩进语法；换行本身不是块边界。`--` 注释可出现在行首或代码末尾，字符串中的 `--` 不启动注释。
 
 | REPL 命令 | 含义 |
 |---|---|
 | `:help` | 帮助 |
+| `:kind List` | 查询类型或类型构造器的 kind |
+| `:type-full expr` | 查看完整类型、量词和隐式槽名 |
+| `:info show` | 查看绑定的类型及可显式传入的隐式参数 |
+| `:instances Show` | 按构造器列出当前会话可见的候选 |
+| `:resolve Show [Maybe Int]` | 查看闭合类型的字典选择和依赖 |
+| `:explain show [Just 1]` | 检查表达式并展示实例选择，不求值 |
 | `:t expr` | 推断类型及立即效果，不执行表达式 |
 | `:load path` | 以脚本模式加载文件（内容并入当前会话） |
 | `import "path" as M` | 按路径导入模块（隔离编译，别名必填） |
@@ -118,7 +124,13 @@ len [1, 2, 3];                             -- 3
 
 ## 3. 类型推断与注解
 
-语言采用 HM 风格的自动泛化与实例化。每次使用多态定义都会独立实例化量化变量。类型构造器可应用于类型，例如 `Maybe Int`、`Ord [Int]`；当前不支持类型变量应用 `f a`，没有 HKT 或局部显式 `forall` 字段。
+语言采用 HM 风格的自动泛化与实例化。每次使用多态定义都会独立实例化量化变量。类型构造器可应用于类型，例如 `Maybe Int`、`Ord [Int]`；也支持类型变量应用 `f a` 和命名构造器的部分应用（如 `Either e`）。`List a` 与 `[a]` 等价，`List` 是保留的内建类型名。类型别名仍须写满实参。
+
+```haskell
+ability Functor f = Functor { fmap :: (a -> b) -> f a -> f b };
+```
+
+这里 `f` 的 kind 为 `Type -> Type`，在字典中共享。方法的 `a` 和 `b` 每次投影独立实例化，也可写成 `fmap :: forall a b. (a -> b) -> f a -> f b`。多态方法初始化不能产生立即效果，构造时必须给齐字段，通用记录更新不能替换多态字段。显式 `forall` 仅用于 ability 字段。参见[标准库实现](../utils/Container/Functor.itr)和[跨模块示例](../test/hkt.itr)。
 
 ```text
 def asInt x = x :: Int;
@@ -433,7 +445,7 @@ import Data.Map hiding (empty);           -- 隐藏若干导出
 
 已有源码位置、定义/调用说明、隐式缺候选/歧义、效果不匹配与求值错误。类型检查器有局部恢复机制，但当前 Main 遇到一个坏定义时可能拒绝整批提交；“能够继续检查”不等于“其余定义一定成功提交”。
 
-当前没有 pattern guard、完整 row polymorphism（匿名字段记录、记录扩展、`{ f : t | r }` 作为一等类型）、HKT、higher-rank 字段或 GAT。**模式函数方程（模式参数 + 同名多方程合并）已支持**（脱糖成 `match`，见 §2）。**`guard { … }` 多分支条件已支持**（脱糖成嵌套 `if`，见 §2）。**同名字段与字段多态（投影/更新）已支持**（见 §4），但那是类型驱动的结构化字段访问，不是完整 row polymorphism；受控白名单用 ability 实例表达。Ability、固定 effect、参数化 effect、深层 handler 与 do 均已进入主源码（见第 10 节）；do 的支持范围与限制见 §10。
+当前没有 pattern guard、完整 row polymorphism（匿名字段记录、记录扩展、`{ f : t | r }` 作为一等类型）、任意位置的 higher-rank 类型或 GAT。**模式函数方程（模式参数 + 同名多方程合并）已支持**（脱糖成 `match`，见 §2）。**`guard { … }` 多分支条件已支持**（脱糖成嵌套 `if`，见 §2）。**同名字段与字段多态（投影/更新）已支持**（见 §4），但那是类型驱动的结构化字段访问，不是完整 row polymorphism；受控白名单用 ability 实例表达。Ability、固定 effect、参数化 effect、深层 handler 与 do 均已进入主源码（见第 10 节）；do 的支持范围与限制见 §10。
 
 源码对应入口：[Parser](../src/Interp/Parser.hs)、[TypeCheck](../src/Interp/TypeCheck.hs)、[Eval](../src/Interp/Eval.hs)、[Types](../src/Interp/Types.hs)、[Main](../app/Main.hs)、[Prelude](../utils/prelude.itr)。历史测试证据见 [归档](../TODO/archive/README.md)，当前验收工作见 [路线](../TODO/32-当前路线与验收.md)。
 

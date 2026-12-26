@@ -1,0 +1,49 @@
+解释器：test/out/final.exe
+
+✓ 基线（test.txt）
+✓ 解析错误（test/parse-errors.txt）
+✓ 模块×字段多态（test/modfield.txt）
+✓ 选择性导入 + 裸名（test/modsel.txt）
+✓ 裸名与本文件定义冲突（test/modsel-clash.txt）
+✓ 导出列表隐藏（test/modsel-hidden.txt）
+✓ hiding 隐藏（test/modsel-hide.txt）
+✓ CSV 库 M1（test/csv-m1.txt）
+✓ M3 数据管线（test/pipeline.txt）
+✓ Float 与数值字面量（test/float.txt）
+✓ Floating + Complex（test/complex.txt）
+✓ Number 家族（test/numcols.txt）
+✓ 选择性导入 × 隐式候选（test/modsel-imp.txt）
+✓ 字面量重载（test/lit-overload.txt）
+✓ 同名 effect 多实例（test/eff-multi.txt）
+✓ Logic 模型求值（test/logic.txt）
+✓ def 类型签名（test/sig.txt）
+✓ impossible 兜底臂（test/impossible.txt）
+✓ 无前提实例兑现开目标（test/inst-open.txt）
+✓ 别名身份回归（test/alias-id.txt）
+✓ ability derived 自动访问器（test/derived.txt）
+✓ 同尾默认别名的 unqualified 导入（test/dupalias.txt）
+✓ 同尾别名下裸名冲突的诊断定位（test/dupalias-clash.txt）
+✓ H3R1 (List, Maybe, Either, Map, Seq)
+✓ JSON round-trip（test/parsejson.txt）
+✓ --check-types 结构化输出（test/check-types.itr）
+✓ --check-server 常驻检查（两个请求两行 JSON）
+
+· 已知缺陷行为未变（test/known-bugs.txt）
+  当前为空 —— 没有已知缺陷被固化。
+  新发现的缺陷请写进 test/known-bugs.txt 并重生成 test/known-bugs.current.txt。
+  修好一条，这里就会报警 —— 这正是它的用途。
+
+✓ REPL 求值了管道输入的最后一行
+✓ REPL 跨行保持定义（def 后能用）
+✓ REPL 里 0 参 def 也能用
+✓ REPL 的 :t 打印表达式类型
+✓ REPL 的 :t 尾部带分号也收
+✓ REPL 的 :t 认得会话里的 def
+✓ REPL 解析错误不退出、继续下一行
+✓ REPL 类型变量显示从 a0 起编号
+✓ 长会话里 :t 仍从 a0 起编号（不泄漏计数器原值）
+✓ REPL def 体能调用上一行定义的 def
+✓ REPL 用户报的 max2/max3 三行会话
+R3 output golden passed
+
+基线全绿。
