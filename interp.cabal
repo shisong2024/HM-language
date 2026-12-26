@@ -17,6 +17,7 @@ library
                       Interp.Synonym
                       Interp.Computation
     other-modules:    Interp.TypeCheck.Common
+                      Interp.TypeCheck.Kinds
                       Interp.TypeCheck.Solver
                       Interp.TypeCheck.Declarations
                       Interp.TypeCheck.Pattern

@@ -91,6 +91,7 @@ expandT tab = go S.empty
             TFunc a e b -> do
                 args <- mapM (mapM (mapM (go seen))) (effParams e)
                 TFunc <$> go seen a <*> pure (e { effParams = args }) <*> go seen b 
+            TApp h t -> typeApp <$> go seen h <*> go seen t
             TCon n args -> case M.lookup n tab of
                 Nothing -> TCon n <$> mapM (go seen) args
                 Just (ps, rhs)
@@ -113,6 +114,7 @@ subst m = \case
     TList t   -> TList (subst m t)
     TTuple ts -> TTuple (map (subst m) ts)
     TFunc a e b -> TFunc (subst m a) (e { effParams = M.map (map (map (subst m))) (effParams e) }) (subst m b)
+    TApp h t -> typeApp (subst m h) (subst m t)
     TCon n as -> TCon n (map (subst m) as)
 
 tshow :: Show a => a -> Text

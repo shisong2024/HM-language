@@ -109,6 +109,7 @@ qualifyProgram a prs = map (stmt (topsOf prs)) prs
 
         typ :: Tops -> T' -> T'
         typ t = \case
+            TApp h a -> typeApp (typ t h) (typ t a)
             TCon n ts -> TCon (qual (tTypes t) n) (map (typ t) ts)
             TList u   -> TList (typ t u)
             TTuple ts -> TTuple (map (typ t) ts)
@@ -202,6 +203,7 @@ renameTypeRefStmt m = stmt
 
         typ :: T' -> T'
         typ = \case
+            TApp h a -> typeApp (typ h) (typ a)
             TCon n ts -> TCon (rn n) (map typ ts)
             TList u -> TList (typ u)
             TTuple ts -> TTuple (map typ ts)
@@ -295,6 +297,7 @@ resolveAliasStmt am = stmt
 
     typ :: T' -> T'
     typ = \case
+        TApp h a -> typeApp (typ h) (typ a)
         TCon n ts -> TCon (rn n) (map typ ts)
         TList u -> TList (typ u)
         TTuple ts -> TTuple (map typ ts)

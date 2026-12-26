@@ -362,6 +362,8 @@ matchCandidateType allowed= go M.empty
         go su (TTuple as) (TTuple bs) = manyTypes su as bs
         go su (TCon a as) (TCon b bs)
             | a == b = manyTypes su as bs
+        go su pat act | Just (f,x) <- splitApp pat, Just (g,y) <- splitApp act =
+            manyTypes su [f,x] [g,y]
         go su (TFunc a e b) (TFunc x f y)
             | e == f = go su a x >>= \su' -> go su' b y
         go su a b = if a == b then Just su else Nothing

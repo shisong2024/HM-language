@@ -558,5 +558,6 @@ candidateHeadsOverlap (Forall av _ at) (Forall bv _ bt) =
                 (TList x,TList y) -> solve allowed su x y
                 (TTuple xs,TTuple ys) -> pairs xs ys
                 (TCon n xs,TCon m ys) | n == m -> pairs xs ys
+                (l,r) | Just (f,x) <- splitApp l, Just (g,y) <- splitApp r -> pairs [f,x] [g,y]
                 (TFunc x e y,TFunc u f v) | e == f -> pairs [x,y] [u,v]
                 _ -> Nothing

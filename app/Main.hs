@@ -815,7 +815,8 @@ applyView register allowDupAlias target ref view = do
             { sTEnv     = M.union (sTEnv view) (sTEnv target)
             , sEnv      = M.union (sEnv view) (sEnv target)
             , sDEnv     = DEnv
-                { denvCtors      = M.union (denvCtors vd) (denvCtors td)
+                { denvKinds = M.union <$> denvKinds vd <*> denvKinds td
+                , denvCtors      = M.union (denvCtors vd) (denvCtors td)
                 , denvDatas      = M.union (denvDatas vd) (denvDatas td)
                 , denvAbilities  = S.union (denvAbilities vd) (denvAbilities td)
                 , denvEffs       = S.union (denvEffs vd) (denvEffs td)
@@ -1018,6 +1019,7 @@ showModules s = do
 
 typeRefs :: T' -> S.Set Text
 typeRefs = \case
+    TApp h t -> typeRefs h <> typeRefs t
     TCon n ts -> S.insert n (S.unions (map typeRefs ts))
     TList t -> typeRefs t
     TTuple ts -> S.unions (map typeRefs ts)
@@ -1029,6 +1031,7 @@ typeLabels = \case
     TFunc a e b -> S.unions [typeLabels a, effLabs e, typeLabels b]
     TList t -> typeLabels t
     TTuple ts -> S.unions (map typeLabels ts)
+    TApp h t -> typeLabels h <> typeLabels t
     TCon _ ts -> S.unions (map typeLabels ts)
     _ -> S.empty
 

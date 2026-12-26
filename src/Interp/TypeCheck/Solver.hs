@@ -40,6 +40,7 @@ apply ts = \case
     TFunc argt eff rest -> TFunc (apply ts argt) (applyEff ts eff) (apply ts rest)
     TList tp -> TList (apply ts tp)
     TTuple tps -> TTuple (fmap (apply ts) tps)
+    TApp h t -> typeApp (apply ts h) (apply ts t)
     TCon n arg -> TCon n (fmap (apply ts) arg)
 
 applyPred :: TSub -> Pred -> Pred
@@ -116,6 +117,10 @@ unifyCore = \case
     (TCon n1 a1, TCon n2 a2) | n1 == n2 && length a1 == length a2 ->
         let step ts (x, y) = unify (apply ts x, apply ts y) >>= \ts1 -> return $ compose ts1 ts in
         foldM step M.empty (zip a1 a2)
+    (l,r) | Just (f,x) <- splitApp l, Just (g,y) <- splitApp r -> do
+        u <- unify (f,g)
+        v <- unify (apply u x, apply u y)
+        return (compose v u)
     (TTuple t1, TTuple t2) -> do
         if length t1 /= length t2 then throwError $ Located Nothing $ TypeMismatch (TTuple t1) (TTuple t2)
         else let step ts (x, y) = unify (apply ts x, apply ts y) >>= \ts1 -> return (compose ts1 ts) in
@@ -210,6 +215,8 @@ tryMergeT frozen x y = case (x, y) of
     (TList a, TList b) -> tryMergeT frozen a b
     (TTuple as, TTuple bs) | length as == length bs -> foldM step M.empty (zip as bs)
     (TCon n as, TCon m bs) | n == m, length as == length bs -> foldM step M.empty (zip as bs)
+    (l,r) | Just (f,a) <- splitApp l, Just (g,b) <- splitApp r ->
+        foldM step M.empty [(f,g),(a,b)]
     (TFunc a1 e1 r1, TFunc a2 e2 r2) -> do
         s0 <- tryMergeT frozen a1 a2
         s1 <- tryMergeEff frozen (applyEff s0 e1) (applyEff s0 e2)
@@ -337,6 +344,7 @@ occursIn i = \case
     TList tp -> i `occursIn` tp
     TTuple tps -> any (occursIn i) tps
     TFunc at _ rt -> i `occursIn` at || i `occursIn` rt
+    TApp h t -> occursIn i h || occursIn i t
     TCon _ args -> any (occursIn i) args
 
 instantiate :: MonadState Counter m => S' -> m ([Pred], T')
@@ -367,6 +375,7 @@ ftv = \case
     TList tp -> ftv tp
     TTuple tps -> S.unions (fmap ftv tps)
     TFunc arg e res -> S.unions [ftv arg, ftvEff e, ftv res]
+    TApp h t -> ftv h <> ftv t
     TCon _ args -> S.unions (fmap ftv args)
 
 ftvPred :: Pred -> Set TypeVar
@@ -395,6 +404,7 @@ freezeType st = go . apply (effTypeSub st)
             TFunc a e b -> TFunc (go a) (resolveEff st e) (go b)
             TList t -> TList $ go t
             TTuple ts -> TTuple $ map go ts
+            TApp h t -> typeApp (go h) (go t)
             TCon n ts -> TCon n $ map go ts
             t -> t
 
@@ -478,6 +488,7 @@ relevantRelations st vs = nub [(a, b)
 typeEffectVars :: T' -> Set Int
 typeEffectVars = \case
     TFunc a e b -> S.unions [typeEffectVars a, effVars e, typeEffectVars b]
+    TApp h t -> typeEffectVars h <> typeEffectVars t
     TList t -> typeEffectVars t
     TTuple ts -> S.unions $ map typeEffectVars ts
     TCon _ ts -> S.unions $ map typeEffectVars ts
@@ -486,6 +497,7 @@ typeEffectVars = \case
 inputEffectVars :: T' -> Set Int
 inputEffectVars = \case
     TFunc a _ b -> typeEffectVars a `S.union` inputEffectVars b
+    TApp h t -> inputEffectVars h <> inputEffectVars t
     TList t -> inputEffectVars t
     TTuple ts -> S.unions $ map inputEffectVars ts
     TCon _ ts -> S.unions $ map inputEffectVars ts
@@ -575,6 +587,7 @@ alphaSchemeFull sch =
 inorder :: T' -> [Int]
 inorder = \case
     TVar i -> [i]
+    TApp h t -> inorder h <> inorder t
     TList t -> inorder t
     TTuple ts -> concatMap inorder ts
     TFunc a e b -> inorder a <> inorderEff e <> inorder b
@@ -597,6 +610,7 @@ renT rn = \case
     TList t -> TList (renT rn t)
     TTuple ts -> TTuple (map (renT rn) ts)
     TFunc a e b -> TFunc (renT rn a) ((applyEff rn e) { effExclusions = M.empty }) (renT rn b)
+    TApp h t -> typeApp (renT rn h) (renT rn t)
     TCon c ts -> TCon c (map (renT rn) ts)
     t -> t
 

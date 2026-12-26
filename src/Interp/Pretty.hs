@@ -102,6 +102,7 @@ printT' = go False
             TTuple tps -> "(" <> T.intercalate ", " (fmap (go False) tps) <> ")"
             TVar i -> "a" <> pack (show i)
             t@TFunc {} -> parenIf needParen (arrowSpine t)
+            TApp h t -> parenIf needParen (go False h <> " " <> go True t)
             TCon n x
                 | Just f <- T.stripPrefix "$get_" n, [rho, alpha] <- x ->
                     parenIf needParen ("{" <> f <> " : " <> go False alpha <> " | " <> go False rho <> "}")
@@ -396,6 +397,7 @@ renumberT m = go
                 }) (go r)
             TVar i -> TVar (M.findWithDefault i i m)
             TString -> TString
+            TApp h t -> typeApp (go h) (go t)
             TCon n args -> TCon n (fmap go args)
 
 varOrder :: T' -> [TypeVar]
@@ -408,6 +410,7 @@ varOrder = \case
     TList t -> varOrder t
     TTuple ts -> concatMap varOrder ts
     TFunc g e r -> varOrder g <> concatMap varOrder (concat (concat (M.elems (effParams e)))) <> varOrder r
+    TApp h t -> varOrder h <> varOrder t
     TCon _ args -> concatMap varOrder args
 
 normalizeT :: T' -> T'
@@ -473,6 +476,7 @@ effVarOrder = \case
     TFunc a e b -> effVarOrder a <> S.toAscList (effVars e) <> effVarOrder b
     TList t -> effVarOrder t
     TTuple ts -> concatMap effVarOrder ts
+    TApp h t -> effVarOrder h <> effVarOrder t
     TCon _ ts -> concatMap effVarOrder ts
     _ -> []
 

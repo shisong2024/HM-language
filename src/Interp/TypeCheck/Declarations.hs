@@ -2,6 +2,7 @@
 module Interp.TypeCheck.Declarations where
 
 import Interp.Types
+import Interp.TypeCheck.Kinds
 
 import Control.Monad (forM_, unless)
 import Control.Monad.Except (MonadError (throwError))
@@ -26,22 +27,17 @@ typeCtorArity denv n = case M.lookup n (denvDatas denv) of
     _ -> Nothing
 
 checkTypeCons :: MonadError (Located TypeError) m => DEnv -> T' -> m ()
-checkTypeCons denv = \case
-    TInt -> return ()
-    TBool -> return ()
-    TString -> return ()
-    TFloat -> return ()
-    TVar _ -> return ()
-    TList t -> checkTypeCons denv t
-    TTuple ts -> mapM_ (checkTypeCons denv) ts
-    TFunc a e b -> checkEffRow denv e >> checkTypeCons denv a >> checkTypeCons denv b
-    TCon n as -> do
-        case M.lookup n (denvDatas denv) of
-            Nothing -> throwError $ Located Nothing $ UnknownTypeCtor n
-            Just _ -> case typeCtorArity denv n of
-                Just k | k /= length as -> throwError $ Located Nothing $ TypeCtorArityMisMatch n k (length as)
-                _ -> return ()
-        mapM_ (checkTypeCons denv) as
+checkTypeCons denv ty = do
+    checkEffTypes denv ty
+    case ty of
+        TCon n as | Just k <- typeCtorArity denv n, k /= length as ->
+            throwError $ Located Nothing $ TypeCtorArityMisMatch n k (length as)
+        _ -> pure ()
+    checkJointKinds denv [ty]
+
+checkJointKinds :: MonadError (Located TypeError) m => DEnv -> [T'] -> m ()
+checkJointKinds denv ts = either (throwError . Located Nothing) pure
+    (denvKinds denv >>= (\names -> checkKinds names ts))
 
 checkAbilityType :: MonadError (Located TypeError) m => DEnv -> T' -> m ()
 checkAbilityType denv ty = do
@@ -64,12 +60,15 @@ checkEffTypes denv = \case
     TFunc a e b -> checkEffRow denv e >> checkEffTypes denv a >> checkEffTypes denv b
     TList a -> checkEffTypes denv a
     TTuple as -> mapM_ (checkEffTypes denv) as
+    TApp h a -> checkEffTypes denv h >> checkEffTypes denv a
     TCon _ as -> mapM_ (checkEffTypes denv) as
     _ -> return ()
 
 buildDEnv :: [DataDecl] -> DEnv
-buildDEnv ds = DEnv
-    { denvCtors = M.fromList [(c, ctorInfo d args) | d <- ds, (c, args) <- dCtors d]
+buildDEnv ds = env where
+  env = DEnv
+    { denvKinds = inferKinds M.empty (denvDatas env) (denvCtors env)
+    , denvCtors = M.fromList [(c, ctorInfo d args) | d <- ds, (c, args) <- dCtors d]
     , denvDatas = M.fromList [(dName d, map fst (dCtors d)) | d <- ds]
     , denvAbilities = S.empty
     , denvEffs = S.fromList ["Console", "FileIO"]
@@ -89,7 +88,8 @@ mergeDEnv new old =
     let redefined = M.keysSet (denvDatas new)
         stale = concat [cs | (n, cs) <- M.toList (denvDatas old), S.member n redefined]
     in DEnv
-        { denvCtors = M.union (denvCtors new) (foldr M.delete (denvCtors old) stale)
+        { denvKinds = denvKinds old >>= \ks -> inferKinds ks (denvDatas new) (denvCtors new)
+        , denvCtors = M.union (denvCtors new) (foldr M.delete (denvCtors old) stale)
         , denvDatas = M.union (denvDatas new) (denvDatas old)
         , denvAbilities = S.union (denvAbilities new) (denvAbilities old `S.difference` redefined)
         , denvEffs = S.union (denvEffs new) (denvEffs old)

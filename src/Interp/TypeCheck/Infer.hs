@@ -958,6 +958,7 @@ openRows = \case
         TFunc x ex <$> openRows b
     TList t -> TList <$> openRows t
     TTuple ts -> TTuple <$> mapM openRows ts
+    TApp h t -> typeApp <$> openRows h <*> openRows t
     TCon c ts -> TCon c <$> mapM openRows ts
     t -> return t
 
@@ -1283,6 +1284,7 @@ rigidEscapes :: Set Text -> T' -> Bool
 rigidEscapes names = go
     where
         go = \case
+            TApp h t -> go h || go t
             TCon n ts -> S.member n names || any go ts
             TFunc a e b -> go a || go b || any (any (any go)) (M.elems (effParams e))
             TList t -> go t

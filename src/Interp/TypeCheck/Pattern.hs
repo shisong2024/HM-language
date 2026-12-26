@@ -111,6 +111,7 @@ exhaustive denv t ps0 = any irrefutable ps || case t of
             PTuple qs -> length ts == length qs && all irrefutable qs
             _ -> False
         ) ps || and [exhaustive denv tj (col j) | (j, tj) <- zip [0..] ts]
+    TApp {} -> False
     TCon n act -> case denvDatas denv !? n of
         Nothing -> True
         Just ctors -> all (covered act) ctors

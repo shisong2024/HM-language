@@ -185,10 +185,26 @@ data T'
     | TList T'
     | TTuple [T']
     | TFunc T' Eff T'
-    | TCon Text [T'] 
+    | TApp T' T'
+    | TCon Text [T']
     deriving (Show, Eq, Ord)
 
-{-# COMPLETE TInt, TBool, TString, TFloat, TVar, TList, TTuple, TFunc, TCon #-}
+{-# COMPLETE TInt, TBool, TString, TFloat, TVar, TList, TTuple, TFunc, TApp, TCon #-}
+
+-- Keep existing saturated named types and list syntax canonical. Only
+-- variable-headed applications need an explicit spine in the solver.
+typeApp :: T' -> T' -> T'
+typeApp (TCon "List" []) t = TList t
+typeApp (TCon n ts) t = TCon n (ts ++ [t])
+typeApp h t = TApp h t
+
+splitApp :: T' -> Maybe (T', T')
+splitApp (TApp h t) = Just (h,t)
+splitApp (TList t) = Just (TCon "List" [], t)
+splitApp (TCon n ts) | not (null ts) = Just (TCon n (init ts), last ts)
+splitApp _ = Nothing
+
+data Kind = Star | KArr Kind Kind | KVar Int deriving (Eq,Show)
 
 data StmtTy 
     = TyDef Text S'
@@ -416,7 +432,8 @@ data CtorInfo = CtorInfo
     } deriving (Show, Eq)
 
 data DEnv = DEnv
-    { denvCtors      :: Map Text CtorInfo
+    { denvKinds :: Either TypeError (Map Text Kind)
+    , denvCtors      :: Map Text CtorInfo
     , denvDatas      :: Map Text [Text]
     , denvAbilities  :: Set Text
     , denvEffs       :: Set Text

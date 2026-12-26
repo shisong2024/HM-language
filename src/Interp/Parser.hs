@@ -62,7 +62,7 @@ reserved =
     ]
 
 reservedType :: [Text]
-reservedType = ["Int", "Bool", "String", "Float"]
+reservedType = ["List", "Int", "Bool", "String", "Float"]
 
 isVarFirst :: Char -> Bool
 isVarFirst c = isLower c || c == '_'
@@ -600,7 +600,9 @@ parseTypeApp vars = do
     h <- parseTypeAtom vars
     rest <- many (parseTypeAtom vars)
     case (h, rest) of
-        (TCon n as, rs) -> return (TCon n (as ++ rs))
+        (TCon {}, _) -> return (foldl typeApp h rest)
+        (TVar _, _) -> return (foldl typeApp h rest)
+        (TApp {}, _) -> return (foldl typeApp h rest)
         (_, []) -> return h
         _ -> fail "type application on a non-type-constructor"
 
@@ -1089,6 +1091,7 @@ strayTvs = \case
     TList t -> strayTvs t
     TTuple ts -> concatMap strayTvs ts
     TFunc a _ b -> strayTvs a <> strayTvs b
+    TApp h t -> strayTvs h <> strayTvs t
     TCon _ as -> concatMap strayTvs as
 
 ---
