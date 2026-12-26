@@ -2,6 +2,7 @@
 module Interp.TypeCheck 
     ( typeChecker
     , typeOfExprWE
+    , kindOf
     , programChecker
     , sccChecker
     , buildDEnv
@@ -30,6 +31,7 @@ import qualified Data.Text as T
 
 import Interp.TypeCheck.Common
 import Interp.TypeCheck.Solver
+import Interp.TypeCheck.Kinds (kindOf)
 import Interp.TypeCheck.Declarations
 import Interp.TypeCheck.Elaboration
 import Interp.TypeCheck.Implicit

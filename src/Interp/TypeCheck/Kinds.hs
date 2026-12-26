@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings, FlexibleContexts #-}
-module Interp.TypeCheck.Kinds (inferKinds, checkKinds) where
+module Interp.TypeCheck.Kinds (inferKinds, checkKinds, kindOf) where
 
 import Control.Monad (foldM, forM, forM_, replicateM)
 import Control.Monad.State.Strict
@@ -77,6 +77,12 @@ infer names = go
         r <- lift new
         lift (equate k (KArr ka r))
         pure r
+
+kindOf :: DEnv -> T' -> Either TypeError Kind
+kindOf denv t = do
+    names <- denvKinds denv
+    (k,(_,s)) <- runStateT (evalStateT (infer names t) M.empty) (0,M.empty)
+    pure (resolve s k)
 
 checkKinds :: KEnv -> [T'] -> Either TypeError ()
 checkKinds names ts = evalStateT (evalStateT checks M.empty) (0,M.empty)

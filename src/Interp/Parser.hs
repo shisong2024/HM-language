@@ -592,6 +592,11 @@ parseEffRowWith vars = do
     return $ EffRow (S.fromList (map fst labels)) S.empty
         (M.fromListWith (++) [(n, [ts]) | (n, ts) <- labels, not (null ts)]) M.empty
 
+parseTypeQuery :: Text -> Either Text T'
+parseTypeQuery text = case runParser (space *> parseType <* eof) "" text of
+    Left e -> Left (pack (errorBundlePretty e))
+    Right t -> Right t
+
 parseType :: Parser T'
 parseType = parseTypeWith []
 

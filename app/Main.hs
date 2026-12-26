@@ -79,6 +79,8 @@ loop base s = do
         ":modules" -> showModules s >> loop base s
         ":reload" -> loop base =<< reloadAll base s
         src
+            | Just e <- T.stripPrefix ":kind " src -> queryKind s e >> loop base s
+            | Just e <- T.stripPrefix ":type-full " src -> queryFull s e >> loop base s
             | Just e <- T.stripPrefix ":t " src -> loop base =<< doTypeOf s e
             | Just p <- T.stripPrefix ":load " src -> loop base =<< loadFile base s (T.unpack (T.strip p))
             | Just a <- T.stripPrefix ":unimport " src ->
@@ -352,17 +354,17 @@ stripOwnPos msg = case T.lines msg of
     (l0 : rest) | Just _ <- ownPos l0 -> T.unlines rest
     _ -> msg
 
-emitCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, Text)] -> Maybe CProgram
+emitCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, S')] -> Maybe CProgram
               -> [Diagnostic] -> IO ()
 emitCheckJson content defsList symbolsList mc extraDiags =
     TIO.putStrLn (renderCheckJson content defsList symbolsList extraDiags mc)
 
 -- | 本文件可见的所有名字及其泛化 scheme：本文件定义（含构造子/操作）覆盖
 -- prelude / import 的同名条目，供 hover 显示“定义处泛化类型”。
-symbolsOf :: Session -> Maybe CProgram -> [(Text, Text)]
+symbolsOf :: Session -> Maybe CProgram -> [(Text, S')]
 symbolsOf s mc =
-    [ (n, prettyS' sch) | (n, sch) <- M.toList env, not (internalSym n) ]
-    <> [ (mrAlias r <> T.drop (T.length (mrName r)) n, prettyS' sch)
+    [ (n, sch) | (n, sch) <- M.toList env, not (internalSym n) ]
+    <> [ (mrAlias r <> T.drop (T.length (mrName r)) n, sch)
        | (_, r) <- M.toList (sImports s)
        , mrAlias r /= mrName r
        , not (T.null (mrName r))
@@ -390,7 +392,7 @@ diagOfLocated content (Located msp err) =
         Nothing -> Nothing
     , diagnosticCode err, prettyTypeError err )
 
-renderCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, Text)]
+renderCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, S')]
                 -> [Diagnostic] -> Maybe CProgram -> Text
 renderCheckJson content defsList symbolsList extraDiags mc =
        "{\"version\":2,\"types\":[" <> T.intercalate "," (map typeObj (maybe [] cSpanTypes mc)) <> "]"
@@ -412,14 +414,23 @@ renderCheckJson content defsList symbolsList extraDiags mc =
             (el, ec) = trimSpanEnd content sl sc el0 ec0
         in "{\"sl\":" <> int sl <> ",\"sc\":" <> int sc
            <> ",\"el\":" <> int el <> ",\"ec\":" <> int ec
-           <> ",\"t\":\"" <> jsonEscape (prettyT' t) <> "\"}"
+           <> ",\"t\":" <> quote (prettyT' t)
+           <> ",\"display\":" <> quote (compact (schemeView (Forall S.empty [] t))) <> "}"
 
     defObj (ln, nm, ty) =
         "{\"line\":" <> int ln <> ",\"name\":\"" <> jsonEscape nm
         <> "\",\"t\":\"" <> jsonEscape ty <> "\"}"
 
-    symObj (nm, ty) =
-        "{\"name\":\"" <> jsonEscape nm <> "\",\"t\":\"" <> jsonEscape ty <> "\"}"
+    symObj (nm, sch) =
+        let view = schemeView sch
+            legacy = if any (< 0) (varOrder (sType sch)) then detailed view else prettyS' sch
+            slot (n,t,auto) = "{\"name\":" <> quote n <> ",\"type\":" <> quote t
+                       <> ",\"automatic\":" <> (if auto then "true" else "false") <> "}"
+        in "{\"name\":" <> quote nm <> ",\"t\":" <> quote legacy
+           <> ",\"display\":" <> quote (compact view) <> ",\"full\":" <> quote (detailed view)
+           <> ",\"slots\":[" <> T.intercalate "," (map slot (slots view)) <> "]}"
+
+    quote t = "\"" <> jsonEscape t <> "\""
 
     diagObj (mspan, code, msg) =
         let (sl, sc, el, ec) = case mspan of
@@ -571,6 +582,38 @@ execBatch' pendingSyns loud ss src lprs perr = do
                         let ok   = not (any isLeft (M.elems vals))
                                 && not (any (\case TyExpr (Left _) -> True; _ -> False) (M.elems tps))
                         return (installTypes pendingSyns prs denv checked n (logged { sEnv = env' }), ok)
+
+queryType :: Session -> Text -> Either Text T'
+queryType s text = do
+    ty <- parseTypeQuery (T.dropWhileEnd (== ';') (T.strip text))
+    let stmt = StmtExpr (AnnT (Var "$query") ty)
+    (_,prs) <- expandProgram (sSyns s)
+        [renameTypeRefStmt (sBare s) (resolveAliasStmt (sessionAliasMap s) stmt)]
+    case prs of
+        [StmtExpr (AnnT _ t)] -> Right t
+        _ -> Left "Expected a type."
+
+queryKind :: Session -> Text -> IO ()
+queryKind s text = TIO.putStrLn $ case queryType s text of
+    Left e -> e
+    Right t -> case kindOf (sDEnv s) t of
+        Left e -> prettyTypeError e
+        Right k -> T.strip text <> " : " <> prettyKind k
+
+queryFull :: Session -> Text -> IO ()
+queryFull s text = TIO.putStrLn $ either id id $ do
+    let tabs = Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)
+    expr <- runWith tabs (T.dropWhileEnd (== ';') (T.strip text))
+    (_,prs) <- expandProgram (sSyns s)
+        [renameTypeRefStmt (sBare s) (resolveAliasStmt (sessionAliasMap s) (StmtExpr expr))]
+    case prs of
+        [StmtExpr expr'] | Var n <- stripAt expr', Just sch <- M.lookup n (sTEnv s) -> Right (detailed (schemeView sch))
+        [StmtExpr e] -> case fst (runState (runExceptT (runReaderT
+                (typeOfExprWE (sTEnv s) [sImp s] e) (sDEnv s))) (sNext s)) of
+            Left err -> Left (prettyTypeErrorWith (sBatch s) text err)
+            Right (sch,now) -> Right (detailed (schemeView sch) <>
+                if now == emptyEff then "" else "\nEffects: " <> prettyEff now)
+        _ -> Left "Expected an expression."
 
 doTypeOf :: Session -> Text -> IO Session
 doTypeOf s e = case runWith (Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)) (T.dropWhileEnd (== ';') (T.strip e)) of
@@ -1370,6 +1413,8 @@ help :: IO ()
 help = mapM_ TIO.putStrLn
     [ "Commands:"
     , "  :help          show this help"
+    , "  :kind <type>   inspect a constructor or application"
+    , "  :type-full <expr>   show quantifiers and implicit slots"
     , "  :t <expr>      only do type check"
     , "  :load <file>   load file into this session"
     , "  import \"p\" as M  import a module (isolated compilation)"

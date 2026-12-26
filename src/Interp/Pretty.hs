@@ -90,7 +90,10 @@ prettyEvalError = \case
     ResumeAlreadyUsed _ -> "A continuation may be resumed at most once."
 
 printT' :: T' -> Text
-printT' = go False
+printT' = renderType (("a" <>) . pack . show) (("e" <>) . pack . show)
+
+renderType :: (Int -> Text) -> (Int -> Text) -> T' -> Text
+renderType tv ev = go False
     where
         go :: Bool -> T' -> Text
         go needParen = \case
@@ -100,7 +103,7 @@ printT' = go False
             TFloat -> "Float"
             TList tp -> "[" <> go False tp <> "]"
             TTuple tps -> "(" <> T.intercalate ", " (fmap (go False) tps) <> ")"
-            TVar i -> "a" <> pack (show i)
+            TVar i -> tv i
             t@TFunc {} -> parenIf needParen (arrowSpine t)
             TApp h t -> parenIf needParen (go False h <> " " <> go True t)
             TCon n x
@@ -120,7 +123,7 @@ printT' = go False
                     t@TFunc {} -> go True t
                     _          -> go False a)
                 <> " ->"
-                <> (if e == emptyEff then " " else " " <> prettyEff e <> " ")
+                <> (if e == emptyEff then " " else " " <> renderEffect (go False) ev e <> " ")
                 <> arrowSpine b
             t -> go False t
 
@@ -510,12 +513,15 @@ hex4 n = T.justifyRight 4 '0' (T.pack (digits n))
         go k = "0123456789ABCDEF" !! (k `mod` 16) : go (k `div` 16)
 
 prettyEff :: Eff -> Text
-prettyEff e = "{" <> T.intercalate ", " (concatMap label (S.toAscList (effLabs e)) <>
-    ["e" <> pack (show i) <> excluded i | i <- S.toAscList (effVars e)]) <> "}"
+prettyEff = renderEffect printT' (("e" <>) . pack . show)
+
+renderEffect :: (T' -> Text) -> (Int -> Text) -> Eff -> Text
+renderEffect render ev e = "{" <> T.intercalate ", " (concatMap label (S.toAscList (effLabs e)) <>
+    [ev i <> excluded i | i <- S.toAscList (effVars e)]) <> "}"
     where
         -- 同名 effect 可以有多个实例（保守 A）：逐条打出来，别只打第一条。
         label n = case M.lookup n (effParams e) of
-            Just (xs@(_: _)) -> [shortName n <> " " <> T.unwords (map printT' ts) | ts <- xs]
+            Just (xs@(_: _)) -> [shortName n <> " " <> T.unwords (map render ts) | ts <- xs]
             _ -> [shortName n]
         excluded i = case M.lookup i (effExclusions e) of
             Just ns | not (S.null ns) -> " \\ " <> T.intercalate "," (S.toAscList ns)
@@ -543,3 +549,73 @@ spanEnd (Span _ e) = (unPos (sourceLine e), unPos (sourceColumn e))
 
 tick :: Text -> Text
 tick n = "`" <> n <> "`"
+prettyKind :: Kind -> Text
+prettyKind Star = "Type"
+prettyKind (KVar _) = "_"
+prettyKind (KArr a b) = domain <> " -> " <> prettyKind b
+  where domain = case a of
+            KArr {} -> "(" <> prettyKind a <> ")"
+            _ -> prettyKind a
+
+-- Rendering is a projection of a single scheme. Slot names and the kind of
+-- each binder must survive formatting; never parse a rendered type in the IDE.
+data SchemeView = SchemeView
+    { compact :: Text
+    , detailed :: Text
+    , slots :: [(Text, Text, Bool)]
+    }
+
+schemeView :: S' -> SchemeView
+schemeView sch = SchemeView (signature False) (signature True) parameters
+  where
+    ty = sType sch
+    ps = sPreds sch
+    rows = sDictCall sch : sInitEff sch : concat [[a,b] | (a,b) <- sEffCs sch]
+    ts = ty : map predType ps ++ concatMap (concat . concat . M.elems . effParams) rows
+    vs = dedup (concatMap varOrder ts)
+    es = dedup (concatMap effVarOrder ts ++ concatMap (S.toAscList . effVars) rows)
+    heads = S.fromList (concatMap constructors ts)
+    constructors (TApp (TVar v) x) = v : constructors x
+    constructors (TApp h x) = constructors h ++ constructors x
+    constructors (TList x) = constructors x
+    constructors (TCon _ xs) = concatMap constructors xs
+    constructors (TTuple xs) = concatMap constructors xs
+    constructors (TFunc a _ b) = constructors a ++ constructors b
+    constructors _ = []
+    family alphabet = [T.singleton c <> (if i == 0 then "" else pack (show i))
+                      | i <- [0 :: Int ..], c <- alphabet]
+    names = M.fromList (zip (filter (`S.member` heads) vs) (family "fgh") ++
+                        zip (filter (`S.notMember` heads) vs) (family "abcdijklmnpqrstuvwxyz"))
+    effects = M.fromList (zip es (family "e"))
+    tv v = M.findWithDefault ("a" <> pack (show v)) v names
+    ev v = M.findWithDefault ("e" <> pack (show v)) v effects
+    render = renderType tv ev
+    effect = renderEffect render ev
+    forallOf [] = ""
+    forallOf xs = "forall " <> T.unwords xs <> ". "
+    quant = forallOf (map tv (sortOn (`S.notMember` heads) (filter (>= 0) vs)) ++ map ev es)
+    -- Only ability constructors carry field-local (negative) variables.
+    body t | any (< 0) (varOrder t), TFunc a _ b <- t =
+        let local = filter (< 0) (dedup (varOrder a))
+        in "(" <> forallOf (map tv local) <> render a <> ") -> " <> body b
+    body t = render t
+    parameters = [(n,render (predType p),auto p) | p <- ps, Just n <- [predName p],
+                  not ("$" `T.isPrefixOf` n)]
+    auto AutoImplicit {} = True
+    auto _ = False
+    constraint full p = case predName p of
+        Just n | (full || not (auto p)), not ("$" `T.isPrefixOf` n) ->
+            n <> " :: " <> render (predType p)
+        _ -> render (predType p)
+    context full = case [constraint full p | p <- ps, full || not (auto p) ||
+                                                      not (null (varOrder (predType p)))] of
+        [] -> ""
+        xs -> "{" <> T.intercalate ", " xs <> "} => "
+    suffix = case sEffCs sch of
+        [] -> ""
+        cs -> " where effects " <> T.intercalate ", " [effect a <> " = " <> effect b | (a,b) <- cs]
+    signature full =
+        let prefix = (if full then quant else "") <> context full
+            result = body ty <> suffix
+        in if T.length prefix + T.length result > 78 && not (T.null prefix)
+           then T.stripEnd prefix <> "\n    " <> result else prefix <> result

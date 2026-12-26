@@ -5,175 +5,200 @@
       "sc": 16,
       "el": 2,
       "ec": 17,
-      "t": "String"
+      "t": "String",
+      "display": "String"
     },
     {
       "sl": 2,
       "sc": 18,
       "el": 2,
       "ec": 19,
-      "t": "Int"
+      "t": "Int",
+      "display": "Int"
     },
     {
       "sl": 2,
       "sc": 23,
       "el": 2,
       "ec": 24,
-      "t": "String"
+      "t": "String",
+      "display": "String"
     },
     {
       "sl": 3,
       "sc": 17,
       "el": 3,
       "ec": 18,
-      "t": "a0 -> {e0} a0"
+      "t": "a0 -> {e0} a0",
+      "display": "a -> {e} a"
     },
     {
       "sl": 3,
       "sc": 17,
       "el": 3,
       "ec": 24,
-      "t": "a0"
+      "t": "a0",
+      "display": "a"
     },
     {
       "sl": 3,
       "sc": 19,
       "el": 3,
       "ec": 24,
-      "t": "a0"
+      "t": "a0",
+      "display": "a"
     },
     {
       "sl": 3,
       "sc": 20,
       "el": 3,
       "ec": 21,
-      "t": "a0 -> {e0} a0"
+      "t": "a0 -> {e0} a0",
+      "display": "a -> {e} a"
     },
     {
       "sl": 3,
       "sc": 20,
       "el": 3,
       "ec": 23,
-      "t": "a0"
+      "t": "a0",
+      "display": "a"
     },
     {
       "sl": 3,
       "sc": 22,
       "el": 3,
       "ec": 23,
-      "t": "a0"
+      "t": "a0",
+      "display": "a"
     },
     {
       "sl": 4,
       "sc": 1,
       "el": 4,
       "ec": 8,
-      "t": "P -> String"
+      "t": "P -> String",
+      "display": "P -> String"
     },
     {
       "sl": 4,
       "sc": 1,
       "el": 4,
       "ec": 21,
-      "t": "String"
+      "t": "String",
+      "display": "String"
     },
     {
       "sl": 4,
       "sc": 9,
       "el": 4,
       "ec": 21,
-      "t": "P"
+      "t": "P",
+      "display": "P"
     },
     {
       "sl": 4,
       "sc": 10,
       "el": 4,
       "ec": 11,
-      "t": "String -> Int -> P"
+      "t": "String -> Int -> P",
+      "display": "String -> Int -> P"
     },
     {
       "sl": 4,
       "sc": 10,
       "el": 4,
       "ec": 20,
-      "t": "P"
+      "t": "P",
+      "display": "P"
     },
     {
       "sl": 4,
       "sc": 12,
       "el": 4,
       "ec": 17,
-      "t": "String"
+      "t": "String",
+      "display": "String"
     },
     {
       "sl": 4,
       "sc": 18,
       "el": 4,
       "ec": 20,
-      "t": "Int"
+      "t": "Int",
+      "display": "Int"
     },
     {
       "sl": 5,
       "sc": 1,
       "el": 5,
       "ec": 6,
-      "t": "(Int -> {e0} Int) -> Int -> {e0} Int"
+      "t": "(Int -> {e0} Int) -> Int -> {e0} Int",
+      "display": "(Int -> {e} Int) -> Int -> {e} Int"
     },
     {
       "sl": 5,
       "sc": 1,
       "el": 5,
       "ec": 29,
-      "t": "Int"
+      "t": "Int",
+      "display": "Int"
     },
     {
       "sl": 5,
       "sc": 7,
       "el": 5,
       "ec": 26,
-      "t": "Int -> Int"
+      "t": "Int -> Int",
+      "display": "Int -> Int"
     },
     {
       "sl": 5,
       "sc": 8,
       "el": 5,
       "ec": 25,
-      "t": "Int -> Int"
+      "t": "Int -> Int",
+      "display": "Int -> Int"
     },
     {
       "sl": 5,
       "sc": 20,
       "el": 5,
       "ec": 21,
-      "t": "Int"
+      "t": "Int",
+      "display": "Int"
     },
     {
       "sl": 5,
       "sc": 20,
       "el": 5,
       "ec": 25,
-      "t": "Int"
+      "t": "Int",
+      "display": "Int"
     },
     {
       "sl": 5,
       "sc": 22,
       "el": 5,
       "ec": 23,
-      "t": "Int -> Int -> Int"
+      "t": "Int -> Int -> Int",
+      "display": "Int -> Int -> Int"
     },
     {
       "sl": 5,
       "sc": 24,
       "el": 5,
       "ec": 25,
-      "t": "Int"
+      "t": "Int",
+      "display": "Int"
     },
     {
       "sl": 5,
       "sc": 27,
       "el": 5,
       "ec": 29,
-      "t": "Int"
+      "t": "Int",
+      "display": "Int"
     }
   ],
   "defs": [
