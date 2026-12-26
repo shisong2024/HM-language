@@ -1,0 +1,86 @@
+module Math.Polynomial.MultDense
+
+import Container.Map as M;
+import Math.Polynomial.Dense as D;
+import Container.Abilities (fromList, toList) unqualified;
+
+data Monomial = Monomial [Int];
+data PolyM a = PolyM { coeffs :: M.Map Monomial a };
+
+--  ord of Monomial
+--  default: dictionary ord
+implicit def ordMonomial = Ord {
+    cmp' = _cmpDict
+} :: Ord Monomial;
+
+def _cmpDict (Monomial l) (Monomial r) = _ordList l r;
+
+--  PolyM constructor
+--  normalize :: Monomial -> Mononial
+--  normalizeMap :: Map Monomial a -> Map Mononial a
+def normalize (Monomial l) = Monomial $ D.normalize l;
+def normalizeMap (m :: M.Map Monomial a) :: M.Map Monomial a = match m with
+      M.Leaf -> M.Leaf
+    | M.Node _ k v l r -> M.balance (normalize k) v (normalizeMap l) (normalizeMap r)
+    ;
+
+--  mkPolyM :: [([Int], a)] -> PolyM a
+--  mkPolyMM :: [Monomial, a] -> PolyM a
+--  mkPolyMap :: Map Monomial a -> PolyM a
+def mkPolyM l = PolyM $ fromList $ map (lambda tp -> match tp with (a, b) -> (Monomial $ D.normalize a, b)) l;
+def mkPolyMM (l :: [(Monomial, a)]) :: PolyM a 
+    = PolyM $ fromList $ map (lambda tp -> match tp with (a, b) -> (normalize a, b)) l;
+def mkPolyMap = PolyM << normalizeMap;
+
+--  useful polynomials
+--  zero, one, con, var :: PolyM a
+def zero :: PolyM a = mkPolyM [];
+def con x = mkPolyM [([], x)];
+def one :: PolyM a = con 1;
+def var (n :: Int) :: PolyM a = mkPolyM [(snoc 1 (replicate (n - 1) 0), 1)];
+
+--  useful utils
+--  isZero :: Poly a -> Bool
+def isZero p = match p with PolyM M.Leaf -> true | _ -> false;
+
+--  calculate of polynomials
+--  zip two lists of any length with function 
+--  /// old util function: _zipWithLong :: (a -> a -> a) -> [a] -> [a] -> [a]
+--  _opr1 :: (a -> a -> a) -> PolyM a -> PolyM a -> PolyM a
+--  _unopr1 :: (a -> a) -> Poly a -> Poly a
+def _opr1 f (PolyM m1) (PolyM m2) = mkPolyMM (toList $ M.unionWith f m1 m2 :: [(Monomial, a)]);
+def _zipWithLong f l1 l2 = match (l1, l2) with ([], _) -> l2 | (_, []) -> l1 | (x: xs, y: ys) -> f x y: _zipWithLong f xs ys;
+def _unopr1 f (PolyM m) = mkPolyMap (M.map f m);
+
+--  times of polynomial list
+--  _times :: Map Int a -> Map Int a -> Map Int a
+--  _ptimes :: Poly a -> Poly a -> Poly a 
+def _ptimes (PolyM xs) (PolyM ys) = match (xs, ys) with
+      (_, M.Leaf) -> zero
+    | (M.Leaf, _) -> zero
+    | _ -> mkPolyMap $ M.fromListWith (+) $ concatMap (
+        lambda tp -> match tp with (Monomial x, a) -> (
+            map (lambda tp' -> match tp' with (Monomial y, b) -> (Monomial $ _zipWithLong (+) x y, a * b)) (toList ys :: [(Monomial, a)])
+        )) (toList xs :: [(Monomial, a)])
+    ;
+
+
+--  pow of polynomial
+-- _ppow :: PolyM a -> Int -> PolyM a
+def _ppow p n = match cmp n 0 with
+      LT -> impossible "pow of polynomial need non-negtive num"
+    | EQ -> one
+    | GT -> if even n then let h = _ppow p (div n 2) in _ptimes h h else _ptimes (_ppow p (n - 1)) p
+    ;
+
+--  implicit def of num
+implicit def numPolyM = Num {
+    fromInt' = con << fromInt,
+    plus' = _opr1 (+),
+    minus' = _opr1 (-),
+    times' = _ptimes,
+    negate' = _unopr1 negate,
+    pow' = _ppow,
+    abs' = impossible "abs of polynomial is meaningless",
+    signum' = impossible "signum of polynomial is meaningless"
+} :: Num (PolyM a);

@@ -100,8 +100,10 @@ code --install-extension interp-lang-0.2.3.vsix
 
 扩展按以下顺序找 `interp`：
 1. 设置 `interp.executable`（若填了）；
-2. 自动查找 `<项目根>/dist-newstyle/build/.../interp.exe`（项目根＝从被检查文件向上找到含 `utils/prelude.itr` 的目录）；
+2. 问 `cabal list-bin exe:interp`（`optimization: 2` 的产物在 `.../x/interp/opt/build/...`）；cabal 不可用时扫 `dist-newstyle/build/.../x/interp/{opt/,}build/interp/interp.exe` 取 mtime 更新者（项目根＝从被检查文件向上找到含 `utils/prelude.itr` 的目录）；
 3. 退回 PATH 上的 `interp`。
+
+注意：如果设置里 `interp.executable` 指向了旧的 `.../x/interp/build/interp/interp.exe`，会拿到 `optimization: 2` 之前的过期二进制（新编译器的修复看不到）——请清空该设置让它自动发现，或改成 `opt` 路径 / `cabal list-bin` 的输出。
 
 只要文件在 `interepter/` 树下且已 `cabal build`，F5 开发宿主里 hover 应可直接工作（根 = `E:/_love/interepter`）。换机器/路径时，在设置里把 `interp.executable` 填成 exe 绝对路径即可。
 

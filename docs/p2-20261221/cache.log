@@ -1,0 +1,16 @@
+check "utils/prelude.itr" fromList [("infer_ns",1102375000),("solveCalls",414),("wantedRounds_ns",14584100)]
+eval "utils/prelude.itr" fromList [("eval_ns",5667700),("lookup",42),("makeClosure",13)]
+check "small.itr" fromList [("infer_ns",113645300),("parse_ns",1129500),("solveCalls",4),("wantedRounds_ns",1081100)]
+eval "small.itr" fromList [("applyClosure",4),("applyWorker",1975),("argInsert",3),("directInt",9),("eval_ns",5609600),("generatedImplicit",2),("intRelation",1973),("lookup",41),("otherParam",4),("primitive",10),("project",1),("reuseDictTuple",1972),("slotIntOp",2958),("workerArg",1973)]
+fib(15) = 610
+check "utils/prelude.itr" fromList []
+eval "utils/prelude.itr" fromList [("eval_ns",139456500),("lookup",42),("makeClosure",13)]
+3: def fib : Forall a0. {Ord a0, Num a0} => a0 -> a0
+5: Type : Unit
+Value: Unit
+check "small.itr" fromList [("infer_ns",16918000),("parse_ns",958300),("solveCalls",4),("wantedRounds_ns",756600)]
+eval "small.itr" fromList [("applyClosure",4),("applyWorker",1975),("argInsert",3),("directInt",9),("eval_ns",4810800),("generatedImplicit",2),("intRelation",1973),("lookup",41),("otherParam",4),("primitive",10),("project",1),("reuseDictTuple",1972),("slotIntOp",2958),("workerArg",1973)]
+fib(15) = 610
+3: def fib : Forall a0. {Ord a0, Num a0} => a0 -> a0
+5: Type : Unit
+Value: Unit

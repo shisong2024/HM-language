@@ -13,7 +13,24 @@ import Data.Map (Map, (!?))
 import qualified Data.Map as M
 import qualified Data.Set as S
 
+import Debug.Trace (trace)
+import System.Environment (lookupEnv)
+import System.IO.Unsafe (unsafePerformIO)
+
 type Checker m = (MonadState Counter m, MonadReader DEnv m, MonadError (Located TypeError) m)
+
+-- | INTERP_DEBUG_WANTS=1 时把类型检查的 want/fixpoint 诊断打到 stderr；
+--   默认完全惰性（只读一次环境变量）。见 DN-038。
+{-# NOINLINE debugWantsOn #-}
+debugWantsOn :: Bool
+debugWantsOn = unsafePerformIO $ do
+    v <- lookupEnv "INTERP_DEBUG_WANTS"
+    return $ case v of
+        Just s -> s `notElem` ["", "0", "false"]
+        Nothing -> False
+
+dbgWants :: String -> a -> a
+dbgWants msg x = if debugWantsOn then trace ("[wants] " <> msg) x else x
 
 fstDuplicate :: Eq a => [a] -> Maybe a
 fstDuplicate = \case

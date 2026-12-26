@@ -1,0 +1,13 @@
+bench	run	ms	alloc_MiB	exit	check
+fib	1	4305	16244	0	ok
+fib	2	4325	16244	0	ok
+fib	3	4374	16244	0	ok
+float-sum	1	677	1489	0	ok
+float-sum	2	688	1489	0	ok
+float-sum	3	661	1489	0	ok
+list-ops	1	868	2242	0	ok
+list-ops	2	858	2242	0	ok
+list-ops	3	897	2242	0	ok
+pipeline	1	3349	9394	0	ok
+pipeline	2	3430	9394	0	ok
+pipeline	3	3476	9394	0	ok

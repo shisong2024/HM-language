@@ -1,0 +1,22 @@
+module Math.Nat
+
+--  to explore dependent type while type-system is not supported
+
+data Z = Z;
+data S n = S n;
+
+--  fake dependent type
+data Proxy n = Proxy;
+ability KnownNat n = KnownNat { natVal' :: Proxy n -> Int } derived;
+
+implicit def knownZ = KnownNat { natVal' = const 0 } :: KnownNat Z;
+implicit def knownS { k :: KnownNat n } = KnownNat { natVal' = const $ 1 + k.natVal' Proxy } :: KnownNat (S n);
+
+--  type
+
+type N0 = Z;
+type N1 = S N0;
+type N2 = S N1;
+type N3 = S N2;
+type N4 = S N3;
+type N5 = S N4;

@@ -1,0 +1,76 @@
+--- a/src/Interp/Eval.hs
++++ b/src/Interp/Eval.hs
+@@ -97,6 +97,8 @@
+         ListLit es -> values es (Done . VList)
+         TupleLit es -> values es (Done . VTuple)
+         BOpr bopr e1 e2 -> bindC (go e1) $ \va -> bindC (go e2) $ \vb -> arithmetic bopr va vb
++        -- An inner At already fills every absent source span.
++        At _ ex@At{} -> goT ex
+         At sp ex -> mapFailure sp (goT ex)
+         Let t e1 e2 -> case stripAt e1 of
+             Lambda x eb | recRhs e1 ->
+@@ -115,7 +117,10 @@
+             v       -> Failed $ Located Nothing $ IfNeedsBool v
+         Lambda t expr -> Done $ VClosure t expr env
+         App f a -> bindC (go f) $ \vf -> bindC (go a) $ \va -> applyValue inTail vf va
+-        Match s arms -> bindC (go s) (`arm` arms)
++        Match s arms -> bindC (go s) $ \v -> case (v, arms) of
++            (VCtor tag _ fields, [(PCtor ctor ps, Var result)])
++                | tag == ctor, Just field <- project result ps fields -> Done field
++            _ -> arm v arms
+         AnnT a _ -> goT a
+         ImpHole h -> Failed (Located Nothing (UnboundVariable
+             ("internal implicit hole " <> T.pack (show h))))
+@@ -131,7 +136,20 @@
+                 Nothing -> arm v rest
+                 Just bs -> evaluate (M.union (M.fromList bs) env) d inTail b
+         applyValue inT f v = case f of
+-            VClosure n b cap -> Call (M.insert n v cap) (if inT then d else d + 1) b (Continuation Done)
++            VClosure n b cap ->
++                let depth = if inT then d else d + 1
++                    bound = M.insert n v cap
++                    slow = Call bound depth b (Continuation Done)
++                -- Returning a lambda or its argument cannot request an effect.
++                -- Preserve the ordinary Call path at the depth limit.
++                in if depth > maxDepth then slow else case stripAt b of
++                    Lambda x body -> Done (VClosure x body bound)
++                    Var x | x == n -> Done v
++                    Match scrut [(PCtor ctor ps, Var result)]
++                        | Var x <- stripAt scrut, x == n
++                        , VCtor tag _ fields <- v, tag == ctor
++                        , Just field <- project result ps fields -> Done field
++                    _ -> slow
+             VOperation n o -> Request n o v Nothing (Continuation Done)
+             VResume i (Continuation k) -> UseResume i Nothing (k v)
+             VPrim n ar args -> let args' = args ++ [v] in
+@@ -192,7 +210,10 @@
+ 
+         clo :: Decl -> Env -> V'
+         clo d cap = case defParts d of
+-            Just (v, b) -> VClosure v b cap
++            -- Capture once per top-level closure. uncons/stringToFloat use the
++            -- lexical environment for Maybe constructors (not explicit AST vars).
++            Just (v, b) -> VClosure v b (M.restrictKeys cap
++                (S.insert "Just" (S.insert "None" (S.delete v (freeVars b)))))
+             Nothing     -> error "unexpected."
+ 
+         ctorValues :: [DataDecl] -> Env
+@@ -278,6 +299,18 @@
+     PCtor _ ps -> concatMap patVarsList ps
+     _ -> []
+ 
++-- The elaborator lowers field selection to a single constructor pattern.
++-- Only skip the binding map for one binder and otherwise wildcards.
++project :: Text -> [P'] -> [V'] -> Maybe V'
++project name = before
++  where
++    before (PWild:ps) (_:vs) = before ps vs
++    before (PVar x:ps) (v:vs) | x == name = after v ps vs
++    before _ _ = Nothing
++    after v [] [] = Just v
++    after v (PWild:ps) (_:vs) = after v ps vs
++    after _ _ _ = Nothing
++
+ matchP :: (P', V') -> Maybe [(Text, V')]
+ matchP = \case
+     (PAt _ p, v) -> matchP (p, v)

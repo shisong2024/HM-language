@@ -128,6 +128,9 @@ data Computation
     | Failed (Located EvalError)
     | Request Text Text V' (Maybe Span) Continuation
     | Primitive Text [V'] Env (Maybe Span) Continuation
+    -- | 闭包调用的蹦床节点：函数体推迟到 runC 循环里求值。尾调用因此是
+    --   循环迭代而不是宿主栈帧，深度守卫也只统计非尾调用链。
+    | Call Env Depth E' Continuation
     | FreshResume (Int -> Computation)
     | UseResume Int (Maybe Span) Computation
 
@@ -292,6 +295,8 @@ data TypeError
     | DeclRoleChanged Text
     | HandleError Text
     | FieldError Text
+    -- | 实例/普通定义两层不动点在轮数预算内没稳定（DN-038）。
+    | InstanceFixpointNotConverged [Text]
     deriving (Show, Eq)
 
 type Env  = Map Text V'

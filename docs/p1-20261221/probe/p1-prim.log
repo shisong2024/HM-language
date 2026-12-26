@@ -1,0 +1,6 @@
+check "probe/primitive.itr" fromList [("infer_ns",8036900),("parse_ns",2404400),("solveCalls",4),("wantedRounds_ns",77600)]
+eval "probe/primitive.itr" fromList [("applyClosure",1977),("argInsert",1976),("directInt",4940),("eval_ns",10113400),("lookup",11874),("otherParam",1977),("primitive",10),("project",1)]
+fib(15) = 610
+1: def fib : Int -> Int
+2: Type : Unit
+Value: Unit

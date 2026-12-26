@@ -523,3 +523,94 @@ withInferRollback act = do
 
 tryInfer :: (MonadState Counter m, MonadError (Located TypeError) m) => m a -> m (Either (Located TypeError) a)
 tryInfer act = (Right <$> withInferRollback act) `catchError` (return . Left)
+
+-- ---------------------------------------------------------------------------
+-- α 规范键（DN-031 / DN-039）
+--
+-- 收敛判定与约束排序不能拿裸类型变量编号比：每轮 / 每次实例化都发新编号。
+-- 一律按「首现顺序」重编号成 TVar 0,1,… 再比较结构。
+-- ---------------------------------------------------------------------------
+
+-- alphaSchemeKey: structural key for convergence (DN-031).
+-- settle instantiates fresh vars each round; seq comparison re-burns fuel forever.
+-- Auto-generated pred names (container0, ...) are ignored: their index can drift.
+-- Renumber by first occurrence (preds in order, then type): ascending-id order is
+-- not permutation invariant, so a scheme whose var ids rotate each round would
+-- never compare equal (TG.groupBy: pred Map k v + arg var permutes every round).
+alphaSchemeKey :: S' -> ([Pred], T')
+alphaSchemeKey sch = (map (renPred rn) ps, renT rn ty)
+  where
+    ps = sPreds sch
+    ty = sType sch
+    ordered = nub (concatMap inorder (map predType ps <> [ty]))
+    rest = S.toAscList (S.unions (map ftv (ty : map predType ps)))
+    rn = M.fromList (zip (ordered <> [i | i <- rest, i `notElem` ordered]) (map TVar [0 ..]))
+
+-- | 全字段 α 键（比 alphaSchemeKey 多含效应字段），用于 SCC 级缓存的戳
+--   （DN-039）：实例化时 sDictCall / sEffCs / sInitEff 也会进推理，必须纳入比较。
+alphaSchemeFull :: S' -> ([Pred], T', Eff, [(Eff, Eff)], Eff)
+alphaSchemeFull sch =
+    (map (renPred rn) ps, renT rn ty, renEff rn dc, [(renEff rn a, renEff rn b) | (a, b) <- cs], renEff rn ie)
+  where
+    ps = sPreds sch
+    ty = sType sch
+    dc = sDictCall sch
+    cs = sEffCs sch
+    ie = sInitEff sch
+    ordered = nub (concatMap inorder (map predType ps <> [ty])
+                   <> inorderEff dc
+                   <> concatMap (\(a, b) -> inorderEff a <> inorderEff b) cs
+                   <> inorderEff ie)
+    rest = S.toAscList (S.unions
+        (map ftv (ty : map predType ps)
+         <> [ftvEff dc, ftvEff ie]
+         <> [ftvEff a `S.union` ftvEff b | (a, b) <- cs]))
+    rn = M.fromList (zip (ordered <> [i | i <- rest, i `notElem` ordered]) (map TVar [0 ..]))
+    renEff rn' e = e
+        { effVars = S.fromList [ j | i <- S.toList (effVars e), TVar j <- [M.findWithDefault (TVar i) i rn'] ]
+        , effParams = M.map (map (map (renT rn'))) (effParams e)
+        , effExclusions = M.fromList
+            [ (j, ns) | (i, ns) <- M.toList (effExclusions e), TVar j <- [M.findWithDefault (TVar i) i rn'] ] }
+
+inorder :: T' -> [Int]
+inorder = \case
+    TVar i -> [i]
+    TList t -> inorder t
+    TTuple ts -> concatMap inorder ts
+    TFunc a e b -> inorder a <> inorderEff e <> inorder b
+    TCon _ ts -> concatMap inorder ts
+    _ -> []
+
+inorderEff :: Eff -> [Int]
+inorderEff e =
+    concatMap (concatMap (concatMap inorder)) (M.elems (effParams e)) <> S.toAscList (effVars e)
+
+renPred :: TSub -> Pred -> Pred
+renPred rn = \case
+    Implicit t       -> Implicit (renT rn t)
+    NameImplicit n t -> NameImplicit n (renT rn t)
+    AutoImplicit _ t -> AutoImplicit "" (renT rn t)
+
+renT :: TSub -> T' -> T'
+renT rn = \case
+    TVar i -> M.findWithDefault (TVar i) i rn
+    TList t -> TList (renT rn t)
+    TTuple ts -> TTuple (map (renT rn) ts)
+    TFunc a e b -> TFunc (renT rn a) ((applyEff rn e) { effExclusions = M.empty }) (renT rn b)
+    TCon c ts -> TCon c (map (renT rn) ts)
+    t -> t
+
+-- | 单类型的 α 规范串：与类型变量编号无关的排序键（DN-039）。
+alphaTypeKey :: T' -> String
+alphaTypeKey t = show (renT rn t)
+  where
+    ordered = nub (inorder t)
+    rest = S.toAscList (ftv t)
+    rn = M.fromList (zip (ordered <> [i | i <- rest, i `notElem` ordered]) (map TVar [0 ..]))
+
+-- | 隐式约束的规范排序键：有状态的求解尝试 / 实例改进 / 错误报告都按它排，
+--   与 wants 列表的排列（AST 遍历顺序）无关（DN-039）。
+--   字面量 want 排最后：非字面量约束优先尝试、其失败也优先报告（保持既有报错文案）。
+wantedKey :: Wanted -> (Bool, String, Maybe Text, Maybe Text)
+wantedKey w = (wtdLit w, alphaTypeKey (wtdType w), wtdName w, wtdSearch w)
+

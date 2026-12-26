@@ -1,6 +1,6 @@
 # Design Notes：设计目的与决策记录
 
-更新：2026-10-30。当前语义以 [Language Reference](LanguageReference.md) 为准；实现排期见 [TODO](../TODO/32-当前路线与验收.md)。本文件把用户诉求、助手建议、已确认规则和开放问题分开。未经明确确认的建议不成为语言规范。
+更新：2026-12-14。当前语义以 [Language Reference](LanguageReference.md) 为准；实现排期见 [TODO](../TODO/32-当前路线与验收.md)。本文件把用户诉求、助手建议、已确认规则和开放问题分开。未经明确确认的建议不成为语言规范。
 
 ## 维护方式
 
@@ -151,6 +151,23 @@ Type Witness/Apply 仍需类型归约；GAT 仍需投影与归约；参数化模
 
 推荐继续普通高阶函数与容器专用 map。只有多个真实程序反复需要抽象类型构造器，才比较独立原型成本。Type Witness/Apply 从“近期值得做”调整为学习候选，无当前用户需求就不排期。
 
+**2026-12-22 追加（研究分支 `research/dependent-types`，配合 DN-046 调研）。** 问：HKT 在依赖类型阶梯里的位置，以及不做 HKT/DT 的替代。定位：HKT（类型构造子作参数）与 L1–L3 不同轴，开销上相当于 L1/L2 的**前置半层**——kind、类型应用（`TVar` 应用 `f a` / 部分应用 `Map k`）、HM 式 kind 推断、变量应用上的模式合一；不含局部等式/untouchable、转换检查、全性。但 `Functor f` 级抽象还需要字典方法多态（rank-2 字段 `∀a b. (a→b) → f a → f b`），是另一半硬成本；只加 kind + 类型应用得不到 `Functor f` 值，所以「HKT 就便宜」对这个用例不成立。Haskell 的顺序（Haskell 98 已有 HKT，GADTs 2006 之后，DataKinds/TypeFamilies 更晚）与成本序一致。
+
+替代路线实测（当前 exe，未入库）：按操作实例化的多参数字典可行——`ability MapLike c d a b = MapLike { map' :: (a -> b) -> c -> d }`、`mapList :: MapLike [a] [b] a b`、`mapMaybe :: MapLike (Maybe a) (Maybe b) a b`、`def mapAny {ml :: MapLike c d a b} f x = ml.map' f x`。**结果类型由上下文定形时**（`def t1 :: [Int] = mapAny (lambda n -> n + 1) [1,2,3]`、`:: Maybe Int`）字典自动兑现、scheme 干净；**结果类型未定**时（`mapAny … [1,2,3]` 或 `length (mapAny …)`）留残量 `{MapLike [Int] a0 Int Int} => a0` / 报 `AmbiguousImpType`（单向候选匹配不能把 `[b]` 反解到自由变量）——就是上文「结果类型决定关系与歧义」的边界。其余替代：`toList`/`fromList`（现有 `Container`）做元素类型变换的中转；显式字典传递（ability 值是一等值，DN-003）；每容器专用高阶函数（现状推荐）；模板脚本生成样板（E-06 先例）。Defunctionalization/Type Witness/GAT/参数化模块仍需类型级归约或模块类型，不是免费替代。**用户反馈（2026-12-22，同日）：** MapLike 四参不可接受；曾考虑用 `ability Container a { type b; fromList :: b -> a; toList :: a -> b }` 这类声明内关联类型省掉参数 `b`，想了很久决定不做（那等价于给类型层加关联类型/函数依赖与可判定归约，仍是被推迟的那套机制）。因此 MapLike 只作为「现有 ability 能表达什么」的可行性探针，**不作为 API 建议**。替代取向：`Container c a` 只承担元素类型不变的操作；类型变换的 map 用每容器专用函数，或双字典组合 `{src :: Container c a} {dst :: Container d b} + toList→map→fromList`（两个既有 2 参表示，无新能力）。若真实代码反复需要统一的 `fmap`，那才是 DN-006 门槛所说的「重新评估 HKT-lite」信号，而不是继续加字典参数。状态：研究记录，未排期。
+
+**同日追加 2（原型方向，待用户确认）：** 用户认为 `toList`→`fromList` 中转不可接受（额外 O(n) 分配），提出开分支试 HKT + higher-rank。助手建议：可以试，但把首批范围写成「HKT（kind + 类型应用 + 部分应用 + kind 推断）+ ability 方法级多态」——思路是 `ability Functor f = Functor { fmap' :: (a -> b) -> f a -> f b } derived;`，其中 `a, b` 是方法局部变量、在每个投影/使用点各自实例化，字典值仍是普通 record（类型擦除），`Functor f` 仍是普通单态 `TCon`，不需要在表面类型里引入 rank-2 的 forall 字段；完整 rank-N（任意位置 `forall`、forall 参数、双向检查/子类型）单列第二阶段，不进首批原型。验收设想：`Functor` 实例覆盖 `List/Maybe/Seq`、`twice` 泛型组合一趟分配、`fmap` 推断正确、417 例与金标零回归、`--check-types` 与检查耗时达标。若确认，开分支 `research/hkt` 先写设计规则（DN）与验收程序，再动 Types/Solver。
+
+**同日追加 3（higher-ranked 替代方案清单，未选型）：** 用户对「HKT + 完整 rank-N」仍犹豫，要求列举替代。拆需求：HKT（`f :: *->*`、`f a`、部分应用）与方法多态（一个字典值里方法 ∀a b）是两件事；ST 式 rank-2 大头用例已被 interp 的 effect/handler 原生覆盖，剩余主需求就是 Functor。备选族：① **受限 rank-2，只给 data/ability 字段开 forall**——1a 显式 `fmap :: forall a b. …`（`TForall` 仅在字段声明；构造字典时 skolem 检查 RHS、投影每次实例化，`unify` 不见 TForall，无需双向/子类型/impredicative，与 HKT 配套）；1b 隐式方法多态（Haskell 类方法语义，语法更轻）；1c 完整 RankNTypes（双向+subsumption，大一个量级，非必需）。② 把 ∀ 推给实例 scheme：2a `MapOps f a b` 3 参（需 HKT，方法单态，实例 scheme ∀a b 每次重新实例化）；2b 4 参 MapLike、2c associated type/fundep 已否。③ 值层协议：显式操作参数/tagless-final、fold、惰性 Stream 迭代器（回应 toList 中转的 O(n) 分配）、显式一等字典、命名约定、样板生成脚本（E-06 先例）。④ 模块层：OCaml 式 functor/参数化模块 + 抽象类型构造子；Scala type lambda 编码（要类型级归约）。⑤ 编译器/宏层：C++ 模板式（kind 用 template-template 参数，方法实例化点 duck-typed；需 per-instantiation 重查）、语法宏/代码生成、单态化特化。⑥ 类型层编码：Defunctionalization/Type Witness/GAT、datatype-generic 宇宙描述符、闭世界枚举+type case（都要 L2 级归约）。⑦ 研究性/不推荐：动态反射+受控 cast、parametricity 契约、effect handler 迭代（受 resume-once 限）、CPS/Yoneda/van Laarhoven（仍需 rank-2）、singleton 类型证据（L1/L3）、静态重载+内联特化混合。助手倾向：若只为 `Functor` 字面语法，1a 或 1b + HKT 最省；不加 kind 只有 ③；完整 RankNTypes 不作起步。状态：待用户选型。
+
+**2026-12-26 · 用同一份字典做两种映射（建议，尚未确认或实现）**
+
+用户暂停性能优化，询问如何支持 `ability Functor f = Functor { fmap :: (a -> b) -> f a -> f b }`。目标是保留普通定义的 HM 推断、字典传参和容器自己的遍历方式。建议先做两项可独立验收的扩展。
+
+1. 让类型变量可作构造器。内部用 Type 和箭头 kind，按应用结构统一，允许 `Maybe`、列表构造器和固定键的 `Map k`。用 `f a` 对 `Map String Int` 推得 `f = Map String`、`a = Int`。不搜索类型级函数，不引入 type lambda、类型族或 kind 多态。列表裸构造器拼写待定。
+2. 让 ability 字段携带局部全称量化。先用显式 `forall a b.` 标明作用域，示例的省略写法可在规则稳定后作为简写。字典固定 f，构造时对任意 a、b 验证实现，投影时只新鲜实例化方法变量。初版仅支持有预期字段类型的记录构造与已知字典投影，限制初始化效果。位置构造、部分应用、模式拆包、字段更新及结构化字段约束等路径须同样保留量化或明确拒绝。避免把字段降成共享单型。额外成本包括刚性变量逃逸检查、kind 错误定位、模块接口和编辑器展示。暂不开放任意位置 forall。
+
+验收重点是同一参数字典在同一函数体服务于 `Int -> Bool` 和 `Bool -> Int`，拒绝专用方法和混淆 kind 的签名。先用纯回调，保留普通 map 的效果传播。现有 `Container.Map.map` 的 Node 分支只映射根，直接复用无法实现改变值类型的全树映射。用有左右子树的样例核对键、形状和每个值。是否开放简写、普通 data 多态字段、显式 rank-2 形参和方法效果量化待用户选择。
+
 ## DN-007：效果跟踪与能力依赖
 
 **状态：自动传播由用户先前确认；主源码已有 R4；仍有求解边界。**
@@ -208,6 +225,8 @@ Pattern guard（分支里再绑定变量并带失败路径）仍未实现，另�
 验收：未使用的顺序项仍执行一次；函数值不会误调用；输出、错误前事件与效果标签一致；多态绑定行为明示；字典依赖不被延迟隐藏；嵌套块边界与源码位置正确。
 
 ## DN-009：编辑器、诊断与工程质量
+
+**2026-12-21 · 检查隔离（用户已要求开展第一轮，隔离验证，未采用到主源码）**。导入模块在类型检查期间实际触发打印和临时文件写入。为保持检查无程序副作用并保证每次请求一行 JSON，补丁将检查与执行模式分开，贯穿 Prelude、传递依赖和模块缓存。检查复用静态类型环境更新，暂时保留 Session 结构。独立模块接口留待后续评估。见[实现、代价和验收记录](p0-20261221/README.md)。
 
 **状态：已实现（2026-11-13，第一版）。** 编辑器支持已落地：`interp --check-types <file>` 输出一行 JSON（表达式类型 + 定义 scheme + 可见名字 scheme + 带 Span 的诊断），VS Code 扩展 `editor/vscode-interp/` 用它做语法高亮、关键字/类型补全、悬停（实例化 + 泛化 scheme）、保存时波浪线。**未做**：完整 LSP、逐字符增量、语法错误恢复（语法错只能标出位置，给不出该文件其余部分的类型）。安装走官方 `.vsix`（`code --install-extension`）；VS Code 1.146 不加载 extensions 目录里的 junction，手拷目录也不登记 `extensions.json`。
 
@@ -268,6 +287,12 @@ Handler 写作 `handle State Int in computation with {return x->...; get arg res
 沿革补记：基础版 ability/fixed effect 已由用户采用；参数化 effect/handler/do 亦已进入主源码（commit `2df939b`）。当前 HEAD 为 `9e56a12`（旧记的 `594df6b` 是当时快照）。2026-10-30：主测试接口已迁移到当前源码，`cabal test` 283/0、`test/run-golden.sh` 全绿；旧 35 的“尚未采用”属于当时快照，已归档保留。
 
 沿革补记（2026-10-30，补测与修 bug）：`test/Spec.hs` 新增“参数化 effect、handler 与 do”一组共 14 条断言，把此前的覆盖缺口补上（状态传递式深 handler、resume 只能用一次、abort 丢弃续体、嵌套 handler 转发、漏 arm 静态拒绝、effect row 与残余效果、拦截内置 Console、do 的左到右/强制初始化/遮蔽/嵌套/空块与末尾绑定拒绝），`cabal test` 297/0。补测中查出一处真实 bug 并修复：`inferHandler` 里为 Console/FileIO 各写了一份兜底 `EffDecl`，与 `Interp.Builtin` 的权威签名重复；FileIO 的 `readFile` 在 handler 侧被误标成 `String -> Either String Unit`，而宿主实际返回文件内容 `Either String String`（`app/Main.hs` 的 host 与 `Builtin.readFileTy` 都是 String），于是 `handle FileIO` 中 `readFile` 的续体拒绝字符串内容。修法：把 Console/FileIO 的操作签名收敛到 `Interp.Builtin`（`consoleEffDecl`/`fileIOEffDecl`，`builtinTEnv` 与 handler 兜底共用同一份），消除会再次漂移的重复来源；并加回归断言（去掉修复该断言即红）。
+
+**2026-12-22 追加（研究分支 `research/dependent-types`，DN-006 追加 3 的 7c 方向）。** 用户问 resume-once 可否修改，并对「effect handler 当迭代器/流」感兴趣（effect 目前用得比预期少）。核查：一次性只是运行时令牌检查——`Eval.hs:65-68` 查 `rtResumeUsed`；`Runtime` 的 `rtResumeUsed/rtResumeNext`（`Types.hs:170`）由 `Main.hs:490/501` 跨批保存；单测 `Spec.hs:1950`；LanguageRef §10 同句。续体本身是纯闭包 `VResume i (Continuation (loop . k))`，删掉检查即可多次恢复；`FreshResume` 每次进请求会重新分配内层令牌。语义代价：重复恢复重放后续计算（Console 输出重复、工作重复）；State 是值传递的函数式 handler，每分支拿同一份 state 值。探针（当前 exe 实测，未入库）：`effect Yield a { yield :: a -> Unit }` + `eachList` / `collect` / `foldYield` / `mapYield` / `takeYield`（runState 式 lambda 线程计数）全部类型检查并运行通过；`ToYield c a` / `FromYield c a` 两个 2 参 ability 让同容器 `mapC : (a->b) -> c -> c` 无注解推断（list/Maybe 实测 `[2,4,6]`、`Just 42`），无中间 list、单遍；换容器的 type-changing 仍需结果类型注解。多恢复 `Choose`/`allSolutions`（`choose u res -> append (res true) (res false)`）**类型检查通过**，运行期被 `A continuation may be resumed at most once.` 拦住——只有这一处阻塞。结论：7c 单发部分今天可用（纯库）；多发只差删令牌检查 + 测试/文档/本 DN 旧确认的更新。待用户决定是否原型。
+
+**2026-12-22 追加 2（Iterator / Traversal 方向讨论）。** 用户提出 `data Iterator a = Done | More a (Unit -> Iterator a)`，或「更大胆做 Traversal」。定位：Iterator 是 Yield/续体的去函数化（defunctionalized）版本——`res` 变成数据构造子、handler 变成 fold；纯值、持久（同一 iterator 值可反复遍历，多分支免费）、thunk 惰性、无需运行时改动。探针实测（当前 exe）：`Iterator`（含 `Unit -> Iterator a` 函数字段递归）与 `fromList/mapIter/filterIter/takeIter/toList/foldlIter/nats` 全过（无限流 filter/map/take 得 `[0,4,16,36,64]`；`let it = fromList [1,2,3] in (toList it, toList it)` 得 `([1,2,3],[1,2,3])`）；无注解 `eachIter` 推断出效果多态 `(a0 -> {e0} a1) -> Iterator a0 -> {e0} Unit`（可带 Console 回调）；惰性变换器 `mapIter2` 只能纯（thunk 无效果行）；`data CI a = CMore a (Unit -> {Console} CI a)` 声明可过，但纯递归构造被 signature 开行 vs `{Console}` 的 checkEff 拦（无效果行参数化，效果流仍归 Yield/handler）。T1 一等 `Traversal c a = { walk, build, refill }` 跑通（`listT` + tmap/tfilter/ttake/tfold/tcollect 实测 `[10,20,30]`、`[2,4]`、`[10,20]`、`10`）；但元素类型一变 c 就变，表达不了 type-changing map（缺 HKT 的 `f a`）；`refill` 可做保形替换（Map 键/树形）。T3 Church `type Fold r a = (a -> r -> r) -> r -> r` 跑通 mapFold/filterFold/collectFold，且 `foldToIter` + `natsFold` 得到无限 Iterator `[0..5]`；零逐元素数据分配、rank-1。T4 optics `Traversal = ∀f. Applicative f => (a -> f b) -> s -> f t` 需 HKT + rank-2。待用户选型。
+
+**2026-12-22 追加 3（handler 剥标签的精确性与 effExclusions 失效，待决策）。** 用户问 `silenceCompose` 实例化结果是否是正确的语义。实测（当前 exe）：`silenceCompose pureF pureF / consoleF pureF / pureF consoleF / consoleF consoleF` → `String -> String`、`String -> String`、`String -> {Console} String`、`String -> {Console} String`；`h2 f g x = handle Console in f (g x)` 方案相反（内侧 g 被拆成 `{Console,e1}`，f 留 `{e0}`）；`h1 f x = handle Console in do { putStrLn "fix"; f x } with …` 得 `(a->{e0}b) -> a -> {e0}b`，`h1 consoleF : String -> {Console} String`（body 行已有 Console label 时 inferHandler 不拆变量）。判断：按「行=上界」是 sound（只会多报，不会漏报），但不精确且非对称——运行时 handler 捕获整个 body 的 Console（f、g 的都捕），类型只剥被拆开的那一个行变量；拆谁由 `inferHandler`（`Infer.hs:707` 起）只 `S.findMin effVars` 且 App 推断先推断参数（内侧 `f x` 先拿小 id）决定；理想残余是 `(ε1∪ε2)\{Console}`，四个调用应全纯（或至少两侧对称）。另有实现缺陷：`effExclusions` 掩码实际失效——`unionEff`（`Common.hs:79`）对只在单侧出现的变量取 `S.intersection`（缺省 `S.empty`）把掩码清零，`unionsEff = foldr unionEff emptyEff`（`Solver.hs:85`）使 `resolveEff` 每次都清掩码；`removeEffs` 的无参效果分支又总是走 `removeEff` 掩码路径，结果 `{e0 \\ Console}` 永远打不出来（docs §10 / CodeGuide 的描述当前不成立，golden 无依赖）。修复取向：A 在 handler 边界拆掉 body 行里所有未解行变量（参数 `{Console,e0}`/`{Console,e1}` → 结果 `{e0,e1}`）；B 修 `unionEff` 的掩码合并、让 `removeEff` 掩码生效（参数 `{e0}`/`{e1}` → 结果 `{e0 \\ Console, e1 \\ Console}`，更贴近原设计意图）；两者都要补四条调用 + h1/h2/h3 的回归并复核 `effRels`/`validateEffects` 与性能。待用户决定是否修或原型。
 
 
 ## DN-012：TypeCheck 的 HM 设计笔记
@@ -572,6 +597,176 @@ Haskell 的实例选择本来不看变量定没定：拿目标去匹配实例 **
 已知边界（未处理）：声明了但函数体没用到的隐式参数，仍按既有规则被丢弃（`def f { d :: C [a] }` 里 `d` 没出现 → scheme 不带它）；同一类型既是用户声明的槽、又从被调函数继承下来时会留下两条同型约束（`{d :: C [a0], c0 :: C [a0]}`），那是 `nameGroups` 的既有行为。
 
 验收：hspec 5 条（开目标兑现 / 多态递归不再加深约束 / 有前提实例不兑现 / 歧义不猜 / 声明并使用的参数不被顶掉）+ `test/inst-open.txt` 金标 6 行；`388 examples, 0 failures`；其余金标逐字节不变；bench 见上表。
+
+## DN-046：dependent type 可行性研究（2026-12-22，研究分支 research/dependent-types）
+
+**状态：研究/未确认。** 用户提出「先用一个分支研究一下要不要加入 dependent type」。完整调研、探针与验收建议见 [research-dt/README.md](research-dt/README.md)；本节只记结论与待决。
+
+问题与初衷：评估把 dependent type 加入主语言的价值、代价与兼容性，再决定是否值得实验。
+
+现状证据（探针 `docs/research-dt/probes/`，当前分支实测）：类型层无 kind、无类型级归约（`Types.hs:182`）；构造子 scheme 一律 `∀ params. args -> D params`（`Declarations.hs:100-110`），解析期禁止构造子出现非参数类型变量（`Parser.hs:725-729`）；`unify` 只看全局替换、没有局部 given 等式（`Solver.hs:97`）。phantom index 能写能标注但无细化：`vhead (v :: Vec a (S n))` 接收 `VNil` 编译通过、运行期落 `impossible`；`eval : Expr t -> t` 因各 arm 不能细化 `t` 报 Type mismatch。另一方面，现有 ability 能自动兑现索引等式 `Add Z m m` / `Add (S n) m (S p) ← Add n m p`（残量或错误和留约束）。无 kind 意味着 `data Z/S` 今天就是类型，不需要 promotion 机制。
+
+方案梯度：L1 GADT-lite（indexed ADT，局部 given 等式 + skolem/untouchable，索引擦除、运行时不改）；L1.5 = L1 + 现有 ability 关系表达索引算术；L2 类型级函数/const generics（需类型级求值、终止/合流、卡住等式）；L3 完整 Π + universe + totality（双向检查 + 转换检查 + 终止/正性/覆盖，放弃 HM 自动推断，与效果行、隐式字典、可选签名、`impossible` 语义正面冲突）。
+
+助手建议（未确认）：不做 L3；L2 不必先行（L1.5 的关系字典已能解 `Add` 一类等式）。若需求成立，做 timeboxed L1 原型，按 `research-dt/README.md` §5 的验收程序（`vhead` 静态拒绝、`eval : Expr t -> t`、带 `Add` 前提的 `append`、反例、417 例与金标零回归 + 检查耗时上限）决定 go/no-go；否则只记档。L1 的硬点是 solver 的局部 given/untouchable 纪律（签名 rigid 变量只能被给定假设、不能被提交替换，否则 `verifySignature` 报错）以及 `exhaustive`/缓存键（`hasWantSource`）与之对齐。
+
+代价（预估）：语法（构造子级 `C :: T` 或 where 块二选一）、`DataDecl` 构造子信息 fan-out 约 8-9 处（Qualify 3、Synonym、Pretty 2、Declarations、Pattern、Eval 仅元数）、`Pattern.patType` 返回值扩展、`inferArm` 分支作用域、`Solver` 局部等式，运行时零改动。
+
+待决：动机/用例（typed AST、长度/维度、证明、纯兴趣）；做到哪一档；是否动手原型及语法选型；是否继续在本分支按主目录保护规则只交付补丁。
+
+## DN-045：do 绑定里的自引用 lambda 按 let 递归打结（2026-12-14）
+
+问题：用户在 `pDivmod` 里对比 `let go = lambda r acc -> … in …` 和 do 绑定 `go = lambda r acc -> …;`：前者递归可用，后者要么 `go is an unbound variable`（无外层同名），要么**静默捕获外层同名 `go`**（实测 `def go n = n + 100; def f4 x = do { go = lambda n -> if n <= 0 then 0 else go (n - 1); go x }; f4 2` 在改前返回 `101`）。根因：do 非末尾语句脱糖成 `StrictLet`，RHS 在 `n` 入环境之前推断/求值（顺序语义，DN-008：绑定只对后续语句可见）；而 `let` 的 `inferLet` 对「RHS 是 lambda 且自由变量含 n」专门走递归绑定组打结。`StrictLet` 是严格顺序节点：负责效果顺序（`irNow` 上并 + Eval 严格求值）、非 lambda RHS 的 wants 不关闭/不默认（`do { a = 5 + 2; b = a + 1.2; b }` → Float，而 `let a = 5 + 2 in a + 1.2` 会提前默认成 Int 报错）、带效果绑定的单态值限制、以及 lambda RHS 的 `splitWanted` + `closeBindingWithOpen` 泛化——这些语义都要保留。
+
+决策（用户确认）：只对「RHS 是自引用 lambda」的 do 绑定按 `let` 同款递归打结，其余 do 绑定语义不动。
+- Infer `StrictLet` 分支（Infer.hs）：`stripAt rhs` 是 `Lambda` 且 `S.member n (freeVars rhs)` → 直接 `inferLet env ienv n rhs body`（走递归绑定组 + DN-044 的 splitLocal，产出 `Let` 节点）。
+- Eval `StrictLet` 分支：加与 `Let` 相同的 `recRhs` → `recEnv` 打结兜底（推断已产出 `Let`，这是直接求值路径的保险）。
+
+效果：`do { go = lambda … go …; … }` 与 `let go = lambda … in` 同型同值；外层同名 `go` 不再被捕获（`f4 2` → `0`）；非自引用 do 绑定不变（`do { a = 5 + 2; b = a + 1.2; b }` → Float `8.2`、`do { f = lambda x -> x + 1; (f 1, f 1.5) }` → `(Int, Float)`）。（`let n = e in` 的非 lambda 绑定仍按 Let 自己的边界默认/延迟语义，未改。）
+
+证据：hspec `417 examples, 0 failures`（新增 DN-045 回归 3 条）；金标全绿且逐字节不变。
+
+## DN-044：递归 let-lambda 的内层边界拆分外层相连的 want（2026-12-14）
+
+问题（用户 `Math.Polynomial.Core` 的 `pDivmod`）：`c = rLead / qLead` 报 `Cannot determine the type required by implicit parameter Fractional a0 ... in definition of pDivmod`。根因：`let go = lambda …` 是**自递归** let-lambda，走 `inferLet` 的递归分支 `inferBindingGroupWithNotes … [Def "go" [] Nothing rhs]`，这条路径没有像非递归分支 / `StrictLet` lambda 分支那样调用 `splitWanted`：`go` 体的 `/` 产生 want `Fractional a_sig`，而 `a_sig` 是外层 `(p :: Poly1 a)` 的参数标注变量（在 `outer = env` 的 `ftvTEnv` 里 → 进 `ownedC`）→ 内层边界既不能泛化也不能默认，`badWs` 抛 `AmbiguousImpType`。
+
+修复：
+- `inferBindingGroupWithNotes` 加 `splitLocal :: Bool` 并返回第三个值 outward wants；`finish` 在 `splitLocal` 时按 `splitWanted envNow (irWanted r)` 拆分，用 `closeBindingWithOpen … open=otd 的洞 / inherited=ownedByOutward otd / localWs`（跳过 `defaultAllFlexIn`/`flexCheck`，与 `inferLet` 非递归分支一致）；outward 经 `inferLet` 的返回冒泡给外层边界。顶部 `inferBindingGroup` 传 `splitLocal=False`（行为不变）、丢弃 outward。
+- 顺手把 `splitWanted` 的 `rooted/envRoots` 也改成 zonk 后取自由变量（与 DN-043 同款浅解析修复）。
+
+效果：`pDivmod :: Forall a0. {Fractional a0, Num a0, Num (Poly1 a0)} => Poly1 a0 -> Poly1 a0 -> (Poly1 a0, Poly1 a0)`（`Num (Poly1 a0)` 是 `numPoly1` 带前提、DN-028 不自动兑现的既有行为）；最小复现 `let go = lambda y -> … go (y / x)` 与非递归版同样得到 `{Fractional (Poly1 a0)} => Poly1 a0 -> Poly1 a0`。
+
+证据：hspec `414 examples, 0 failures`（新增回归 1 条）；金标全绿且逐字节不变。
+
+## DN-043：默认化根集合看 zonk 后的类型（rootOf 修复）（2026-12-14）
+
+问题（用户在 `Math.Polynomial.Core` 写 `Num (Poly1 a)` 实例时发现）：把 `fromInt'` 写成内联注解 `lambda n -> con (fromInt n :: a)`（与外层 `:: Num (Poly1 a)` 同名共享类型变量）时 `numPoly1` 被推断成 `{num0 :: Num [Int]} => Num (Poly1 [Int])`，而其它写法保持多态。根因在 `defaultFlexSeeds` 的 `rootOf`：
+
+```haskell
+rootOf t = S.fromList [j | i <- S.toList (ftv t), Just j <- [resolve i]]
+resolve i = case apply sub (TVar i) of TVar j -> Just j; _ -> Nothing
+```
+
+它只跟直接的 var→var 链。内联注解 + `times'` 的类型统一产生 `a ↦ [b]`（复合替换）后，`apply sub (TVar a)` 不是 TVar → `rootOf` 返回空 → `tyRoots` 漏掉 zonked 结果类型里仍自由的 `b` → `mono=False` 的默认化把 `b` 当歧义变量默认成 `Int`。
+
+修复：`rootOf t = ftv (apply sub t)`（`apply` 递归替换到底，结果即 zonked 类型的自由变量）。修复后四种 `fromInt'` 写法一致给出 `{Num [a0], Num a0} => Num (Poly1 [a0])`；把 `times'` 改成 Poly1 级（`lambda p q -> mkPoly1 (_times p.coeffs q.coeffs)`）后得到正常的 `{Num a0} => Num (Poly1 a0)`。
+
+（`Poly1 [a0]` 的来源是用户代码里 `times' = _opr1 _times` 的类型错位：`_opr1` 要系数级 `a -> a -> a`，`_times :: [b] -> [b] -> [b]` 是列表级，统一成 `a := [b]`。`{Num a0}` 来自 `_times` 的 `+/*`，`{Num [a0]}` 来自 `normalize` 的 `== 0` 字面量约束，不是本次 bug。）
+
+证据：hspec `413 examples, 0 failures`（新增回归：内联 `:: a` + `_opr1 _times` 场景保持 `Poly1 [a0]`）；金标全绿且逐字节不变。
+
+## DN-042：lambda 体绑定视同有参 def（不按 MR 单态默认）（2026-12-14）
+
+问题：用户看 `prelude` 的 `findMaybe = let _find = lambda n a l -> … in _find 0` 时发现 `_find` 被推断成 `Int -> … -> Maybe Int`，而顶层写 `def findTop n a l = …` 却是 `{Num a0} => …`。根因：`inferLet` 把自递归 lambda 的 let 包成零参数 `Def n [] Nothing rhs` 交给 `inferBindingGroupWithNotes`，而 `monoOf` 只看 `Decl` 的参数表是否为空（`lambda n a l` 的参数在体里）→ 判成「无参绑定」走 MR；非递归 let lambda（`inferLet` 另一支 `closeBindingWithOpen True`）与 do 绑定（`StrictLet` 的 lambda 分支）也硬编码 `mono=True`。于是同一函数 `def f n = n + 1`（泛化）与 `let f = lambda n -> n + 1`（默认成 `Int -> Int`）行为不一致，是脱糖细节泄漏。
+
+决策：**lambda 体绑定视同有参 def**（用户确认）。`monoOf` 改成 `null ps0 && not (isLambdaBody b)`；`inferLet` 非递归分支按 `isLambdaBody rhs` 决定 mono；`StrictLet` 的 lambda 分支改 `mono=False`。`isLambdaBody = stripAt` 后看是否 `Lambda`。真正的无参值绑定（`def n5 = 5`、`def var = Poly1 [fromInt 0, fromInt 1]`、`let x = 5`、未标注签名的）仍是 MR。
+
+效果：
+- `let f = lambda n -> n + 1 in (f 0, f 1.5)` → `(Int, Float)`（改前：`1.5` 报 NumericLitMismatch Int）；`let g = lambda n -> n + 1 in g 1.5` → `Float`。
+- `def lam = lambda x -> x + 1` → `Forall a. {Num a} => a -> a`；`do { f = lambda x -> x + 1; f 1.5 }` → `Float`。
+- 递归 let-lambda 泛化后仍按 `mono=False` 路径走通（`_find` 方案带 `{Num a}`）；`findMaybe` 本身是无参 let 体绑定，仍是 MR 默认 → `Forall a. a -> [a] -> Maybe Int`（不变）。
+- prelude 此前用户已加 `length l :: Int`、`take/drop/index (n :: Int)`；本改动不需要再改 prelude（`Map._fromList` 的 `let go = lambda …`、`Json.formatObject` 的 `go` 都随金标回归通过）。
+- 无参非 lambda：`def n5 = 5 : Int`、`def half = 1.5 : Float`、`def var = Poly1 [fromInt 0, fromInt 1] : Poly1 Int`、`let x = 5` 不变。
+
+证据：hspec `412 examples, 0 failures`（新增 DN-042 回归 3 条）；金标全绿且逐字节不变。
+
+## DN-041：签名声明变量豁免默认化（rigid）（2026-12-14）
+
+问题：用户写 `Math.Polynomial.Core` 的 `def var :: Poly1 a = Poly1 [fromInt 0, fromInt 1]` 时发现 `var` 总被推断成 `Poly1 Int`（加不加 `fromInt` 一样），带签名版直接报 `SignatureNotMet`（"signature is more general than the body allows: Poly1 a0, but the body has Poly1 Int"）。根因两层：
+1. 无参 def 走 MR（`monoOf` 只看参数是否为空）；`defaultFlexSeeds` 的默认化按**数值类约束**驱动（`numCtx` 收集所有 `Num <TVar>` 的 want，不看 `wtdLit`、不看是否柔性变量），`mono=True` 时 `tyRoots` 也不豁免 → `fromInt` 实例化出的普通变量 `a` 与字面量柔性变量一样被钉成 `Int`（DN-022/DN-023 既定语义）。
+2. 签名是 DN-027 后加的「检查而非假设」：`declaredMono` 把签名变量放进 `declVars` 用于 settle 递归方案，但默认化路径不认识它——`finish`/`settle` 的 `defaultAllFlexIn`、`finish` 的 `flexCheck`、`closeBindingWithOpen` 的 `defaultFlexInWanted`/`flexExcl` 都只看 `ftvTEnv outer`，于是声明变量先被默认成 Int，`verifySignature` 再报错。
+
+修复（rigid = `sigMap` 的 `declVars`，签名与 `(x :: T)` 参数标注里用户写下的变量）：
+- `closeBinding` / `closeBindingWithOpen` 新增 `rigid :: Set Int` 参数（无签名处传 `S.empty`）：
+  - 默认化并入 owned：`defaultAllFlexIn`/`defaultFlexInWanted` 的 owned 传 `owned ∪ rigid`（`defaultFlexSeeds` 的 `rootOf` 按当前替换解析到根，字面量柔性变量与声明变量共享根时同样豁免）；
+  - `flexExcl`（mono 时排掉柔性根，防 `def n5 = 5` 泛化）减去 `rigidRoots`：声明变量即使和柔性变量同根也要留在 `needed`/`sVars` 里（否则 `verifySignature` 报变量逃逸）；
+  - rigid 不进 `ownedC`（不是「外层拥有」，要在本边界量化）。
+- `finish` 调 `closeBinding` 传 `rigid = declVars n`；`flexCheck` 拆出 `flexCheckChecked exempt ids`（`flexCheck = flexCheckChecked S.empty`），豁免 `exempt` 解析后的根；`settle` wave 的 `defaultAllFlexIn` owned 同样并入该 def 的 `declVars`，避免 provisional 方案先把声明变量钉死。
+
+效果：`def var :: Poly1 a = Poly1 [fromInt 0, fromInt 1]` 与 `def varL :: Poly1 a = Poly1 [0, 1]` 都得到 `Forall a0. {Num a0} => Poly1 a0`；运行期 `asFloat var` → `[0.0, 1.0]`、`asInt var` → `[0, 1]`。`def n5 = 5` 仍是 `Int`、`def half = 1.5` 仍是 `Float`、无签名的 `def var = Poly1 [fromInt 0, fromInt 1]` 仍是 `Poly1 Int`（MR 语义不变）。`utils/Math/Polynomial/Core.itr`（用户文件）未改；要拿多态 `var` 给它加签名即可。
+
+证据：hspec `409 examples, 0 failures`（新增 DN-041 回归 2 条）；金标全绿且逐字节不变。
+
+## DN-040：约束求解工作列表终态——given/wanted 分层，solve → zonk → 泛化（2026-12-14）
+
+**状态：已实施（P1 终态）。**
+
+问题：隐式字典求解此前散成四处各自为政的有状态/无状态步骤：边界的 `dischargeAndRefine`（一次扫描：兑现+改进）、`closeBindingWithOpen` 里对闭合 want 的 `resolveWanted`、`programCheckerCore.solveAll`（顶层表达式的重试循环）、`settle` 的 `dischargeOpen`。规则相同但时机/重试/排序各写一遍；「改进提交后别的 want 变可解」只能靠下一轮 settle/finish 兜。
+
+终态（Implicit.hs 的 `solveWanteds` / `runWantedRounds` / `StepRes` / `SolveResult`）：
+- **given / wanted 分层**：`wtdBind = Just n` 的用户具名隐式参数是 given，不参与候选搜索与兑现，原样进残差；「具名/自动名且闭合」的 want（`deferWanted`）也延迟进残差（成为命名谓词由调用方供给）；与 given 同型的未名 want 不被实例顶掉（`declared` 集）。
+- **solve（工作列表）**：每个 want 按统一规则分派——R1 无名且闭合 → `resolveWanted` 递归构造字典；R2 开放 + 作用域里唯一「无前提」匹配候选 → 兑现成 `Var` 候选（DN-028）；R3 开放 + 唯一候选头 → `refineFrom` 实例改进（DN-033，严格减少自由变量才提交，提交后留在待解）；其余（字面量 open want、具名闭合 want）留残差。每轮按 `wantedKey`（当前替换下）规范排序逐条尝试；只要本轮有解出或 R3 提交（进度），剩余项就再入队下一轮；整轮无进度则收敛。fuel=128；失败按规范顺序输出。
+- **zonk**：收敛后统一用最终替换 `applyWanted` 刷新残差（按输入顺序返回；下游 `nameGroups`/隐藏参数顺序不变）。
+- **泛化**：`closeBindingWithOpen` 拿 zonked 残差照旧做 concrete/outward 划分、`badWs` 检查、`nameGroups`、`Forall` 构造。死参数 `resolveClosed` 与恒空的 `captured` 路径删除（两个调用点都传 False）。`srFailed` 在 `badWs` 检查之后按 `litWantFail` 映射报出（保持既有时序）。
+- **两处接入**：`closeBindingWithOpen`（`CloseBoundary`）与顶层表达式 `programCheckerCore`（`ResolveAll`，替代原 `solveAll` 重试循环）；`settle` 的 `dischargeOpen` 是无状态过滤（只兑现、不提交替换），保持原样并注明不并入工作列表。
+
+代价/边界：
+- 分类必须与旧 `eligibleIn`/`deferWanted` 完全对齐（踩过一次：具名闭合 want 一度被送进 R1 → prelude `ordOrdering` 报 NoImplicit）。
+- R2/R3 每轮重算候选命中（旧实现整个扫描只算一次）：改进后新可兑现的 want 同轮就能解掉，更精确；bench 未见回退。
+- 工作列表 fuel=128 只防病态循环；正常收敛 ≤ 约束数轮。
+
+证据：hspec `407 examples, 0 failures`（新增 given 保留回归 1 条）；金标全绿且逐字节不变；bench RUNS=3（best，-O2）：fib 4894 ms / 16246 MB，float-sum 819 ms / 1491 MB，list-ops 1011 ms / 2247 MB，pipeline 3473 ms / 9671 MB；空脚本启动 0.59 s；hspec 2.5–2.9 s。
+
+## DN-039：SCC 级增量、约束求解顺序无关、worklist 化 settle（2026-12-14）
+
+**状态：已实施（P1 后三件）。**
+
+1. **worklist 化 settle**（Infer.hs）：旧 `settle` 每轮把整组 def 全部重推直到整组 α 稳定；无自引用的单 def 组要空跑第 2 轮「确认」。现在按组内依赖图（`freeVars` 减去参数、交组名）维护 dirty 集：只重推 dirty def；方案 α 变化只传播给「体里引用了它」的 def 与依赖它的 def；被本轮替换顺手特化的 clean def 也计入传播（`touchedClean`）；带 implicit 的组保守全组重推（组员方案同时是隐式候选，按类型匹配）。pipeline 上 settle 轮数 1261 → 990（二轮组 446 → 191）。
+2. **SCC 级缓存**（TypeCheck.hs）：外层不动点用 `sccCheckerElabCached`，按 SCC（有序名字列表）缓存结果；戳 = 该 SCC 可能观测到的环境的 α 指纹——体里自由引用名字的方案全字段 α 键（`alphaSchemeFull`，含 sDictCall/sEffCs/sInitEff）+ 「可能产生 want」时全部候选帧名字（impNames/outerI）的方案 + `ftvTEnv`（裸编号集合，跨轮稳定）。无 want 且引用方案未变的 SCC 跨轮直接复用；pipeline 实测每轮 76–84 个 SCC 命中。`alphaSchemeKey` 及其重命名工具移到 Solver.hs 共享。
+3. **运行模式模块缓存**（app/Main.hs）：`interp <file>` 是一次性进程，`runFile` 打开既有 `moduleMemo`（原本只在 `--check-types`/`--check-server` 生效）。同一条 import 链上重复出现的模块只编译一次（pipeline 的 Container.Map / Effects 等从 2 次变 1 次）；Entry 仍带 mtime+size 递归校验，REPL 保持关闭。
+4. **约束求解顺序无关**（Solver.hs / TypeCheck.hs / Implicit.hs）：新增 `alphaTypeKey`（单类型首现重编号的规范串，类型/效应变量共享编号空间）与 `wantedKey`（字面量 want 排最后，非字面量约束优先尝试、失败也优先报告，保持既有报错文案）。
+   - `programCheckerCore` 顶层表达式的 `solveAll`：每轮按 `wantedKey`（当前替换下的类型）排序后再逐个尝试；重试顺序与报告的第一个错误不再依赖 want 列表（AST 遍历）顺序。
+   - `dischargeAndRefine`：有状态的 `refineFrom` 提交按 `wantedKey` 排序执行；返回的 kept 仍按输入顺序（scheme 谓词/隐藏参数顺序不变）。
+   - 其余核对：候选搜索按词法作用域帧序（确定性）；`predlessName` 要求唯一候选（顺序无关）；候选自身谓词按方案顺序（确定性）。
+
+代价/边界：
+- SCC 缓存的 soundness 依赖 `hasWantSource` 静态判定的保守性（字面量 / `$fld@`·`$upd@` marker / DictCall / ImplicitParam / 引用带谓词的方案，任一为真就带上全部候选名字，宁可不命中）。**以后新增会产生 want 的表达式构造必须同步 `hasWantSource`**，否则可能错误复用。
+- `solveAll` 的排序只改「尝试/报告顺序」，不改谓词在方案里的存储顺序（金标逐字节不变）。
+
+证据：hspec `406 examples, 0 failures`（新增顺序无关回归 1 条）；金标全绿且逐字节不变；bench RUNS=3（best，-O2）：fib 4836 ms / 16243 MB，float-sum 819 ms / 1488 MB，list-ops 1009 ms / 2245 MB，pipeline 3661 ms / 9663 MB（P1 第一批后为 5101/993/1208/5604，P1 前为 6651/2083/2254/13142）；空脚本启动 0.59 s（P1 前 2.2 s）；`test/pipeline.txt` 整跑 1.94 s（P1 前 4.0 s）。
+
+## DN-038：类型检查可观测性 + 两层不动点的显式失败与增量短路（2026-12-14）
+
+**状态：已实施（P1 第一批）。**
+
+问题：三层收敛启发式（settle 64 轮燃料、finish 漂移重跑、外层实例/普通 6 轮不动点）都靠「收敛即正确」，失败静默接受；每轮跑了多少、方案怎么演化，只能靠读代码猜。P1 的第一步是把它们变成可观测、可判定的，再谈重构。
+
+实施：
+1. `INTERP_DEBUG_WANTS=1`（`TypeCheck/Common.hs` 的 `dbgWants`，惰性读一次环境变量）：stderr 打印 settle 每轮是否稳定与漂移键、finish 每轮 clean/drifted、外层每轮是否短路/稳定/漂移。默认零开销。
+2. 外层不动点不收敛改为显式报错 `InstanceFixpointNotConverged`（此前最后一轮无论稳定与否都静默返回）。
+3. `finish` 的漂移判定修成 α 归一（`alphaSchemeKey`）：原判定用裸编号 `schemeKey`，而每轮重推都给显式参数发新类型变量编号，于是**几乎每个绑定组合每轮都判为 drifted、空跑满 3 轮 finish**（prelude 实测：`drifted`→`drifted`→`drifted` 直到轮数用尽）。改为 α 比较后多数组合 1 轮 clean，少数 2 轮。
+4. 外层不动点增量短路：ordinary 的结果只依赖 `(impT', outer)`；若本轮 implicit scheme 与上一轮 ordinary 检查所见的逐键 α 相等，直接复用上一轮 ordinary 绑定（跳过整遍 ordinary 重推）。prelude 实测第 2 轮输出 `implicit stable vs last round, reuse 131 ordinary bindings`。
+
+代价/边界：
+- 短路假设 ordinary 推断是 `(impT', outer)` 的确定函数（当前成立；若以后把跨轮共享的 Counter 可变状态引入 ordinary 路径，需重新评估）。
+- 不收敛报错后，此前静默「能用」的病理程序会变成显式类型错误；目前 hspec 404 条与全部金标均未触发。
+- 试过一个「elaborated body 前导 lambda 数 == 显式参数数 + 方案谓词数」的结构探针：局部 let-rec（0 个显式参数、体本身是 lambda）无法区分隐藏字典 lambda 与用户 lambda，已撤掉；真正有效的守卫是 α 漂移 + 不收敛报错。
+
+证据：hspec `405 examples, 0 failures`（5.2s → 3.2s）；金标全绿且逐字节不变；bench RUNS=3（best）：fib 6651→5101 ms / alloc 19717→16794 MB，float-sum 2083→993 ms / 4954→2039 MB，list-ops 2254→1208 ms / 5709→2796 MB，pipeline 13142→5604 ms / 26681→13884 MB；空脚本启动 2.2s → 0.83s。
+
+顺带收尾 `Data → Container` 迁移：`utils/Json.itr` / `utils/Test.itr` 的 `import Data.*` 改 `Container.*`；`utils/Data/Report.itr` 模块头改 `module Data.Report`，`test/pipeline.txt` 同步 `import Data.Report;` —— `pipeline` / `parsejson` 两条金标恢复全绿。
+
+## DN-037：尾调用蹦床与深度守卫（2026-12-14）
+
+**2026-12-21 · P3 启动与列表处理（隔离副本已验收，主源码未采用）**。用户同意继续性能优化。为降低短脚本重复检查 Prelude 的成本，隔离版构建时嵌入静态检查结果，启动时逐字核对，改动后回退，运行效果逐次执行。常驻检查服务在 Prelude 变化时清除模块缓存。另以累加器实现列表反转，按输入顺序构造 CSV 字段，并减少匹配和类型检查分配。代价是可执行文件增大，定制 Prelude 需重新构建才能跨进程命中，长字段仍有复制开销。是否在主项目采用及是否扩展到依赖模块待定。见 [P3 验证与补丁](p3-20261221/README.md)。
+
+**2026-12-21 · P2 递归字典复用（隔离副本已验收，主源码未采用）**。用户要求继续优化递归、参数传递和 Prelude 初始化。仅在直接递归且原样转发生成的字典参数时复用绑定，按位置访问实参，已证明的整数比较可省去重复分派。遇到不支持的节点时重新构造环境。初版在列表匹配上反复构建计划导致 CSV 分配回升，已收紧条件。可选 --batch 只复用无导入且内容未变的 Prelude 静态检查，逐文件重放初始化效果。代价包括额外的运行时值和蹦床分支、计划驻留以及符号分析的维护成本。是否扩展到模式分支需独立验证。见[实验与补丁](p2-20261221/README.md)。
+
+**2026-12-21 · P1 求值优化（隔离副本验证，主源码尚未采用）**。针对递归调用分配过多的问题，试验顶层闭包裁剪、连续应用、字段投影及已知整数原语快速路径。短脚本补测后，增量调整 Prelude 初始化，复用第一次读取和解析结果，并验证限定名、字段和运算符优先级。保留深度守卫、字典选择和通用回退。代价是运行时需要维护快速路径与隐式构造子依赖。是否进一步做递归字典复用待验证。见[性能对照和边界](p1-20261221/README.md)。
+
+**状态：已实施到主源码（P0 基线守卫第一批）。**
+
+问题：`maxDepth` 统计的是「累计应用链长」，尾递归也累加——任何超过 10 万步的单链（真实数据循环）都会被 `Recursion Limited` 拦下。根因不是栈安全本身：`evaluate` 对纯代码是直接递归，闭包体在 `applyValue` 里同步展开，尾调用根本没有蹦床；累计上限实际上在替代宿主栈保护。
+
+目的：尾递归按常数空间的循环迭代执行；深度守卫回归本职——拦住**非尾**失控链（待续 continuation 在堆上累积，失控实测 ~250 MB/s）。
+
+方案：`Types.Computation` 新增 `Call Env Depth E' Continuation`；`applyValue` 的闭包应用不再直接 `evaluate`，而是返回 `Call`；`runCWith` 增加纯函数 `drive`（只消化 `Call`，自递归尾调用由 GHC 编译成跳转）——monad transformer 只在 `Primitive`/`Request` 边界出现。第一版把 `Call` 的消化放在 monadic loop 里，整套 spec 慢 30 倍以上，已弃。`evaluate` 增加尾位置参数：if 分支 / match 臂 / let 与 do 的体 / `At`·`AnnT` 继承尾位置；App 的函数与参数非尾；闭包体按调用点是否为尾位置决定 `d` 是否 +1。handler 内必须由 `handleC` 自己驱动 `Call`（`loop (bindC (evl …) k)`），否则 Request 会绕过 handler 直接冒到宿主——第一版正是这样挂了 5 条 handler/do 测试。
+
+代价：每次闭包调用多一个 `Call` 节点与一次续体组合；纯尾死循环不再被守卫拦截（与多数语言一致，靠 Ctrl-C 停）。`run-golden.sh` 的体检 2 改用非尾失控 `1 + f n`；hspec 新增 150000 层尾递归回归。
+
+证据：hspec `405 examples, 0 failures`（含新增尾递归回归）；金标除 `pipeline`/`parsejson` 外逐字节不变。这两条红是 `utils/` 的 `Data → Container` 迁移未收尾（`Json.itr` 仍 import `Data.Map`；`Report.itr` 头名 `Report` 与其新位置 `Data/` 不一致），不是本次改动引入。bench（-O2、RUNS=1）：fib 5766 / float 1958 / list 2171 / pipeline 10076 ms；同机同日 -O1 旧 exe 为 7019 / 2476 / 3354 ms（pipeline 当时断链无法对照）。非尾失控 2.4 s 报 `Recursion Limited 100001`；`count 300000` 通过。
+
+待决：纯尾死循环是否需要可选的全局步数/时间预算（默认关）；`maxDepth` 是否随 continuation 开销重新定标。
 
 ## DN-036：`ability … derived`——尾撇字段自动生成访问器（2026-12-13）
 

@@ -15,7 +15,7 @@ module Demo (
     (<+>)
 );
 
-import Data.Map as M;
+import Container.Map as M;
 
 -- data：多构造子 + record + 类型参数
 data Shape  = Circle Int | Rect Int Int;

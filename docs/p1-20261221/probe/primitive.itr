@@ -1,0 +1,2 @@
+def fib (n :: Int) :: Int = if intCompare n 2 == -1 then n else intAdd (fib (intMinus n 1)) (fib (intMinus n 2));
+putStrLn ("fib(15) = " ++ show (fib 15));

@@ -1,10 +1,10 @@
 module Container.Map (
     Map, emptyMap, containerMap, sizedMap,
-    singleton, height, node, null, keys, values, 
-    minView, maxView, minViewWithKey, maxViewWithKey,
+    singleton, height, node, null, keys, values, fromListWith,
+    minView, maxView, minViewWithKey, maxViewWithKey, filter, balance,
     lookup, member, insert, insertWith, adjust, findWithDefault,
     delete, deleteMin, deleteMax, findMin, findMax, foldr, map, 
-    union, intersection, difference
+    unionWith, union, intersection, difference
 );
 
 -- utils/Container/Map.itr
@@ -201,16 +201,23 @@ def foldr f z m = match m with
     | Node _ k v l r -> foldr f (f k v (foldr f z r)) l
     ;
 
-def _fromList l =
+def fromListWith f l =
     let go = lambda m l -> match l with
           [] -> m
-        | (k, v): rest -> go (insert k v m) rest
+        | (k, v): rest -> go (insertWith f k v m) rest
     in go empty l
     ;
 
+def _fromList = fromListWith const;
+
 def map f m = match m with
       Leaf -> Leaf
-    | Node h k v l r -> Node h k (f v) l r
+    | Node h k v l r -> Node h k (f v) (map f l) (map f r)
+    ;
+
+def filter f m = match m with
+      Leaf -> Leaf
+    | Node h k v l r -> if f v then Node h k v (filter f l) (filter f r) else merge (filter f l) (filter f r)
     ;
 
 -- union/difference/intersection
@@ -247,16 +254,19 @@ def insertMax k v m = match m with
 
 def merge m1 m2 = foldr insert m1 m2;
 
-def union m1 m2 = match m2 with
+def unionWith f m1 m2 = match m2 with
       Leaf -> m1
     | Node _ k v l r -> match split k m1 with
-        (l1, mv, r1) -> 
-            let l' = union l1 l in
-            let r' = union r1 r in
+        (l1, mv, r1) -> do {
+            l' = unionWith f l1 l;
+            r' = unionWith f r1 r;
             match mv with
                   None -> join k v l' r'
-                | Just v1 -> join k v1 l' r'
+                | Just v1 -> join k (f v v1) l' r'
+        }
     ;
+
+def union = unionWith const;
 
 def intersection m1 m2 = match m2 with
       Leaf -> Leaf

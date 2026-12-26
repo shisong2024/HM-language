@@ -58,11 +58,24 @@ function findRoot(filePath) {
 function exePath(root) {
   const configured = (config().get('executable', '') || '').trim();
   if (configured) return configured;
+  // 优先问 cabal：optimization: 2 的产物在 .../x/interp/opt/build/... ——
+  // 写死旧的非 opt 路径会拿到过期二进制（DN-041/042 之前的行为，签名报错等）。
+  try {
+    const cabal = process.platform === 'win32' ? 'cabal.exe' : 'cabal';
+    const out = cp.execFileSync(cabal, ['list-bin', 'exe:interp'],
+      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    if (out && fs.existsSync(out)) return out;
+  } catch (e) { /* cabal 不在 PATH 或未配置时退回扫描 */ }
+  const rel = path.join('dist-newstyle', 'build', 'x86_64-windows', 'ghc-9.6.7',
+    'interp-0.1.0.0', 'x', 'interp');
   const candidates = [
-    path.join(root, 'dist-newstyle', 'build', 'x86_64-windows', 'ghc-9.6.7',
-      'interp-0.1.0.0', 'x', 'interp', 'build', 'interp', 'interp.exe')
-  ];
-  for (const c of candidates) if (fs.existsSync(c)) return c;
+    path.join(root, rel, 'opt', 'build', 'interp', 'interp.exe'),
+    path.join(root, rel, 'build', 'interp', 'interp.exe')
+  ].filter((c) => fs.existsSync(c));
+  if (candidates.length) {
+    // 两个都存在时取 mtime 更新的那个（旧路径可能是 optimization 变化前的遗留构建）
+    return candidates.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)[0];
+  }
   return 'interp';
 }
 

@@ -87,6 +87,9 @@ loop base s = do
 
 runFile :: Session -> FilePath -> IO ()
 runFile base path = do
+    -- DN-039：单次脚本运行是短命进程，模块缓存只在本次进程内生效（进程退出即弃），
+    -- 同一条 import 链上重复出现的模块只编译一次（Entry 仍带 mtime+size 校验）。
+    writeIORef moduleMemoOn True
     (_, ok) <- loadScript True base base path
     unless ok $ exitWith (ExitFailure 1)
 

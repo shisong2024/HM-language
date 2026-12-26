@@ -2,8 +2,10 @@
 #
 # interp 金标回归测试。
 #
-# 特点：不需要 cabal、不需要 hspec，直接跑已构建的 exe —— 秒级、零依赖。
-#      细粒度断言在 test/Spec.hs（用 test/run-spec.sh 跑），两者互补：
+# 特点：不需要 hspec，直接跑已构建的 exe —— 秒级、零依赖。
+#       exe 优先用 `cabal list-bin` 定位（-O2 产物在 opt/ 子目录），
+#       没有 cabal 时退化为扫 dist-newstyle 里最新的 interp.exe。
+#       细粒度断言在 test/Spec.hs（用 test/run-spec.sh 跑），两者互补：
 #        run-spec.sh    测库 API 的语义（优先级、泛化、Span、渲染器）
 #        run-golden.sh  测**端到端 stdout**，覆盖 Main.hs 的接线与格式
 #
@@ -30,10 +32,18 @@ set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 2
 
-EXE="${INTERP:-dist-newstyle/build/x86_64-windows/ghc-9.6.7/interp-0.1.0.0/x/interp/build/interp/interp.exe}"
+EXE="${INTERP:-}"
+if [ -z "$EXE" ]; then
+    # optimization: 2 时 cabal 的产物在 .../x/interp/opt/build/...，
+    # 让 cabal 自己报路径，避免拿错（或拿到旧的）二进制。
+    EXE=$(cabal list-bin exe:interp 2>/dev/null || true)
+fi
+if [ -z "$EXE" ] || [ ! -x "$EXE" ]; then
+    EXE=$(ls -1t dist-newstyle/build/*/ghc-*/interp-*/x/interp/*/build/interp/interp.exe 2>/dev/null | head -1)
+fi
 
-if [ ! -x "$EXE" ]; then
-    echo "找不到解释器：$EXE" >&2
+if [ -z "$EXE" ] || [ ! -x "$EXE" ]; then
+    echo "找不到解释器：dist-newstyle 下没有 interp.exe" >&2
     echo "先跑 cabal build，或用 INTERP=/path/to/interp.exe 指定。" >&2
     exit 2
 fi
@@ -92,26 +102,26 @@ if [ $? -eq 124 ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 体检 2：失控递归必须被深度守卫拦住
+# 体检 2：非尾失控递归必须被深度守卫拦住
 #
-# 判据：喂一句自递归定义 + 一句调用，15 秒内应当打印 "Recursion Limited"。
+# 判据：喂一句**非尾**自递归定义 + 一句调用，15 秒内应当打印 "Recursion Limited"。
 #
-# 为什么单独设一道体检：不接守卫时这是个**内存炸弹**，不是普通卡住 ——
-# 实测失控递归以 ~250 MB/s 吃内存（6 秒 1.5 GB、14 秒 3.3 GB），
-# 会把整台机器拖死，比体检 1 那个纯 CPU 空转的解析器死循环危险得多。
+# 为什么用非尾（`1 + f n`）：尾调用自 P0 起走 `Call` 蹦床，是常数空间的
+# 循环迭代（和多数语言一致，纯尾死循环只能 Ctrl-C）；计深的是非尾调用链。
+# 不接守卫时非尾失控是**内存炸弹**：待续 continuation 以 ~250 MB/s 增长
+# （6 秒 1.5 GB、14 秒 3.3 GB），会把整台机器拖死，比体检 1 危险得多。
 #
-# 超时给到 15 秒：maxDepth 现在是 100000（2000 行 CSV 解析需要 >50000 步），
-# 跑到上限约 3 秒、77 MiB；慢机器上留足余量，同时仍能挡住无限增长。
+# 超时给到 15 秒：maxDepth = 100000，非尾链跑到上限约数秒；慢机器留足余量。
 #
 # 和体检 1 不同，这里**不 exit**：失控递归不影响金标语料本身（test.txt 里
 # 没有自递归不终止的用例），所以报警之后继续把语料跑完，最后计入 fail。
 #
 # ⚠️ 本项只查「守卫够不够硬」，查不出「守卫是不是【过度】触发」——
-#    后者表现为本项绿、而 test.txt 基线红（fib 15 报 Depth 1001）。
+#    后者表现为本项绿、而 test.txt 基线红（层数受限的合法递归被误伤）。
 #    2026-09-23 的修法漏了成功路径的深度还原，正是这个方向，见 TODO/02-栈安全.md。
 # ---------------------------------------------------------------------------
 
-rout=$(printf 'def f n = if n == 0 then 1 else f n;\nf 1;\n' | timeout 15 "$EXE" 2>&1 | tr -d '\r')
+rout=$(printf 'def f n = if n == 0 then 1 else 1 + f n;\nf 1;\n' | timeout 15 "$EXE" 2>&1 | tr -d '\r')
 rrc=$?
 guard_ok=1
 if [ "$rrc" -eq 124 ]; then
@@ -208,9 +218,9 @@ if [ "$guard_ok" -eq 0 ]; then
         printf '%s\n' "$rout" | sed 's/^/    /' >&2
     fi
     echo "  原因：两种情况 ——" >&2
-    echo "    (a) 守卫没接到递归路径上：函数体走的是裸 eval，maxDepth 永远够不到。" >&2
-    echo "        失控递归于是变成 ~250 MB/s 的内存炸弹（表现为超时）。" >&2
-    echo "        修法：eval 签名加 MonadState Depth；App 里把 eval ec 换成 evalwDepth ec。" >&2
+    echo "    (a) 守卫没接到递归路径上：App / Handle / Match 臂的求值都要经过" >&2
+    echo "        evaluate 入口的 d 检查；非尾调用在 applyValue 里 d+1。" >&2
+    echo "        失控非尾递归于是变成 ~250 MB/s 的内存炸弹（表现为超时）。" >&2
     echo "    (b) 守卫接了，但 RecursionLimited 没渲染出来。" >&2
     echo "        修法：查 Pretty.hs 的 prettyEvalError 有没有 RecursionLimited 分支。" >&2
     echo "  ⚠️ 体检 2 通过【不代表】深度守卫就是对的 ——" >&2

@@ -17,9 +17,17 @@ set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 2
 
-EXE="${INTERP:-dist-newstyle/build/x86_64-windows/ghc-9.6.7/interp-0.1.0.0/x/interp/build/interp/interp.exe}"
-if [ ! -x "$EXE" ]; then
-    echo "找不到解释器：$EXE" >&2
+EXE="${INTERP:-}"
+if [ -z "$EXE" ]; then
+    # optimization: 2 时 cabal 的产物在 .../x/interp/opt/build/...，
+    # 让 cabal 自己报路径，避免拿错（或拿到旧的）二进制。
+    EXE=$(cabal list-bin exe:interp 2>/dev/null || true)
+fi
+if [ -z "$EXE" ] || [ ! -x "$EXE" ]; then
+    EXE=$(ls -1t dist-newstyle/build/*/ghc-*/interp-*/x/interp/*/build/interp/interp.exe 2>/dev/null | head -1)
+fi
+if [ -z "$EXE" ] || [ ! -x "$EXE" ]; then
+    echo "找不到解释器：dist-newstyle 下没有 interp.exe" >&2
     echo "先跑 cabal build，或用 INTERP=/path/to/interp.exe 指定。" >&2
     exit 2
 fi

@@ -1,0 +1,33 @@
+--- a/src/Interp/Eval.hs
++++ b/src/Interp/Eval.hs
+@@ -115,7 +115,10 @@
+             v       -> Failed $ Located Nothing $ IfNeedsBool v
+         Lambda t expr -> Done $ VClosure t expr env
+         App f a -> bindC (go f) $ \vf -> bindC (go a) $ \va -> applyValue inTail vf va
+-        Match s arms -> bindC (go s) (`arm` arms)
++        Match s arms -> bindC (go s) $ \v -> case (v, arms) of
++            (VCtor tag _ fields, [(PCtor ctor ps, Var result)])
++                | tag == ctor, Just field <- project result ps fields -> Done field
++            _ -> arm v arms
+         AnnT a _ -> goT a
+         ImpHole h -> Failed (Located Nothing (UnboundVariable
+             ("internal implicit hole " <> T.pack (show h))))
+@@ -278,6 +281,18 @@
+     PCtor _ ps -> concatMap patVarsList ps
+     _ -> []
+ 
++-- The elaborator lowers field selection to a single constructor pattern.
++-- Only skip the binding map for one binder and otherwise wildcards.
++project :: Text -> [P'] -> [V'] -> Maybe V'
++project name = before
++  where
++    before (PWild:ps) (_:vs) = before ps vs
++    before (PVar x:ps) (v:vs) | x == name = after v ps vs
++    before _ _ = Nothing
++    after v [] [] = Just v
++    after v (PWild:ps) (_:vs) = after v ps vs
++    after _ _ _ = Nothing
++
+ matchP :: (P', V') -> Maybe [(Text, V')]
+ matchP = \case
+     (PAt _ p, v) -> matchP (p, v)

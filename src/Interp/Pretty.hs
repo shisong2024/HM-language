@@ -215,6 +215,10 @@ prettyTypeError = \case
     DeclRoleChanged n -> "Cannot change " <> tick n <> " between data and ability in a live scope."
     HandleError msg -> "Handler/effect error: " <> msg
     FieldError msg -> "Field error: " <> msg
+    InstanceFixpointNotConverged names ->
+        "Implicit instances and definitions did not reach a stable interface within the round budget"
+        <> (if null names then "" else
+            " (still changing: " <> T.intercalate ", " (map tick names) <> ")") <> "."
 
 
 -- | String 在本语言里是不透明类型（不是 [Char]）。这类错配写代码时很常见，

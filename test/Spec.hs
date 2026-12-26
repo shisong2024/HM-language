@@ -1295,6 +1295,13 @@ spec = do
             , "count 5000;" ])
         stmtVal 1 s `shouldBe` "0"
 
+    -- P0：尾调用走 Call 蹦床、不递增深度，旧实现 100000 上限会拦住这里。
+    it "尾递归 150000 层（超过旧深度上限）" $ do
+        s <- okProg (T.unlines
+            [ "def count n = if n == 0 then 0 else count (n - 1);"
+            , "count 150000;" ])
+        stmtVal 1 s `shouldBe` "0"
+
     it "互递归 5000 层" $ do
         s <- okProg (T.unlines
             [ "def even n = if n == 0 then true else odd (n - 1);"
@@ -2277,6 +2284,153 @@ spec = do
                           \def usesBinder { d :: C [a] } (xs :: [a]) :: Int = d.cv xs + cvOf xs;"
         st <- okProgP src
         stmtType 3 st `shouldSatisfy` T.isInfixOf "{d :: C [a0]"
+
+  -- 2026-12-14：两层不动点回归（DN-038）。实例体引用的普通 def、与普通 def
+  -- 要被该实例兑现的前提互相牵制，必须收敛到配套的 scheme/body 且运行值正确。
+  describe "实例与普通定义两层不动点（DN-038）" $ do
+    it "普通 def 的前提被实例兑现、调用链两端方案一致" $ do
+        let src = "ability C a = C { cv :: a -> Int };\n\
+                  \def cvOf { d :: C a } (x :: a) :: Int = d.cv x;\n\
+                  \def viaHelper (xs :: [a]) :: Int = helper xs;\n\
+                  \def helper (xs :: [a]) :: Int = cvOf xs;\n\
+                  \implicit def cList = C { cv = lambda xs -> 5 } :: C [a];\n\
+                  \viaHelper [1, 2, 3];"
+        st <- okProgP src
+        stmtType 2 st `shouldBe` "Forall a0. [a0] -> Int"
+        stmtType 3 st `shouldBe` "Forall a0. [a0] -> Int"
+        stmtVal 5 st `shouldBe` "5"
+
+  -- 2026-12-14：约束求解顺序无关（DN-039）。两个各自要隐式字典的 want 交换
+  -- 出现次序，推断结果与运行值必须各自成立（有状态求解按规范键排序）。
+  describe "约束求解顺序无关（DN-039）" $ do
+    it "两个 want 交换出现顺序，类型与运行值一致" $ do
+        let base = "ability C a = C { cv :: a -> Int };\n\
+                   \def cvOf { d :: C a } (x :: a) :: Int = d.cv x;\n\
+                   \implicit def cList = C { cv = lambda xs -> 7 } :: C [a];\n\
+                   \implicit def cInt = C { cv = lambda n -> 3 } :: C Int;\n"
+        stA <- okProgP (base <> "def pairA (xs :: [Int]) :: (Int, Int) = (cvOf xs, cvOf 5);\npairA [1];")
+        stB <- okProgP (base <> "def pairB (xs :: [Int]) :: (Int, Int) = (cvOf 5, cvOf xs);\npairB [1];")
+        stmtType 4 stA `shouldBe` "[Int] -> (Int, Int)"
+        stmtType 4 stB `shouldBe` "[Int] -> (Int, Int)"
+        stmtVal 5 stA `shouldBe` "(7, 3)"
+        stmtVal 5 stB `shouldBe` "(3, 7)"
+
+  -- 2026-12-14：约束求解工作列表（DN-040）。具名（用户声明的隐式参数）约束是 given：
+  -- 闭合也不进 R1 局部解析，原样成为命名谓词由调用方供给。
+  describe "约束求解工作列表（DN-040）" $ do
+    it "具名闭合约束保留为命名谓词，不被局部实例顶掉" $ do
+        let src = "ability C a = C { cv :: a -> Int };\n\
+                  \implicit def cInt = C { cv = lambda n -> 1 } :: C Int;\n\
+                  \def useN { d :: C Int } (x :: Int) :: Int = d.cv x;\n\
+                  \useN 3;"
+        st <- okProgP src
+        stmtType 2 st `shouldBe` "{d :: C Int} => Int -> Int"
+        stmtVal 3 st `shouldBe` "1"
+
+  -- 2026-12-14：签名声明变量豁免默认化（DN-041）。无参 def 的 MR 会把歧义数值默认成
+  -- Int，但签名里显式写下的变量（rigid）必须保留并在边界泛化。
+  describe "签名声明变量豁免默认化（DN-041）" $ do
+    it "无参 def 带签名：Num a => Poly1 a（fromInt 与字面量两种写法）" $ do
+        let src = "data Poly1 a = Poly1 { coeffs :: [a] };\n\
+                  \def var :: Poly1 a = Poly1 [fromInt 0, fromInt 1];\n\
+                  \def varL :: Poly1 a = Poly1 [0, 1];\n\
+                  \def asFloat (p :: Poly1 Float) = p.coeffs;\n\
+                  \asFloat var;"
+        st <- okProgP src
+        stmtType 1 st `shouldBe` "Forall a0. {Num a0} => Poly1 a0"
+        stmtType 2 st `shouldBe` "Forall a0. {Num a0} => Poly1 a0"
+        stmtVal 4 st `shouldBe` "[0.0, 1.0]"
+
+    it "对照：无签名无参 def 仍按 MR 默认 Int" $ do
+        let src = "data Poly1 a = Poly1 { coeffs :: [a] };\n\
+                  \def var = Poly1 [fromInt 0, fromInt 1];"
+        st <- okProgP src
+        stmtType 1 st `shouldBe` "Poly1 Int"
+
+  -- 2026-12-14：lambda 体绑定不按 MR 单态默认（DN-042）。`let f = lambda n -> n + 1`
+  -- 视同有参 def，随类型泛化；真正的无参值绑定仍 MR 默认。
+  describe "lambda 体绑定视同有参 def（DN-042）" $ do
+    it "let / 顶层 / do 里的 lambda 绑定泛化，数值不再默认成 Int" $ do
+        let src = "def probe = let f = lambda n -> n + 1 in (f 0, f 1.5);\n\
+                  \def lam = lambda x -> x + 1;\n\
+                  \def dbl = do { f = lambda x -> x + 1; f 1.5 };\n\
+                  \probe;"
+        st <- okProgP src
+        stmtType 0 st `shouldBe` "(Int, Float)"
+        stmtType 1 st `shouldBe` "Forall a0. {Num a0} => a0 -> a0"
+        stmtType 2 st `shouldBe` "Float"
+        stmtVal 3 st `shouldBe` "(1, 2.5)"
+
+    it "递归 let-lambda 泛化后仍按调用点定型" $ do
+        let src = "def twice = let go = lambda n acc -> if n == 0 then acc else go (n - 1) (acc + 1) in go 2 0;\n\
+                  \twice;\n\
+                  \let h = lambda x -> x + 1 in h 1.5;"
+        st <- okProgP src
+        stmtType 0 st `shouldBe` "Int"
+        stmtVal 1 st `shouldBe` "2"
+        stmtType 2 st `shouldBe` "Float"
+        stmtVal 2 st `shouldBe` "2.5"
+
+    it "对照：无参非 lambda 值绑定仍 MR 默认" $ do
+        st <- okProgP "def n5 = 5;\ndef h = 1.5;"
+        stmtType 0 st `shouldBe` "Int"
+        stmtType 1 st `shouldBe` "Float"
+
+  -- 2026-12-14：默认化的 rootOf 必须看 zonk 后的类型（DN-043）。变量被替成含
+  -- 其它变量的复合类型（a ↦ [b]）时，浅解析会漏掉 b，把结果类型里仍自由的 b 误默认成 Int。
+  describe "默认化根集合看 zonk 后的类型（DN-043）" $ do
+    it "内联 :: a 注解共享 + 结构替换：不误默认成 Int" $ do
+        let src = "data Poly1 a = Poly1 { coeffs :: [a] };\n\
+                  \def normalize l = reverse $ dropWhile (== 0) $ reverse l;\n\
+                  \def mkPoly1 l = Poly1 $ normalize l;\n\
+                  \def con x = mkPoly1 [x];\n\
+                  \def _opr1 f (Poly1 l1) (Poly1 l2) = mkPoly1 (_zipWithLong f l1 l2);\n\
+                  \def _zipWithLong f l1 l2 = match (l1, l2) with ([], _) -> l2 | (_, []) -> l1 | (x: xs, y: ys) -> f x y: _zipWithLong f xs ys;\n\
+                  \def _times xs ys = match (xs, ys) with (_, []) -> [] | ([], _) -> [] | (x: rest, _) -> _zipWithLong (+) (map (* x) ys) (0: _times rest ys);\n\
+                  \implicit def numPoly1 = Num {\n\
+                  \    fromInt' = lambda n -> con (fromInt n :: a),\n\
+                  \    plus' = _opr1 (+),\n\
+                  \    minus' = _opr1 (-),\n\
+                  \    times' = _opr1 _times,\n\
+                  \    negate' = impossible, pow' = impossible, abs' = impossible, signum' = impossible\n\
+                  \} :: Num (Poly1 a);"
+        st <- okProgP src
+        stmtType 7 st `shouldBe` "Forall a0. {Num [a0], Num a0} => Num (Poly1 [a0])"
+
+  -- 2026-12-14：递归 let-lambda 的内层边界也要拆分与外层环境相连的 want（DN-044）。
+  describe "递归 let-lambda 的外层隐式约束外抛（DN-044）" $ do
+    it "与外层注解变量相连的 Fractional 约束上抛给包裹函数" $ do
+        let src = "data Poly1 a = Poly1 { coeffs :: [a] };\n\
+                  \def isZero (p :: Poly1 a) = match p with Poly1 [] -> true | _ -> false;\n\
+                  \def f (x :: Poly1 a) = let go = lambda y -> if isZero y then y else go (y / x) in go x;"
+        st <- okProgP src
+        stmtType 2 st `shouldBe` "Forall a0. {Fractional (Poly1 a0)} => Poly1 a0 -> Poly1 a0"
+
+  -- 2026-12-14：do 绑定里的自引用 lambda 与 let 同款递归打结（DN-045）；
+  -- 外层同名不再被静默捕获，其余 do 绑定语义不变。
+  describe "do 绑定自引用 lambda 按 let 递归（DN-045）" $ do
+    it "do 里的 go = lambda … go … 递归自身，与 let 版本同型同值" $ do
+        let src = "def fLet (x :: Int) = let go = lambda n -> if n <= 0 then 0 else go (n - 1) in go x;\n\
+                  \def fDo (x :: Int) = do { go = lambda n -> if n <= 0 then 0 else go (n - 1); go x };\n\
+                  \fDo 3;"
+        st <- okProgP src
+        stmtType 0 st `shouldBe` stmtType 1 st
+        stmtVal 2 st `shouldBe` "0"
+
+    it "外层同名 go 不再被捕获（自引用 = 递归）" $ do
+        let src = "def go n = n + 100;\n\
+                  \def f (x :: Int) = do { go = lambda n -> if n <= 0 then 0 else go (n - 1); go x };\n\
+                  \f 2;"
+        st <- okProgP src
+        stmtVal 2 st `shouldBe` "0"
+
+    it "非自引用 do 绑定语义不变（字面量共享默认 + lambda 绑定泛化）" $ do
+        st <- okProgP "do { a = 5 + 2; b = a + 1.2; b };"
+        stmtType 0 st `shouldBe` "Float"
+        stmtVal 0 st `shouldBe` "8.2"
+        st2 <- okProgP "do { f = lambda x -> x + 1; (f 1, f 1.5) };"
+        stmtType 0 st2 `shouldBe` "(Int, Float)"
+        stmtVal 0 st2 `shouldBe` "(2, 2.5)"
 
   -- 2026-12-08：`impossible`（DN-029）。穷尽检查要求写的兜底臂，用 raise 收场会把
   -- Error 泄进整条调用链的效果行；`impossible` 类型任意、不带 effect、跑到才抛带位置的错。

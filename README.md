@@ -11,7 +11,7 @@
 - [当前 TODO](TODO/archive/README-before-docs-20261012.md)：近期路线、实验与验收。
 - [历史归档](TODO/archive/README.md)：过去的代码交付、验证证据和被替代计划。
 
-更新基线：2026-11-14；`cabal build`、`cabal test`（341 examples, 0 failures）与 `test/run-golden.sh` 均已实测通过。包版本 `0.1.0.0`。主源码已含 R0–R5、effect/handler/do、字段多态、模式函数方程、guard 与模块系统（Stage 1/2）。
+更新基线：2026-12-14；`cabal test`（417 examples, 0 failures）与 `test/run-golden.sh` 全绿均已实测；`bash test/check.sh` 一次跑齐（构建 + hspec + 金标 + bench 冒烟）。构建默认 `optimization: 2`。包版本 `0.1.0.0`。主源码已含 R0–R5、effect/handler/do、字段多态、模式函数方程、guard 与模块系统（Stage 1/2），以及尾调用蹦床（深度守卫只计非尾调用链，DN-037）、类型检查可观测性 `INTERP_DEBUG_WANTS=1` 与不动点显式失败/增量短路（DN-038）。
 
 ## 构建和运行
 
@@ -43,6 +43,7 @@ putStrLn (show 81);
 cabal test
 bash test/run-spec.sh
 bash test/run-golden.sh
+bash test/check.sh      # 基线守卫：构建 + hspec + 金标 + bench 冒烟
 ```
 
 当前测试文件仍有旧深度/计数器接口和旧 Prelude 用法，迁移与主版本验收是 [P0 工作](TODO/32-当前路线与验收.md)。这些命令是项目测试入口，不表示本轮已执行或当前全部通过。

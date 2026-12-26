@@ -18,7 +18,7 @@ import qualified Data.Map as M
 import qualified Data.Set as S
 
 import Control.Monad (foldM, forM, forM_, unless, when)
-import Data.List (partition)
+import Data.List (partition, sortOn)
 import Control.Monad.Error.Class (MonadError (throwError, catchError))
 import Control.Monad.State (get, modify)
 import Control.Monad.Reader (MonadReader (ask), local)
@@ -111,7 +111,7 @@ programCheckerCore outerT outerI program = do
 
     provTs <- mapM (const fresh) ordNames
     let provT = M.fromList [(n, Forall S.empty [] t) | (n, t) <- zip ordNames provTs]
-    (ordSub, bs, res, fd) <- sccCheckerElab outer [outerI] ordinaryDecls
+    (ordSub, bs, res, fd, cache0) <- sccCheckerElabCached False outer [outerI] ordinaryDecls M.empty
 
     (impBingdings, ordBindings, impT, defRes, failed) <-
         if null implicitDecls then return ([], bs, M.empty, res, fd)
@@ -126,25 +126,51 @@ programCheckerCore outerT outerI program = do
                 stable a b' =
                     M.keysSet a == M.keysSet b'
                     && all (\k -> alphaSchemeKey (a M.! k) == alphaSchemeKey (b' M.! k)) (M.keys a)
+                driftOf a b' =
+                    [k | k <- S.toList (M.keysSet a `S.union` M.keysSet b')
+                       , fmap alphaSchemeKey (M.lookup k a) /= fmap alphaSchemeKey (M.lookup k b')]
                 go :: forall m. Checker m => Int -> M.Map Text S'
+                   -> Maybe (M.Map Text S', [CBinding], M.Map Text StmtTy, Set Text)
+                   -> SccCache
                    -> m ([CBinding], [CBinding], M.Map Text S', M.Map Text StmtTy, Set Text)
-                go rounds prevOrd = do
+                go rounds prevOrd cached cache = do
                     (_, bs2, res2, _) <-
                         sccCheckerElab (M.union (M.union prevOrd provT) outer)
                             (impNames: [outerI]) implicitDecls
                     forM_ bs2 $ \b -> validateCandidate (cName b) (cScheme b)
                     let impT' = schemeMap bs2
-                    (_, bs3, res3, fd3) <-
-                        sccCheckerElab (M.union impT' outer) (impNames: [outerI]) ordinaryDecls
-                    let ordT' = schemeMap bs3
-                    -- 收敛条件：只有「普通定义对着旧 ordinary scheme 再查一遍不变」才算稳定。
-                    -- 实例体用的是本轮 env 里的 prevOrd，稳定后与最终 ordinary scheme 一致；
-                    -- 普通体用的是本轮现算的 impT'，天然配套。不再比较上一轮 impT'
-                    -- （那份比较永远在首轮失败，白跑一整轮实例+普通定义）。
-                    if rounds <= (1 :: Int) || stable ordT' prevOrd
-                        then return (bs2, bs3, impT', M.union res2 res3, fd3)
-                        else go (rounds - 1) ordT'
-            go (6 :: Int) (schemeMap bs)
+                    case cached of
+                        -- DN-038 增量短路：ordinary 的结果只依赖 (impT', outer)。
+                        -- 若本轮 implicit scheme 与做上一轮 ordinary 检查时用的逐键 α 相等，
+                        -- 上一轮的 ordinary 结果就是本轮的不动点 —— 免掉一遍全量重推。
+                        Just (prevImp, bs3c, res3c, fd3c) | stable impT' prevImp -> do
+                            dbgWants ("outer round (budget " <> show rounds
+                                      <> "): implicit stable vs last round, reuse "
+                                      <> show (length bs3c) <> " ordinary bindings") $ pure ()
+                            return (bs2, bs3c, impT', M.union res2 res3c, fd3c)
+                        _ -> do
+                            -- DN-039 SCC 级缓存：与上一轮观测环境完全相同的 SCC 直接复用
+                            -- （无 want 且引用方案未变的 SCC 跨轮命中）。
+                            (_, bs3, res3, fd3, cache') <-
+                                sccCheckerElabCached False (M.union impT' outer) (impNames: [outerI]) ordinaryDecls cache
+                            let ordT' = schemeMap bs3
+                            -- 收敛条件：只有「普通定义对着旧 ordinary scheme 再查一遍不变」才算稳定。
+                            -- 实例体用的是本轮 env 里的 prevOrd，稳定后与最终 ordinary scheme 一致；
+                            -- 普通体用的是本轮现算的 impT'，天然配套。
+                            if stable ordT' prevOrd
+                                then do
+                                    dbgWants ("outer round (budget " <> show rounds
+                                              <> "): stable after checking " <> show (length bs3) <> " ordinary bindings") $ pure ()
+                                    return (bs2, bs3, impT', M.union res2 res3, fd3)
+                                else if rounds <= (1 :: Int)
+                                    -- 用尽轮数仍不稳定：以前静默接受（scheme/body 可能错位），
+                                    -- 现在显式失败（DN-038）。
+                                    then throwError $ Located Nothing (InstanceFixpointNotConverged (driftOf ordT' prevOrd))
+                                    else do
+                                        dbgWants ("outer round (budget " <> show rounds
+                                                  <> "): still drifting: " <> show (driftOf ordT' prevOrd)) $ pure ()
+                                        go (rounds - 1) ordT' (Just (impT', bs3, res3, fd3)) cache'
+            go (6 :: Int) (schemeMap bs) Nothing cache0
 
     let allBindings = impBingdings <> ordBindings
         newT = M.union impT (M.fromList [(cName b, cScheme b) | b <- ordBindings])
@@ -172,32 +198,23 @@ programCheckerCore outerT outerI program = do
                     let ws = map (applyWanted (effTypeSub stW)) ws0
                         (constWs, ws1) = partition constLitWant ws
                         constSolved = [(wtdHole w, Var "$litConst") | w <- constWs]
-                    -- 隐式解析不该受 wants 排列次序影响：有的字典在解出的同时钉住
-                    -- 别的约束的类型变量（先解 Container (FingerTree Int Int) a 把
-                    -- a 定成 Int，Show [a] 才不再是裸变量）。一轮里逐个尝试，
-                    -- 失败的留到下一轮；整轮无进展时再报第一个错误。
-                    let solveAll = goS
-                        goS [] = return []
-                        goS pending = do
-                            (done, failed) <- foldM (attemptS) ([], []) pending
-                            case done of
-                                [] -> case failed of
-                                    (w, err): _ -> throwError (litWantFail w err)
-                                    [] -> return []
-                                _ -> (done <>) <$> goS (map fst failed)
-                        attemptS (done, failed) w = do
-                            r <- tryInfer (resolveWanted env w)
-                            return $ case r of
-                                Right c -> ((wtdHole w, c) : done, failed)
-                                Left err -> (done, failed <> [(w, err)])
-                    solved <- solveAll ws1
+                    -- DN-040：given/wanted 工作列表（终态）替代原来的重试循环：
+                    -- 每轮按规范键排序、有进度重试、无进度按规范顺序报第一个失败。
+                    sr <- solveWanteds ResolveAll env ws1
+                    case srFailed sr of
+                        (w, err): _ -> throwError (litWantFail w err)
+                        [] -> return ()
+                    case srResidual sr of
+                        _: _ -> throwError $ Located Nothing DictConstrainDidNotConverge
+                        [] -> return ()
+                    let solved = srSolved sr
                     e' <- case fillHoles (M.fromList (solved <> constSolved)) (irExpr rr) of
                         Left h -> throwError $ Located Nothing $ EscapedImpHole h
                         Right x -> return x
                     validateEffects
                     stE <- get
                     flexCheckAt (outerSpan e) (numFlex stE `S.difference` flexBeforeE)
-                    _ <- closeBinding True env tyE [] e' (applyEff (irSub rr) (irNow rr))
+                    _ <- closeBinding True S.empty env tyE [] e' (applyEff (irSub rr) (irNow rr))
 
                     get >>= \st -> return
                         ( freezeType st (apply (effTypeSub st) (apply (irSub rr) (irType rr))), e'
@@ -398,31 +415,122 @@ literalConsts = stmt
         At sp e -> At sp (expr e)
         e -> e
 
+-- | SCC 级增量的缓存条目（DN-039）。戳 = 「SCC 可能观测到的环境」的 α 指纹。
+data SccCacheEntry = SccCacheEntry
+    { sceStamp    :: SccStamp
+    , sceSub      :: TSub
+    , sceBindings :: [CBinding]
+    , sceRes      :: M.Map Text StmtTy
+    , sceFailed   :: Set Text
+    }
+
+type SccStamp = ([(Text, Maybe ([Pred], T', Eff, [(Eff, Eff)], Eff))], [Int])
+type SccCache = M.Map [Text] SccCacheEntry
+
+-- | 这个表达式会不会产生隐式 want（字面量 / 字段访问 marker / 显式字典调用）。
+--   want 是候选搜索（按 impNames 帧按类型匹配）进入推理的唯一入口；只有
+--   want 可能产生的 SCC 才需要在缓存戳里带上全部候选名字的方案。
+hasWantSource :: E' -> Bool
+hasWantSource = \case
+    ILit _ -> True
+    FLit {} -> True
+    NLit {} -> True
+    RLit {} -> True
+    DictCall {} -> True
+    Var n -> "$fld@" `T.isPrefixOf` n || "$upd@" `T.isPrefixOf` n
+    App f a -> hasWantSource f || hasWantSource a
+    ListLit xs -> any hasWantSource xs
+    TupleLit xs -> any hasWantSource xs
+    Let _ a b -> hasWantSource a || hasWantSource b
+    StrictLet _ a b -> hasWantSource a || hasWantSource b
+    Handle b _ _ _ rb os -> hasWantSource b || hasWantSource rb || any (\(_, _, _, e) -> hasWantSource e) os
+    If c a b -> hasWantSource c || hasWantSource a || hasWantSource b
+    BOpr _ a b -> hasWantSource a || hasWantSource b
+    Lambda _ b -> hasWantSource b
+    Match s arms -> hasWantSource s || any (hasWantSource . snd) arms
+    AnnT e _ -> hasWantSource e
+    At _ e -> hasWantSource e
+    Impossible _ -> False
+    BLit _ -> False
+    SLit _ -> False
+    ImpHole _ -> False
+
 sccCheckerElab :: Checker m => TEnv -> IEnv -> [(Bool, Decl)] -> m (TSub, [CBinding], M.Map Text StmtTy, Set Text)
 sccCheckerElab outer ienv declarations = do
+    (a, b, c, d, _) <- sccCheckerElabCached False outer ienv declarations M.empty
+    return (a, b, c, d)
+
+sccCheckerElabCached :: Checker m => Bool -> TEnv -> IEnv -> [(Bool, Decl)] -> SccCache
+    -> m (TSub, [CBinding], M.Map Text StmtTy, Set Text, SccCache)
+sccCheckerElabCached noCache outer ienv declarations cache0 = do
     let declMap = M.fromList [(n, flag) | (flag, Def n _ _ _) <- declarations]
         programForDeps = [StmtDef d | (_, d) <- declarations]
         ds0 = deps programForDeps
         depsOf = M.fromList [(n, xs) | (_, n, xs) <- ds0]
         groups = stronglyConnComp ds0
-    (ts, bs, res, fd) <- foldM (checkGroup declMap depsOf) (M.empty, [], M.empty, S.empty) groups
-    return (ts, bs, res, fd)
+    (ts, bs, res, fd, _, cache) <- foldM (checkGroup declMap depsOf)
+        (M.empty, [], M.empty, S.empty, ftvTEnv outer, cache0) groups
+    return (ts, bs, res, fd, cache)
   where
-    checkGroup declMap depsOf (ts, done, res, failed) scc = do
+    frameNames = concat ienv
+
+    -- 一个 SCC 在给定环境下的观测指纹：
+    --   * 体里自由引用的环境名字 → 它们的方案全字段 α 键；
+    --   * 若该 SCC 可能产生 want → 还带上所有候选帧名字（impNames/outerI）的方案；
+    --   * 整个环境的自由类型变量集合（泛化要减去 ftvTEnv）。
+    stampOf envDone doneFtv ds =
+        let bodies = [(ps, b) | Def _ ps _ b <- ds]
+            refs = S.unions
+                [ freeVars b `S.difference` S.fromList (map paramName ps) | (ps, b) <- bodies ]
+            usesCand = any (any isImpParam . fst) bodies
+                || any (\(_, b) -> hasWantSource b) bodies
+                || any (\n -> maybe False (not . null . sPreds) (M.lookup n envDone)) (S.toList refs)
+            stampNames = S.toAscList (refs `S.union` (if usesCand then S.fromList frameNames else S.empty))
+        in ([(n, fmap alphaSchemeFull (M.lookup n envDone)) | n <- stampNames], S.toAscList doneFtv)
+
+    isImpParam :: Param -> Bool
+    isImpParam (ImplicitParam _ _) = True
+    isImpParam _ = False
+
+    checkGroup declMap depsOf (ts, done, res, failed, doneFtv, cache) scc = do
         let ds = flatten scc
             names = [n | Def n _ _ _ <- ds]
+            envDone = M.union (M.fromList [(cName b, cScheme b) | b <- done]) outer
+            key = S.toAscList (S.fromList names)
+            stamp = stampOf envDone doneFtv ds
+            hit = if noCache then Nothing else case M.lookup key cache of
+                Just e | sceStamp e == stamp -> Just e
+                _ -> Nothing
             brk = [d | n <- names, d <- M.findWithDefault [] n depsOf, d `notElem` names, S.member d failed]
-            skipWith xs = (ts, done, M.union (M.fromList xs) res, S.union (S.fromList names) failed)
-        if not (null brk) then return (skipWith [(n, TyDefSkipped brk) | n <- names])
-        else do
-            r <- tryInfer (checkOne declMap done ds)
-            case r of
-                Right (ts1, bs) ->
-                    return (compose ts1 ts, done <> bs,
-                        foldr (\b m -> M.insert (cName b) (TyDef (cName b) (cScheme b)) m) res bs, failed)
-                Left err -> return $ skipWith $ case names of
-                    [] -> []
-                    (n0: more) -> (n0, TyDefFailed err): [(n, TyDefSkipped (filter (/= n) more)) | n <- more]
+            addFtv ftv bs' = S.unions (ftv : [ftvS' (cScheme b) | b <- bs'])
+        case hit of
+            Just e -> do
+                dbgWants ("scc cache hit " <> show names) $ pure ()
+                return (compose (sceSub e) ts, done <> sceBindings e,
+                        M.union (sceRes e) res, S.union (sceFailed e) failed,
+                        addFtv doneFtv (sceBindings e), cache)
+            Nothing ->
+              if not (null brk) then do
+                let res1 = M.fromList [(n, TyDefSkipped brk) | n <- names]
+                    failed1 = S.fromList names
+                return (ts, done, M.union res1 res, S.union failed1 failed, doneFtv,
+                        M.insert key (SccCacheEntry stamp M.empty [] res1 failed1) cache)
+              else do
+                r <- tryInfer (checkOne declMap done ds)
+                case r of
+                    Right (ts1, bs) ->
+                        let res1 = foldr (\b m -> M.insert (cName b) (TyDef (cName b) (cScheme b)) m) M.empty bs in
+                        return (compose ts1 ts, done <> bs, M.union res1 res, failed,
+                                addFtv doneFtv bs,
+                                M.insert key (SccCacheEntry stamp ts1 bs res1 S.empty) cache)
+                    Left err ->
+                        let xs = case names of
+                                [] -> []
+                                (n0: more) -> (n0, TyDefFailed err): [(n, TyDefSkipped (filter (/= n) more)) | n <- more]
+                            res1 = M.fromList xs
+                            failed1 = S.fromList names
+                        in return (ts, done, M.union res1 res, S.union failed1 failed, doneFtv,
+                                   M.insert key (SccCacheEntry stamp M.empty [] res1 failed1) cache)
 
     checkOne declMap done ds = do
         let envDone = M.union (M.fromList [(cName b, cScheme b) | b <- done]) outer

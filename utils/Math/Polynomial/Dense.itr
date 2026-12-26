@@ -1,0 +1,105 @@
+module Math.Polynomial.Dense
+
+data Poly a = Poly { coeffs :: [a] };
+ 
+--  normalize (drop zeros at end of the list)
+--  mkPoly :: [a] -> Poly a
+--  mkPolyM1 :: Map Int a -> Poly a
+def normalize l = reverse $ dropWhile (== 0) $ reverse l;
+def mkPoly l = Poly $ normalize l;
+
+--  useful polynomials
+--  zero, one, con, var :: Poly a
+def zero :: Poly a = mkPoly [];
+def con x = mkPoly [x];
+def one :: Poly a = con 1;
+def var :: Poly a = mkPoly [0, 1];
+
+--  useful utils
+--  isZero :: Poly a -> Bool
+--  leadingCoeff :: Poly a -> a
+def isZero p = match p with Poly [] -> true | _ -> false;
+def leadingCoeff (Poly l) = fromMaybe 0 $ last l;
+
+--  degree of polynomials
+--  degree :: Poly a -> Int
+--  degreeM :: Poly -> Maybe Int
+def degree (p :: Poly a) = fromMaybe (-1) $ degreeM p;
+def degreeM (Poly l) = match l with [] -> None | _ -> Just (length l - 1);
+
+--  eval, f(x)
+--  eval :: Poly a -> a -> a
+def eval (Poly cs) x = foldr (lambda c acc -> c + acc * x) 0 cs;
+
+--  calculate of polynomials
+--  zip two lists of any length with function 
+--  /// old util function: _zipWithLong :: (a -> a -> a) -> [a] -> [a] -> [a]
+--  _opr1 :: (a -> a -> a) -> Poly a -> Poly a -> Poly a
+--  _unopr1 :: (a -> a) -> Poly a -> Poly a
+def _opr1 f (Poly l1) (Poly l2) = mkPoly (_zipWithLong f l1 l2);
+def _zipWithLong f l1 l2 = match (l1, l2) with ([], _) -> l2 | (_, []) -> l1 | (x: xs, y: ys) -> f x y: _zipWithLong f xs ys;
+def _unopr1 f (Poly m) = mkPoly (map f m);
+
+--  times of polynomial list
+--  _ptimes :: Poly a -> Poly a -> Poly a 
+def _ptimes (Poly xs) (Poly ys) = match (xs, ys) with
+      (_, []) -> zero
+    | ([], _) -> zero
+    | _ -> do {
+        go = lambda l -> match l with [] -> [] | x: rest -> _zipWithLong (+) (map (* x) ys) (0: go rest);
+        mkPoly $ go xs
+    };
+
+--  pow of polynomial
+-- _ppow :: Poly a -> Int -> Poly a
+def _ppow p n = match cmp n 0 with
+      LT -> impossible "pow of polynomial need non-negtive num"
+    | EQ -> one
+    | GT -> if even n then let h = _ppow p (div n 2) in _ptimes h h else _ptimes (_ppow p (n - 1)) p
+    ;
+
+--  implicit def of num
+implicit def numPoly = Num {
+    fromInt' = con << fromInt,
+    plus' = _opr1 (+),
+    minus' = _opr1 (-),
+    times' = _ptimes,
+    negate' = _unopr1 negate,
+    pow' = _ppow,
+    abs' = impossible "abs of polynomial is meaningless",
+    signum' = impossible "signum of polynomial is meaningless"
+} :: Num (Poly a);
+
+--  division (Fractional-coeffs)
+--  pDivmod :: Poly a -> Poly a -> (Poly a, Poly a)
+--  pDiv, pMod :: Poly a -> Poly a -> Poly a
+def pDivmod (p :: Poly a) (q :: Poly a) = match last q.coeffs with
+      None -> impossible "pDivmod: divided by zero"
+    | Just qLead -> do {
+        qDeg = length q.coeffs - 1;
+        go = lambda r acc -> 
+            if degree r < qDeg then (acc, r)
+            else match last r.coeffs with
+                  None -> (acc, r)
+                | Just rLead -> do {
+                    rDeg = length r.coeffs - 1;
+                    shift = rDeg - qDeg;
+                    c = rLead / qLead;
+                    term = Poly $ snoc c $ replicate shift 0;
+                    go (r - term * q) (acc + term)
+            };
+        go p zero
+};
+def pDiv p q = fst $ pDivmod p q;
+def pMod p q = snd $ pDivmod p q;
+
+--  monic polynomial (Fractional-coeffs)
+--  monic :: Poly a -> Poly a
+def monic (Poly l) = match last l with
+      None -> zero
+    | Just c -> mkPoly (map (/ c) l)
+    ;
+
+--  gcd (Fractional-coeffs)
+--  pGcd :: Poly a -> Poly a -> Poly a
+def pGcd p q = if isZero q then monic p else pGcd p (pMod p q);

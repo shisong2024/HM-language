@@ -1,0 +1,24 @@
+fromCode 65536; 1 1: Type : String
+Eval Error:
+1 | fromCode 65536;
+  | ^
+Not a Unicode code point: 65536. 
+fromCode (0 - 1); 1 1: Type : String
+Eval Error:
+1 | fromCode (0 - 1);
+  | ^
+Not a Unicode code point: -1. 
+uncons ""; uncons ("汉" ++ "字"); uncons (fromCode 65535); 0 1: Type : Maybe (Int, String)
+Value: None
+1: Type : Maybe (Int, String)
+Value: (Just (27721, "\u5B57"))
+1: Type : Maybe (Int, String)
+Value: (Just (65535, "")) 
+reverse []; reverse [[1,2],[3]]; reverse [true,false]; 0 1: Type : [a0]
+Value: []
+1: Type : [[Int]]
+Value: [[3], [1, 2]]
+1: Type : [Bool]
+Value: [false, true] 
+match [1,2,3] with [] -> 0 | x:y:xs -> x + y | x:xs -> x; 0 1: Type : Int
+Value: 3 

@@ -1,0 +1,16 @@
+-- 探针 3：现有 ability 能否充当索引关系（无类型级函数时的算术替代）。
+-- 预期：t1/t2 的 Add 约束被 addZ / addS(前提 addZ) 自动兑现、无残差；
+--       t3（错误的和）留下未解约束 `{add0 :: Add (S Z) (S Z) Z} => Unit`。
+data Z = Z;
+data S n = S n;
+data Vec a n = VNil | VCons a (Vec a n);
+
+ability Add n m p = Add { witness' :: Unit };
+implicit def addZ = Add { witness' = Unit } :: Add Z m m;
+implicit def addS { a :: Add n m p } = Add { witness' = Unit } :: Add (S n) m (S p);
+
+def useAdd (xs :: Vec a n) (ys :: Vec a m) (zs :: Vec a p) { ad :: Add n m p } = ad.witness';
+
+def t1 = useAdd (VNil :: Vec Int Z) (VNil :: Vec Int (S Z)) (VNil :: Vec Int (S Z));
+def t2 = useAdd (VNil :: Vec Int (S Z)) (VNil :: Vec Int (S Z)) (VNil :: Vec Int (S (S Z)));
+def t3 = useAdd (VNil :: Vec Int (S Z)) (VNil :: Vec Int (S Z)) (VNil :: Vec Int Z);

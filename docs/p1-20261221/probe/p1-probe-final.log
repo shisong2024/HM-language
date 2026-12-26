@@ -1,0 +1,4 @@
+check "utils/prelude.itr" fromList [("infer_ns",1171383100),("parse_ns",48854700),("solveCalls",414),("wantedRounds_ns",15981600)]
+eval "utils/prelude.itr" fromList [("eval_ns",4812300),("lookup",42),("makeClosure",13)]
+check "probe/f15.itr" fromList [("infer_ns",16743200),("parse_ns",2391100),("solveCalls",4),("wantedRounds_ns",687000)]
+eval "probe/f15.itr" fromList [("applyClosure",24664),("argInsert",17760),("directInt",4940),("eval_ns",50718000),("generatedImplicit",3946),("lookup",42453),("makeClosure",9865),("matchEnv",3946),("otherParam",20718),("primitive",10),("project",8877)]

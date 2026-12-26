@@ -238,7 +238,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 
 ---
 
-## 5. Computation.hs —— 效应计算的 monad（详解，47 行）
+## 5. Computation.hs —— 效应计算的 monad（详解）
 
 `Computation` 是求值的核心中间态。它不是标准 monad，而是手写的「可能抛效应请求」的计算树。`handleC` 实现**深处理器**语义。
 
@@ -246,7 +246,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 |------|------|
 | `bindC`（11） | `Computation` 的 `>>=`。把上一步的结果喂给下一步函数；若上一步是 `Done v` 就继续，若是 `Failed/Request` 等则原样传播（短路）。这决定了「效应请求如何冒泡」。 |
 | `mapFailure`（20） | 给计算**头部**补 `Span`（源码位置），用于错误定位。不往 continuation 里递归下钻：每个节点都有自己的 `At`，深钻会让 span 在每次恢复时重新包一层 continuation，链长随执行步数增长、整体退化到 O(n²)。`Primitive`/`Request` 自带 `Maybe Span`，失败时由 `runC` 的 `atSource` 挂上。 |
-| `handleC`（33） | **深处理器核心**。签名：`handleC mkResume envMap ... effName opKey ... arms computation`。逻辑： |
+| `handleC`（33） | **深处理器核心**。签名：`handleC evl env d inTail effName retName retBody arms computation`。逻辑见下。注意 `Call` 分支：被调函数体必须在 handler 内求值（`loop (bindC (evl env' d' True e) k)`），否则请求会绕过 handler 直接冒到宿主（DN-037 踩过）。 |
 
 `handleC` 的具体实现（务必理解，这是代数效应的关键）：
 1. **`Done v`**：body 正常结束 → 走 `return` 分支（handler 的 `ret`）。
@@ -256,6 +256,7 @@ V'（运行时值） + OutputEvent（Console 输出）
      → 执行对应臂 `(o, x, k, e)`：把操作参数绑到 `x`、续体绑到 `k`，求值 `e`。
    - 若 `arms` 里没有覆盖该操作 → 抛 `UnhandledEff`（handler 必须覆盖每个操作恰好一次）。
    - 若请求的是**别的**效应（非目标）→ 该 `Request` 被**透传**：包在一个 loop 里继续向外冒泡，让外层 handler 处理。这就是「效应转发/嵌套 handler」的机制。
+3. **`Call`**（DN-037 的闭包调用蹦床节点）：`loop (bindC (evl env' d' True e) k)` —— handler 亲自驱动被调函数体，请求才落在自己的拦截范围内。
 
 > 深处理器 = resume 后**重新进入 handler**，所以 handler 内状态能持续。这跟浅处理器不同。相关测试见 Spec.hs「参数化 effect、handler 与 do」。
 
@@ -269,8 +270,8 @@ V'（运行时值） + OutputEvent（Console 输出）
 | 函数 | 详解 |
 |------|------|
 | `evalwDepth`（28） | 带深度守卫的求值。取当前 `rtDepth`，超过 `maxDepth`(=100000) 抛 `RecursionLimited`。求值前后 `restoreDepth` 复位，用 `catchError` 保证出错也复位（避免深度泄漏到兄弟分支）。 |
-| `eval`（39） | `ask >>= \env -> gets rtDepth >>= \d -> runC (evaluate env d e)`：拿环境和深度，跑 `evaluate` 得到 `Computation`，再 `runC` 驱动它。 |
-| `runC`（42）/`runCWith`（48） | 驱动 `Computation` 到 `V'`。`runC` 用 `defaultHost`；`runCWith` 接受自定义 host（处理 FileIO 等真实 IO）。遇到 `Request` 时调 host。 |
+| `eval`（39） | `ask >>= \env -> gets rtDepth >>= \d -> runC (evaluate env d True e)`：拿环境和深度，跑 `evaluate` 得到 `Computation`，再 `runC` 驱动它。 |
+| `runC`（42）/`runCWith`（48） | 驱动 `Computation` 到 `V'`。`runC` 用 `defaultHost`；`runCWith` 接受自定义 host（处理 FileIO 等真实 IO）。遇到 `Request` 时调 host。内部 `drive` 是**纯蹦床**：只消化 `Call` 节点（自递归被 GHC 编成跳转），monad 只在 `Primitive`/`Request` 边界出现——别把 `Call` 的消化挪回 monadic loop（DN-037：spec 慢 30 倍）。 |
 | `defaultHost`（45） | 只处理 Console（putStr/putStrLn 记录成 `OutputEvent`）；其它效应请求报错。 |
 | `evalWith`（73） | `runCWith` + `evaluate` 的组合入口。 |
 | `resumeNext`（67） | 分配一个新的 resume token id（配合 `rtResumeUsed`）。 |
@@ -278,15 +279,16 @@ V'（运行时值） + OutputEvent（Console 输出）
 ### 6.2 表达式求值核心
 | 函数 | 详解 |
 |------|------|
-| `evaluate`（76） | `Env -> Int -> E' -> Computation`。**大 case**，每种 `E'` 一个分支。重点： |
+| `evaluate`（76） | `Env -> Int -> Bool -> E' -> Computation`（第三参是**尾位置**标志）。**大 case**，每种 `E'` 一个分支。重点： |
 
 `evaluate` 的关键分支实现：
+- **尾位置规则**（DN-037）：if 分支 / match 臂 / let·do 的体 / `At`·`AnnT` 继承尾标志；App 的函数与参数非尾；闭包应用返回 `Call` 节点，**非尾**调用 `d+1`、尾调用保持 `d`。深度守卫只统计非尾链。
 - **`Let n (Lambda ...) body`**：把闭包**打结**（knot-tying）绑进环境，使函数体能引用自己 → 递归函数。
 - **`StrictLet`**：总是先求值 RHS 到 WHNF 再绑定（严格）。
 - **`Var`**：查环境，未找到报 `UnboundVar`（运行时版）。
 - **`VOperation`（效应操作被应用）**：产生 `Request`——把操作抛给最近的 handler。
 - **`putStr/putStrLn` 硬编码**：直接产生 Console `Request`（这是有意设计，不是 bug；见 DN 记录）。
-- **`App`**：求函数、求参数、`applyValue`；`Match` 走 `matchArms`；`Handle` 构造 handler；`DictCall` 应用字典。
+- **`App`**：求函数、求参数、`applyValue`（闭包 → `Call` 蹦床）；`Match` 走 `matchArms`；`Handle` 构造 handler；`DictCall` 应用字典。
 
 ### 6.3 程序级求值（多语句 + SCC）
 | 函数 | 详解 |
@@ -316,7 +318,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `eqV/eqOp`（327/338） | 值的结构相等（`eqV` 返回 `Maybe Bool`，不同类型不可比时 `Nothing`）。 |
 | `paramName/explicitParams/implicitParams`（343-352） | 从 `[Param]` 取名字/显式参名/隐式参 (名,类型)。 |
 | `declBody`（354）/`defsOf`（357） | 取 `Decl` 的函数体 / 从语句抽出所有 `Def`。 |
-| `maxDepth`（198） | 单条求值链的应用层数上限 100000。注意它统计的是**累计应用层数**（尾递归也累加），不是 Haskell 栈深：2000 行 CSV 的逐字符解析需要 >50000 步；失控递归仍会在 ~3 s / 77 MiB 处被拦住。 |
+| `maxDepth`（214） | **非尾**调用链深度上限 100000（DN-037 起；尾调用走 `Call` 蹦床不计数）。非尾失控递归仍会在数秒内被 `Recursion Limited` 拦住；纯尾死循环不再拦截（与多数语言一致）。 |
 
 ---
 
@@ -383,7 +385,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 |------|------|
 | `main`（39） | 解析命令行：有文件参数就 `runFile`，否则进 `loop`（REPL）。 |
 | `loop`（51） | REPL 主循环：读一行，分派命令（`:t/:load/:q/:implicits/:trace/:modules/:reload/:unimport/import`）。 |
-| `runFile`（77） | 加载并执行一个文件。 |
+| `runFile`（88） | 加载并执行一个文件。DN-039 起打开 `moduleMemo`（一次性进程，同一模块多条 import 链只编译一次）。 |
 | `help`（629） | 打印命令帮助。 |
 
 ### 9.2 批处理执行管线（最重要）
@@ -396,7 +398,7 @@ V'（运行时值） + OutputEvent（Console 输出）
 | 函数 | 详解 |
 |------|------|
 | `loadFile`（182）/`loadScript`（185） | 加载一个脚本文件进 session。`loadScript` 分批 `execBatch`。 |
-| `loadModule`（433） | **隔离编译**一个模块：独立环境编译，带循环导入检测（`[FilePath]` 是导入栈）。`--check-types` 进程内按规范路径**缓存已编译模块**（`moduleMemo`，仅该模式开启；REPL 关闭避免编辑模块后拿到过期视图，DN-034）。规范名取模块头声明的名字（无头路径导入回退别名）；先用模块自己的 import 别名表跑 `resolveAliases`，再用规范名 `qualifyProgram`；检测「同一规范名被多个文件声明」。返回 `ModuleRef`（含 `mrName` 规范名）。 |
+| `loadModule`（433） | **隔离编译**一个模块：独立环境编译，带循环导入检测（`[FilePath]` 是导入栈）。进程内按规范路径**缓存已编译模块**（`moduleMemo`：`--check-types` / `--check-server` / 一次性文件运行 `runFile` 开启（DN-039）；REPL 关闭避免编辑模块后拿到过期视图，DN-034）。规范名取模块头声明的名字（无头路径导入回退别名）；先用模块自己的 import 别名表跑 `resolveAliases`，再用规范名 `qualifyProgram`；检测「同一规范名被多个文件声明」。返回 `ModuleRef`（含 `mrName` 规范名）。 |
 | `moduleExports`（493） | 计算模块的**导出闭包**：哪些类型/构造子/值应该对外可见（用 `closeTypes`/`ctorClosure` 递归收集被引用到的名字）。 |
 | `restrictSession`（547） | 把 session 限制到只保留导出的名字（作用域隔离）；模块视图的 `sBare` 清空（内部裸名不外泄）。 |
 | `applyView`（572） | 把模块视图合并进当前 session，做冲突检查；合并 `sBare`。同默认别名的后到模块若为 `unqualified`，视图照常合并但**不覆盖** `sImports/sModAlias` 的别名登记（DN-035）。 |
@@ -492,10 +494,13 @@ V'（运行时值） + OutputEvent（Console 输出）
 1. **建三个环境**：`ctorEnv`（构造子的类型方案，`ctorSchemes`）、`oprEnv`（操作方案）、`outer`（外部已有的 TEnv）。
 2. **隐式定义与普通定义的不动点**（这是精髓）：
    - 先给所有声明算**临时类型** `provT`（provisional），`sccCheckerElab ordinaryDecls` 检查一遍普通定义。
-   - 然后交替跑：「隐式定义（对着上一轮普通 scheme）→ `validateCandidate` → 普通定义（对着这一轮的隐式 scheme）」，只需比较**普通 scheme 是否 α-等价**；稳定就停（6 轮上限，DN-034）。
-   - 为什么这个条件够：实例体用的是本轮 env 里的「上一轮普通 scheme」，稳定后与最终 ordinary scheme 一致；普通体用的是本轮现算的 `impT'`，天然配套。`impT` 的跨轮比较永远在首轮失败，白白多跑一整轮。
+   - 然后交替跑：「隐式定义（对着上一轮普通 scheme）→ `validateCandidate` → 普通定义（对着这一轮的隐式 scheme）」，只需比较**普通 scheme 是否 α-等价**；稳定就停（预算 6 轮，DN-034）。用尽仍不稳定 → 显式报 `InstanceFixpointNotConverged`（DN-038，以前静默返回）。
+   - **增量短路**（DN-038）：ordinary 结果只依赖 `(impT', outer)`；若本轮 `impT'` 与上一轮 ordinary 检查用过的 `impT` 逐键 α 相等，直接复用上一轮 ordinary 绑定，不再重推。
+   - **SCC 级缓存**（DN-039）：`sccCheckerElabCached` 按 SCC 缓存；戳 = 引用名字方案的全字段 α 键（`alphaSchemeFull`）+ 可能产生 want 时全部候选帧名字方案（`hasWantSource` 静态判保守）+ `ftvTEnv`。无 want 且引用方案未变的 SCC 跨轮复用。
+   - `INTERP_DEBUG_WANTS=1` 时 stderr 打印每轮决定（短路/稳定/漂移键；`TypeCheck/Common.hs` 的 `dbgWants`）。
+   - 为什么这个条件够：实例体用的是本轮 env 里的「上一轮普通 scheme」，稳定后与最终 ordinary scheme 一致；普通体用的是本轮现算的 `impT'`，天然配套。
    > 为什么不能只跑一轮「隐式→普通」？实例体是按**上一轮**普通 scheme 展开的：字典洞的个数/形状由 scheme 的前提决定。普通定义末轮才把某些前提兑掉之后（`_fromList` 的 EmptyCtr 前提被本模块实例兑现），实例体里多出来的洞就在运行时变成实参（`fromList'` 调 `_fromList` 时把 emptyMap 的字典喂给了 `l`）。两轮收敛后，实例体与普通体才用同一份 scheme 展开。见 DN-031。
-3. **逐表达式终检**：对每条语句的表达式跑 `inferExpr` + `resolveWanted`（解剩余隐式约束，失败留到下一轮重试——有的字典解出来才把别的约束的类型变量钉住）+ `fillHoles`（把洞替换成实际字典）+ `closeBinding`（泛化）。
+3. **逐表达式终检**：对每条语句的表达式跑 `inferExpr`，剩余 want 交给 `solveWanteds ResolveAll`（DN-040 工作列表：规范排序、有进度重试、无进度按规范顺序报失败）+ `fillHoles`（把洞替换成实际字典）+ `closeBinding`（泛化）。
 4. **重建/elaborate 语句**：把 elaborated body 代回语句，替换原始 body。
 5. **组装 `CProgram`** 返回。
 
@@ -561,8 +566,9 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `matchCandidateType`（129） | 候选类型和 wanted 类型的匹配：`Set TypeVar -> T' -> T' -> Maybe TSub`，成功返回替换。 |
 | `matchCandidate`（58） | 单个候选的匹配：把候选 scheme 实例化后与目标**单向**匹配，命中返回（候选名，剩下的前提，实例化头类型）。原来埋在 `resolveWanted` 的 where 里，提出来给 `dischargeOpen` 复用。 |
 | `instanceForOpen`（73） | 一个 want 能否被**无前提**候选兑现：遍历作用域帧收集匹配，只接受「空前提 + 实例头唯一命中」，返回候选名；歧义或没有就 Nothing（**不能**报 NoImplicit，真正多态的字典本来就该由调用方提供）。DN-028。 |
-| `dischargeOpen`（87） | 一组 want 的批量兑现：`TEnv -> [Wanted] -> m ([(HoleId, E')], [Wanted])`。跳过字面量 want、闭合目标（原路径报错更有用）、以及本边界用户声明并使用的同类型隐式参数。settle 用它。 |
-| `dischargeAndRefine`（101）/`refineFrom`（135） | closeBinding 用的合并版：**一次候选扫描**同时做无前提兑现和**实例改进**（DN-033）。`refineFrom` 对唯一候选头再补一次双向 `unify`，只有目标自由变量数严格减少且不新增变量才提交（`Container (Seq a0) a1` ⇒ a1=a0）；裸变量头/多候选/字面量 want 一律不动。两次扫描分开做会把 fib 的类型检查从 6.6s 拖到 12s（候选实例化 ×2）。 |
+| `dischargeOpen`（87） | 一组 want 的批量兑现：`TEnv -> [Wanted] -> m ([(HoleId, E')], [Wanted])`。跳过字面量 want、闭合目标、以及本边界用户声明并使用的同类型隐式参数。settle 的每轮无状态过滤用（只兑现、不提交替换）。 |
+| `solveWanteds`（DN-040）/`runWantedRounds`/`attempt` | **约束求解工作列表终态**：`SolveMode`（`CloseBoundary` 边界 / `ResolveAll` 顶层表达式）。given（`wtdBind = Just n`）保留进残差；每轮按 `wantedKey`（当前替换下）规范排序逐条分派——R1 无名闭合 `resolveWanted`；R2 开放+唯一无前提候选兑现（DN-028）；R3 开放+唯一候选头 `refineFrom` 改进（DN-033，提交算进度、留待解）；其余留残差。本轮有解出/提交（进度）→ 剩余项再入队；无进度收敛。收敛后 zonk 残差（输入顺序）。返回 `SolveResult{srSolved, srResidual, srFailed}`；失败按规范顺序。 |
+| `refineFrom`（135） | 实例改进（DN-033）：对唯一候选头再补一次双向 `unify`，只有目标自由变量数严格减少且不新增变量才提交（`Container (Seq a0) a1` ⇒ a1=a0）；裸变量头/多候选/字面量 want 一律不动。`solveWanteds` 的 R3 调它。 |
 
 ### 10.6 TypeCheck/Elaboration.hs —— 洞填充与改写（184 行）
 
@@ -623,7 +629,15 @@ V'（运行时值） + OutputEvent（Console 输出）
 | `ftv`（233）/`ftvPred/ftvS'/ftvTEnv/ftvEff` | 求各结构的自由类型变量集合（泛化时算 `sVars` 用）。 |
 | `compatible`（292） | **协变/逆变的函数子类型检查**：`act` 兼容 `expe`？函数类型时参数逆变、结果协变，同时 `checkEff`。 |
 | `applyFunction`（303） | 应用一个函数类型到参数：`TFunc a e b` 应用 `arg`（合一 a 与 arg，检查效应 e）返回 `b`；若被应用的不是函数类型报 `TypeMismatch`。 |
-| `joinTypes`（334） | 求两个类型的「连接」（if/then/else 两分支、match 多臂的结果类型合并）。相同→原样；能合一→合一结果。 |
+| `joinTypes`（x） | 求两个类型的「连接」（if/then/else 两分支、match 多臂的结果类型合并）。相同→原样；能合一→合一结果。 |
+
+**(F) α 规范键（DN-031 / DN-039，Solver.hs 文件尾）**
+| 函数 | 详解 |
+|------|------|
+| `alphaSchemeKey` | 方案的 (谓词, 类型) 首现重编号 α 键；收敛/缓存比较一律用它，不能拿裸变量编号比。自动名（`AutoImplicit`）抹掉名字。 |
+| `alphaSchemeFull` | 全字段 α 键（多含 `sDictCall`/`sEffCs`/`sInitEff`），SCC 缓存戳用（实例化也会读这些字段）。 |
+| `alphaTypeKey` / `wantedKey` | 单类型 α 规范串 / 隐式约束规范排序键（字面量 want 排最后）；`solveWanteds`/`runWantedRounds` 与完成判定等有状态迭代按它排序（顺序无关）。 |
+| `inorder`/`inorderEff`/`renPred`/`renT` | 上面的重编号工具。 |
 
 **(E) 效应声明校验、关系闭包、错误恢复**
 | 函数 | 详解 |
@@ -678,9 +692,9 @@ V'（运行时值） + OutputEvent（Console 输出）
 **(D) 绑定组检查与泛化（收尾）**
 | 函数 | 详解 |
 |------|------|
-| `inferBindingGroupWithNotes`（711） | **一组互相递归定义的检查**（`Bool` 表示是否标注模式）。核心是 `settle` 不动点循环（**fuel=64**）：反复推断定义体，直到隐式 scheme **收敛**（不再变化）。用 `nameGroups`（给洞起名）/`groupWanted`（分组）/`deferWanted`（延迟未定洞）驱动隐式解析的迭代。**带签名的 def 走另一条槽位**：类型槽用声明的单类型而不是新鲜变量，临时 scheme 量化签名变量（递归点因此每次拿到签名的一个实例 → 多态递归），并且每轮把被统一改写的变量编号**改回声明编号**（`renOf`/`canon`）——否则量化集与内容脱钩、scheme 逐轮换绑定名导致定点永不收敛（DN-027）。每组约束在定形后先过一遍 `dischargeOpen`（DN-028）：不收就会在多态递归点逐层加深，64 轮燃料烧光。 |
+| `inferBindingGroupWithNotes`（750） | **一组互相递归定义的检查**（`Bool` 表示是否标注模式）。核心是 `settle` 不动点（**燃料=64 轮 wave**，DN-039 起为 worklist）：按组内依赖维护 dirty 集，只重推 dirty def；方案 α 变化（`alphaSchemeKey` 比较）只传播给引用它的 def；被顺手特化的 clean def 也计入传播；带 implicit 的组保守全组重推。用 `nameGroups`（给洞起名）/`groupWanted`（分组）/`deferWanted`（延迟未定洞）驱动隐式解析的迭代。**带签名的 def 走另一条槽位**：类型槽用声明的单类型而不是新鲜变量，临时 scheme 量化签名变量（递归点因此每次拿到签名的一个实例 → 多态递归），并且每轮把被统一改写的变量编号**改回声明编号**（`renOf`/`canon`）——否则量化集与内容脱钩、scheme 逐轮换绑定名导致定点永不收敛（DN-027）。每组约束在定形后先过一遍 `dischargeOpen`（DN-028）。`finish` 的漂移判定按 α 归一（DN-038），漂移重跑用尽仍不干净 → 显式报 `InstanceFixpointNotConverged`。 |
 | `widenAnswer`（459） | 放宽「答案类型」（把某些具体化的东西重新打开成变量，供泛化）。 |
-| `closeBinding`（893）/`closeBindingWithOpen`（998） | **收尾/泛化**（关键）：`closeBinding = closeBindingWithOpen S.empty`。步骤：① 用 `relationClosure` 算效应变量的关联闭包；② 对结果类型做**效应变量默认化**（把仍未定的效应行变量默认成 `emptyEff`，即「假设纯」）；③ `dischargeAndRefine`（一次扫描：无前提实例就地兑现含变量约束 DN-028 + 实例改进 DN-033）+ `resolveWanted`（解剩余隐式约束）；④ `fillHoles`（填洞，`Left` 未填洞 → `EscapedImpHole`）；⑤ 把隐式参数用 **`Lambda` 包起来**（elaboration：`f {x} = body` → `f = Lambda $x -> body`）；⑥ `generalize` 泛化成 `Scheme`，填 `sDictCall/sEffCs/sInitEff`。返回 `(S', elaborated E')`。 |
+| `closeBinding`/`closeBindingWithOpen` | **收尾/泛化**（关键）：`closeBinding mono outer ty wanted body now` 先做 MR/字面量默认化，再进 `closeBindingWithOpen`。步骤：① 用 `relationClosure` 算效应变量的关联闭包；② 对结果类型做**效应变量默认化**（把仍未定的效应行变量默认成 `emptyEff`，即「假设纯」）；③ `solveWanteds CloseBoundary`（DN-040：given 保留；R1 闭合构造 / R2 无前提兑现 / R3 改进，迭代到不动点，残差已 zonk）；`srFailed` 在 badWs 检查之后报（`litWantFail`）；④ `fillHoles`（填洞，`Left` 未填洞 → `EscapedImpHole`）；⑤ 把隐式参数用 **`Lambda` 包起来**（elaboration：`f {x} = body` → `f = Lambda $x -> body`）；⑥ `generalize` 泛化成 `Scheme`，填 `sDictCall/sEffCs/sInitEff`。返回 `(S', elaborated E')`。 |
 | `declaredMono`（811） | 由签名算「声明的单类型」：显式参数逐个进箭头，**没标注的参数用新鲜变量占位且不算声明过的**（`def g x :: Int = x + 1` 收窄成 `Int` 不报错）；返回类型 + 用户写下的变量集合。签名里的未知类型构造器在这里报 `in the signature of `f``。 |
 | `openRows`（824） | 签名箭头的 effect 行：没写行 = 开一个新的行变量（否则带效果的 def 根本加不了签名），写了 `{Console}` 保持上界语义。只对签名走这条路径，`{}` 与省略同义。 |
 | `verifySignature`（838） | 签名的**兑现检查**：结束后每个声明变量必须仍是变量、两两不同、且在最终 `sVars` 里，否则 `SignatureNotMet`（按钉死/合并/外逃三种形态给 note）。少了这步就不健全——递归点是按签名实例化的。 |
@@ -714,22 +728,24 @@ V'（运行时值） + OutputEvent（Console 输出）
 3. **`buildProgramDEnv` 的 `denvEffs` 只含 Console 不含 FileIO**（Declarations.hs:77），和 `emptyDEnv`（两个都含）不一致——这是个历史遗留点，动效应相关代码时留意。
 4. **nullary 定义被 EAGER 求值**（Eval.hs SCC 行为）：`def x = do{ ...eff... }` 在绑定时就求值，不在任何 handler 内 → `UnhandledEff`。要延迟就加参数。
 5. **resume-once token 永不回收**（`rtResumeUsed`，DN-011 记录的已知限制）：不要单方面「修」它，属于设计取舍。
-6. **两趟隐式解析**（TypeCheck.hs:84）和 **settle fuel=64**（Infer.hs:417）是不动点迭代——改隐式相关逻辑要理解为什么需要多趟，别简化成单趟。
+6. **两趟隐式解析**（TypeCheck.hs:116）和 **settle fuel=64**（Infer.hs:771）是不动点迭代——改隐式相关逻辑要理解为什么需要多趟，别简化成单趟。收敛判定一律用 α 归一（`alphaSchemeKey`/`alphaSchemeFull`，Solver.hs 文件尾），别拿裸类型变量编号比（DN-038 踩过：finish 因此空跑 3 倍）；调试用 `INTERP_DEBUG_WANTS=1` 看每轮演化。**给表达式加会产生 want 的新构造时，必须同步 `TypeCheck.hasWantSource`**（SCC 缓存戳按它决定是否带上候选方案；漏了会错误复用）。约束求解规则统一在 `Implicit.solveWanteds` 的 `attempt` 里（DN-040）：加/改规则改那里，别在 closeBinding 里另起一遍；分类必须与 `deferWanted`/`declared` 对齐（具名闭合 want 不进 R1）。
 7. **`withInferRollback` 保留 nextId**（Solver.hs:388）：回滚状态但不回滚计数器，避免重号。别改成完全回滚。
 8. **TFunc 的合一顺序**（Solver.hs:107）：effParams → eff → arg → res。改这个顺序会破坏参数化效应的推断。
 9. **字段解析在类型检查期，不在解析期**（§10.9）：`$fld@`/`$upd@` marker 必须活到 `inferExprCore`；`FieldTab` 是 `Map Text [FieldInfo]`（一名多格）。改字段相关逻辑别退回解析期脱糖，否则跨 data 同名字段会重新歧义。
 10. **合成字段 ability 名带 `$` 前缀**（`$get_x`/`$set_x`）：`usedFields` 收集时必须跳过 `$`-前缀，否则跨批会 `$get_$get_x` 无限增殖。字典是现场构造的裸函数，不是 ability 记录——别试图按 ability 记录去 `match` 它。
 11. **参数标注 `(x :: T)` 在推断 body 之前 unify**（Infer `inferDeclBodyPrepared`）：顺序很关键——先钉住参数类型，body 里的字段访问才看到具体类型、走单态。别挪到 body 之后。
 12. **Spec.hs 只启用了 `OverloadedStrings`**（没有 `LambdaCase`）：写测试用 `\r -> case r of`，别用 `\case`。
-13. 测试：`cabal test`；黄金测试：`bash test/run-golden.sh`（可用 `INTERP=` 指定 exe 路径）。当前基线 **340 examples / 0 failures**。
+13. 测试：`bash test/check.sh` 一次跑齐（cabal 构建 + hspec + 金标 + bench 冒烟）；单项用 `cabal test`、`bash test/run-golden.sh`（可用 `INTERP=` 指定 exe）。当前基线 **417 examples / 0 failures**。
 14. **模式函数方程是纯解析期脱糖**（§2.6）：`def` 的模式参数与多方程在 `parseDef`/`mergePatternDefs` 里变成既有 `Match`，`Param`/`Decl`/TypeCheck/Eval 都不认「模式参数」这回事。改这块别去动 TypeCheck；`mergePatternDefs` 必须留在 `recProgram` 之后、返回 TypeCheck 之前（早于 SCC）。新鲜名 `$arg<j>` 靠 `isVarFirst` 排除 `$` 保证用户写不出——改标识符规则时留意别放开了 `$`。合并只对「至少一条模式方程」的同名组生效；全普通重名仍走 `DuplicateDef`，别顺手把它也合并了。
 15. **`deps` 必须扣参数**（§6.3 / DN-014）：`Eval.deps` 用 `freeVars body` 时要**减去 `map paramName ps`**。否则参数名与某个顶层 def 同名会形成假 SCC、把双方按单态推断（`$` 的参数 `f` 撞上顶层 `def f` 就中过招）。改依赖/SCC/泛化相关代码时留意。
 16. **Prelude 是 `.itr`**：`app/Main.hs` 的 `preludePath = "utils/prelude.itr"`、`test/Spec.hs` 的 `preludeText` 读 `.itr`；改名/移动 prelude 要同步这两处。
 17. **FileIO 原语是 `readFileRaw`/`writeFileRaw`**（DN-011）：`readFile`/`writeFile` 名字留给用户在 Prelude 里写 raising 包装；改 FileIO 要同步 `Builtin.hs`（`fileIOEffDecl`/`builtinTEnv`）、`Main.hs` host、`TypeCheck.hs` 保留名列表、`Spec.hs` 回归测试。
 18. **编辑器检查（§9.7）**：`--check-types` 的 Span 类型收集在 `Infer.inferExpr` + `TypeCheck.programCheckerCore`（`Counter`/`CProgram` 各有 span 字段）。VS Code 要 `.vsix` 官方安装（手拷目录不登记 `extensions.json`、junction 不加载）；改 exe 后扩展按文档版本缓存，需 Reload Window 或编辑刷新。
 
-19. **def 签名是「检查」不是「假设」**（§3.1/DN-027）：`settle` 里给签名 def 的临时 scheme 带量化变量，递归点因此按签名实例化；但绑定前必须过 `verifySignature`（声明变量没被钉死、没被合并、且进了 `sVars`）。只把签名塞进环境当公理会不健全。签名箭头的空 effect 行由 `openRows` 开成行变量——这等于「省略即未知」，所以想要「纯」目前没有写法；加 `forall`/`=>` 之前先想想隐式参数 `{ m :: C }` 已经覆盖了语境标注的需求。
+19. **def 签名是「检查」不是「假设」**（§3.1/DN-027）：`settle` 里给签名 def 的临时 scheme 带量化变量，递归点因此按签名实例化；但绑定前必须过 `verifySignature`（声明变量没被钉死、没被合并、且进了 `sVars`）。只把签名塞进环境当公理会不健全。签名箭头的空 effect 行由 `openRows` 开成行变量——这等于「省略即未知」，所以想要「纯」目前没有写法；加 `forall`/`=>` 之前先想想隐式参数 `{ m :: C }` 已经覆盖了语境标注的需求。**签名声明变量是 rigid（DN-041）**：默认化（`defaultFlexSeeds`/`flexCheckChecked`）与 `flexExcl` 都要豁免它们（否则无参签名 def 的 `Num a` 会先被 MR 默认成 Int 再报 SignatureNotMet），但仍要量化进 `sVars`；改默认化相关代码时把 `declVars` 一路带上（`closeBinding`/`closeBindingWithOpen` 的 `rigid` 参数），别只传 `ftvTEnv outer`。
 20. **隐式兑现的扫描放在边界，不要放到 `inferExpr` 每个节点后面**（DN-028）：`dischargeOpen` 要把候选 scheme 实例化再单向匹配，逐节点跑一次 bench alloc 就 +10~34%（float-sum 3086→4129 MB）；正确位置是 `settle` 每组约束定形后 + `closeBindingWithOpen` 分区前，每个 def 每轮一次。也别把这条规则推广到有前提的候选或有歧义的候选——那是静默选错字典。
+
+21. **MR 默认化只给真正的无参值绑定**（DN-042）：`monoOf` = `null ps && not (isLambdaBody b)`；`inferLet` 非递归分支按 `isLambdaBody rhs` 定 mono，`StrictLet` 的 lambda 分支 `mono=False`。lambda 体绑定（`let f = lambda …`、`def f = lambda …`、do 绑定）视同有参 def 泛化；改绑定边界时别把 `mono` 写死成 `True`。
 
 ---
 

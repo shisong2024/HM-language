@@ -1,0 +1,594 @@
+diff --git a/app/Main.hs b/app/Main.hs
+index 702e058..a515e2a 100644
+--- a/app/Main.hs
++++ b/app/Main.hs
+@@ -26,7 +26,7 @@ import Control.Monad.Except (runExceptT)
+ import Control.Monad.State (runState, StateT (runStateT))
+ import Control.Exception (try, IOException, SomeException, catch)
+ 
+-import System.IO (stdout, hFlush, isEOF, hSetBuffering, BufferMode (LineBuffering))
++import System.IO (stderr, stdout, hFlush, isEOF, hSetBuffering, BufferMode (LineBuffering))
+ import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
+ import System.IO.Unsafe (unsafePerformIO)
+ import Data.Time.Clock (UTCTime)
+@@ -46,7 +46,12 @@ main :: IO ()
+ main = do
+     setLocaleEncoding utf8
+     args <- getArgs
+-    base <- withPrelude initSession
++    let mode = case args of
++            ["--check-types", _] -> CheckOnly
++            ["--check-json", _]  -> CheckOnly
++            ["--check-server"]   -> CheckOnly
++            _                    -> Execute
++    base <- withPrelude mode initSession
+     case args of
+         ["--check-types", path] -> do
+             writeIORef moduleMemoOn True
+@@ -90,7 +95,7 @@ runFile base path = do
+     -- DN-039：单次脚本运行是短命进程，模块缓存只在本次进程内生效（进程退出即弃），
+     -- 同一条 import 链上重复出现的模块只编译一次（Entry 仍带 mtime+size 校验）。
+     writeIORef moduleMemoOn True
+-    (_, ok) <- loadScript True base base path
++    (_, ok) <- loadScript Execute True base base path
+     unless ok $ exitWith (ExitFailure 1)
+ 
+ -- ============================================================
+@@ -107,6 +112,7 @@ data MemoEntry = MemoEntry
+     , meSize  :: Integer
+     , meDeps  :: [FilePath]          -- 直接依赖的规范路径（递归校验）
+     , meRef   :: ModuleRef
++    , meMode  :: LoadMode
+     , meView  :: Session
+     }
+ 
+@@ -275,7 +281,7 @@ loadImportsBestEffort base dir = go base []
+             Right (disp, resolved) -> case checkImportTarget s d resolved of
+                 Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
+                 Right () -> do
+-                    r <- loadModule False base [] (importAlias d) disp resolved
++                    r <- loadModule CheckOnly False base [] (importAlias d) disp resolved
+                     case r of
+                         Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
+                         Right (ref, view) -> case applyLoaded True d s ref view of
+@@ -453,6 +459,60 @@ jsonEscape = T.concatMap esc
+     esc c    = T.singleton c
+ 
+ -- 批处理：类型检查 + 求值 + 提交。事务性由调用方保证（失败返回输入 session）。
++-- 检查模式连 Prelude 和传递依赖也只安装静态信息。loud 仅控制运行时回显。
++data LoadMode = CheckOnly | Execute deriving Eq
++
++report :: LoadMode -> Text -> IO ()
++report CheckOnly = TIO.hPutStrLn stderr
++report Execute = TIO.putStrLn
++
++loadBatch :: LoadMode -> Bool -> Session -> Text -> [(Int, Statement)] -> [(Int, Text)] -> IO (Session, Bool)
++loadBatch Execute = execBatch
++loadBatch CheckOnly = \_ ss src lprs _ -> case checkBatch ss src lprs of
++    Left msg -> report CheckOnly msg >> pure (ss, False)
++    Right s -> pure (s, True)
++
++checkBatch :: Session -> Text -> [(Int, Statement)] -> Either Text Session
++checkBatch ss src lprs = do
++    (syns, prs) <- expandProgram (sSyns ss)
++        (map (renameTypeRefStmt (sBare ss) . resolveAliasStmt (sessionAliasMap ss) . snd) lprs)
++    let denv = mergeDEnv (buildProgramDEnv prs) (sDEnv ss)
++        (result, n) = inferBatch ss prs
++        failAt = Left . prettyTypeErrorWith (sBatch ss) src
++        validate (TyDefFailed e) = failAt e
++        validate (TyExpr (Left e)) = failAt e
++        validate (TyDefSkipped _) = Left "skipped definition"
++        validate _ = Right ()
++    case result of
++        Left e -> failAt e
++        Right checked -> do
++            mapM_ validate (cTypes checked)
++            pure (installTypes syns prs denv checked n ss)
++
++inferBatch :: Session -> Program -> (Either (Located TypeError) CProgram, Counter)
++inferBatch ss prs = runState
++    (runExceptT (runReaderT (programChecker (sTEnv ss) (sImp ss) prs) (sDEnv ss))) (sNext ss)
++
++installTypes :: SynTable -> Program -> DEnv -> CProgram -> Counter -> Session -> Session
++installTypes pendingSyns prs denv checked n ss = ss
++    { sTEnv   = foldr M.delete (M.union nTEnv (sTEnv ss)) stale
++    , sEnv    = foldr M.delete (sEnv ss) stale
++    , sNext   = n
++    , sDEnv   = denv
++    , sFields = M.filter (not . null)
++          . M.map (filter (\fi -> fiCtor fi `notElem` stale))
++          $ sFields ss
++    , sImp    = newImp <> filter (`notElem` newImp) (sImp ss)
++    , sSyns   = pendingSyns
++    }
++  where
++    tps = cTypes checked
++    nTEnv = cTEnv checked
++    newCs = concatMap (map fst . dCtors) (dataDeclsOf prs)
++    stale = [c | d <- dataDeclsOf prs, Just cs <- [M.lookup (dName d) (denvDatas (sDEnv ss))]
++        , c <- cs, c `notElem` newCs]
++    newImp = [nm | (i, st) <- zip [0..] prs, StmtImp (Def nm _ _ _) <- [st], Just (TyDef _ _) <- [M.lookup i tps]]
++
+ execBatch :: Bool -> Session -> Text -> [(Int, Statement)] -> [(Int, Text)] -> IO (Session, Bool)
+ execBatch loud ss src lprs perr =
+     case expandProgram (sSyns ss)
+@@ -465,7 +525,7 @@ execBatch' :: SynTable -> Bool -> Session -> Text -> [(Int, Statement)] -> [(Int
+ execBatch' pendingSyns loud ss src lprs perr = do
+     let prs = map snd lprs
+         denv = mergeDEnv (buildProgramDEnv prs) (sDEnv ss)
+-        (tsRes, n) = runState (runExceptT (runReaderT (programChecker (sTEnv ss) (sImp ss) prs) (sDEnv ss))) (sNext ss)
++        (tsRes, n) = inferBatch ss prs
+         defBad = \case
+             TyDefFailed _ -> True
+             TyDefSkipped _ -> True
+@@ -485,8 +545,7 @@ execBatch' pendingSyns loud ss src lprs perr = do
+                     ) [e | TyDefFailed e <- M.elems tps]
+                 return (ss { sNext = n}, False)
+             else do
+-                let nTEnv = cTEnv checked
+-                    (resNext, resUsed) = sResume ss
++                let (resNext, resUsed) = sResume ss
+                     initialRuntime = emptyRuntime { rtResumeNext = resNext, rtResumeUsed = resUsed }
+                     host "FileIO" "readFileRaw" (VStr path) = do
+                         result <- liftIO (try (TIO.readFile (T.unpack path)) :: IO (Either IOException Text))
+@@ -506,23 +565,9 @@ execBatch' pendingSyns loud ss src lprs perr = do
+                         return (logged, False)
+                     Right (env', vals) -> do
+                         when loud $ printBatch (sBatch ss) src lprs tps vals perr
+-                        let newCs = concatMap (map fst . dCtors) (dataDeclsOf prs)
+-                            stale = [c | d <- dataDeclsOf prs, Just cs <- [M.lookup (dName d) (denvDatas (sDEnv ss))]
+-                                , c <- cs, c `notElem` newCs]
+-                            newImp = [nm | (i, st) <- zip [0..] prs, StmtImp (Def nm _ _ _) <- [st], Just (TyDef _ _) <- [M.lookup i tps]]
+-                            ok   = not (any isLeft (M.elems vals))
++                        let ok   = not (any isLeft (M.elems vals))
+                                 && not (any (\case TyExpr (Left _) -> True; _ -> False) (M.elems tps))
+-                        return (logged
+-                            { sTEnv   = foldr M.delete (M.union nTEnv (sTEnv ss)) stale
+-                            , sEnv    = foldr M.delete env' stale
+-                            , sNext   = n
+-                            , sDEnv   = denv
+-                            , sFields = M.filter (not . null)
+-                                  . M.map (filter (\fi -> fiCtor fi `notElem` stale))
+-                                  $ sFields ss
+-                            , sImp    = newImp <> filter (`notElem` newImp) (sImp ss)
+-                            , sSyns   = pendingSyns
+-                            }, ok)
++                        return (installTypes pendingSyns prs denv checked n (logged { sEnv = env' }), ok)
+ 
+ doTypeOf :: Session -> Text -> IO Session
+ doTypeOf s e = case runWith (Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)) (T.dropWhileEnd (== ';') (T.strip e)) of
+@@ -558,30 +603,30 @@ doTypeOf s e = case runWith (Tabs (sFixities s) (sFields s) (sessionAliasMap s)
+ -- ============================================================
+ 
+ loadFile :: Session -> Session -> FilePath -> IO Session
+-loadFile base s path = fst <$> loadScript False base s path
++loadFile base s path = fst <$> loadScript Execute False base s path
+ 
+-loadScript :: Bool -> Session -> Session -> FilePath -> IO (Session, Bool)
+-loadScript loud base s0 path = do
++loadScript :: LoadMode -> Bool -> Session -> Session -> FilePath -> IO (Session, Bool)
++loadScript mode loud base s0 path = do
+     src <- readFileSafe path
+     case src of
+         Left msg -> do
+-            TIO.putStrLn ("Cannot read " <> T.pack path <> " : " <> msg <> ".")
++            report mode ("Cannot read " <> T.pack path <> " : " <> msg <> ".")
+             return (s0, False)
+         Right content -> do
+             let dir = dirOf path
+             case traverse (parseImportLineText path) (importLines content) of
+-                Left err -> TIO.putStrLn err >> return (s0, False)
++                Left err -> report mode err >> return (s0, False)
+                 Right imps -> do
+                     (s1, ok1) <- foldM (loadOne dir) (s0, True) imps
+                     if not ok1 then return (s1, False) else do
+                         let body = stripModuleHeader (blanckImportLines content)
+                         case runProgWithAt path (Tabs (sFixities s1) (sFields s1) (sessionAliasMap s1) (sBare s1)) body of
+-                            Left perr -> TIO.putStrLn ("Parse Error:\n" <> perr) >> return (s1, False)
++                            Left perr -> report mode ("Parse Error:\n" <> perr) >> return (s1, False)
+                             Right (_tb, lprs)
+                                 | Just (_, msg) <- checkBareClash imps (map snd lprs) ->
+-                                    TIO.putStrLn ("Import Error: " <> msg) >> return (s1, False)
++                                    report mode ("Import Error: " <> msg) >> return (s1, False)
+                             Right (tb, lprs) -> do
+-                                (s2, ok2) <- execBatch loud
++                                (s2, ok2) <- loadBatch mode loud
+                                     (s1 { sFixities = tbFix tb, sFields = tbFld tb, sBatch = T.pack path })
+                                     body lprs []
+                                 return (s2, ok2)
+@@ -590,15 +635,15 @@ loadScript loud base s0 path = do
+     loadOne dir (s, _) d = do
+         rr <- resolveImportDecl dir d
+         case rr of
+-            Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
++            Left err -> report mode ("Import Error: " <> err) >> return (s, False)
+             Right (disp, resolved) -> case checkImportTarget s d resolved of
+-                Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
++                Left err -> report mode ("Import Error: " <> err) >> return (s, False)
+                 Right () -> do
+-                    r <- loadModule loud base [] (importAlias d) disp resolved
++                    r <- loadModule mode loud base [] (importAlias d) disp resolved
+                     case r of
+-                        Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
++                        Left err -> report mode ("Import Error: " <> err) >> return (s, False)
+                         Right (ref, view) -> case applyLoaded True d s ref view of
+-                            Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
++                            Left err -> report mode ("Import Error: " <> err) >> return (s, False)
+                             Right s' -> return (s', True)
+ 
+ -- ============================================================
+@@ -607,8 +652,8 @@ loadScript loud base s0 path = do
+ 
+ -- | 加载一个模块。base 是 Prelude/builtins 视图（不含调用者定义）。
+ -- 返回 (模块引用, 只含导出的会话视图)。
+-loadModule :: Bool -> Session -> [FilePath] -> Text -> FilePath -> FilePath -> IO (Either Text (ModuleRef, Session))
+-loadModule loud base stack alias display resolved = do
++loadModule :: LoadMode -> Bool -> Session -> [FilePath] -> Text -> FilePath -> FilePath -> IO (Either Text (ModuleRef, Session))
++loadModule mode loud base stack alias display resolved = do
+     on <- readIORef moduleMemoOn
+     hit <- if on then do
+                 memo <- readIORef moduleMemo
+@@ -616,7 +661,7 @@ loadModule loud base stack alias display resolved = do
+                     Nothing -> return Nothing
+                     Just e  -> do
+                         ok <- memoValid memo S.empty key
+-                        return (if ok then Just e else Nothing)
++                        return (if ok && meMode e == mode then Just e else Nothing)
+            else return Nothing
+     case hit of
+         Just e -> return (Right (meRef e, meView e))
+@@ -644,7 +689,7 @@ loadModule loud base stack alias display resolved = do
+                                 case rr of
+                                     Left err -> return (Left err)
+                                     Right (d2, rp) ->
+-                                        loadModule loud base (key : stack) (importAlias d) d2 rp) imps
++                                        loadModule mode loud base (key : stack) (importAlias d) d2 rp) imps
+                 case sequence depResults of
+                     Left err -> return (Left err)
+                     Right views
+@@ -678,10 +723,15 @@ loadModule loud base stack alias display resolved = do
+                         (env { sFixities = tbFix tb
+                              , sFields   = tbFld tb
+                              , sBatch    = T.pack disp })
+-                (modS, ok) <- execBatch loud env1 body (zip (map fst lprs) prs) []
+-                if not ok
+-                    then return $ Left ("module " <> T.pack disp <> " did not type check")
+-                    else do
++                let located = zip (map fst lprs) prs
++                result <- case mode of
++                    CheckOnly -> pure (checkBatch env1 body located)
++                    Execute -> do
++                        (modS, ok) <- execBatch loud env1 body located []
++                        pure $ if ok then Right modS else Left "did not type check"
++                case result of
++                    Left msg -> return $ Left ("module " <> T.pack disp <> ": " <> msg)
++                    Right modS -> do
+                         let ex0 = moduleExports modS prs
+                         exR <- case mh of
+                             Just (_, Just keep) -> return $ case validateExports mname ex0 keep of
+@@ -700,7 +750,7 @@ loadModule loud base stack alias display resolved = do
+                                         Nothing -> return ()
+                                         Just (t, sz) -> modifyIORef' moduleMemo
+                                             (M.insert key (MemoEntry t sz
+-                                                [mrCanonical r0 | (r0, _) <- views] ref vw))
++                                                [mrCanonical r0 | (r0, _) <- views] ref mode vw))
+                                 return $ Right (ref, vw)
+     -- 同一个规范名被两个不同文件声明：合并视图会静默串味，直接报错。
+     canonClashes views =
+@@ -983,7 +1033,7 @@ doImport base s t = case parseImportLineText "<repl>" t of
+         case checkImportTarget target d rp of
+             Left err -> TIO.putStrLn ("Import Error: " <> err) >> return target
+             Right () -> do
+-                r <- loadModule False b [] al disp rp
++                r <- loadModule Execute False b [] al disp rp
+                 case r of
+                     Left err -> TIO.putStrLn ("Import Error: " <> err) >> return target
+                     Right (ref, view) -> case applyLoaded True d target ref view of
+@@ -997,7 +1047,7 @@ reloadAll base s = do
+     foldM step cleared refs
+   where
+     step acc (a, ref) = do
+-        r <- loadModule False base [] a (mrPath ref) (mrCanonical ref)
++        r <- loadModule Execute False base [] a (mrPath ref) (mrCanonical ref)
+         case r of
+             Left err -> TIO.putStrLn ("Reload Error: " <> err) >> return acc
+             Right (ref', view) -> case applyView True False acc ref' view of
+@@ -1326,16 +1376,16 @@ help = mapM_ TIO.putStrLn
+ preludePath :: FilePath
+ preludePath = "utils/prelude.itr"
+ 
+-withPrelude :: Session -> IO Session
+-withPrelude s = do
++withPrelude :: LoadMode -> Session -> IO Session
++withPrelude mode s = do
+     r <- readFileSafe preludePath
+     case r of
+         Left msg -> do
+-            TIO.putStrLn ("warning: cannot read " <> T.pack preludePath <> " ("
++            report mode ("warning: cannot read " <> T.pack preludePath <> " ("
+                 <> msg <> "); continuing without Prelude")
+             return s
+         Right tx -> do
+-            (s', _) <- loadScript False s s preludePath
++            (s', _) <- loadScript mode False s s preludePath
+             case runProgWith (Tabs (sFixities s') (sFields s') (sessionAliasMap s') (sBare s')) (blanckImportLines tx) of
+                 Left _ -> return s'
+                 Right (tb, lprs) ->
+diff --git a/bench/run.sh b/bench/run.sh
+index 4e30373..cb2b681 100644
+--- a/bench/run.sh
++++ b/bench/run.sh
+@@ -33,8 +33,9 @@ if [ -z "$EXE" ] || [ ! -x "$EXE" ]; then
+ fi
+ 
+ RUNS="${RUNS:-1}"
+-mkdir -p bench/data bench/out
+-[ -f bench/data/sales-big.csv ] || bash bench/gen-csv.sh
++[[ "$RUNS" =~ ^[1-9][0-9]*$ ]] || { echo "RUNS must be positive" >&2; exit 2; }
++mkdir -p bench/data bench/out || exit 2
++[ -f bench/data/sales-big.csv ] || bash bench/gen-csv.sh || exit 2
+ 
+ # RTS 统计是否可用（-rtsopts）：空输入进 REPL，读完 EOF 立即退出。
+ printf '' | "$EXE" +RTS -s >/dev/null 2>&1 && rts_ok=1 || rts_ok=0
+@@ -50,48 +51,61 @@ alloc_mb () {
+ }
+ 
+ RESULTS=""
++failed=0
++raw=bench/out/runs.tsv
++printf 'bench\trun\tms\talloc_MiB\texit\tcheck\n' > "$raw" || exit 2
+ run_one () {
+-    local name=$1 file=$2 pattern=$3
+-    local best="" out="" ms r t0 t1
++    local name=$1 file=$2 expected=$3
++    local best="" best_mb="-" out ms r t0 t1 rc status mb ok=ok
++    local -a args=("$file")
++    if [ "$rts_ok" -eq 1 ]; then args+=(+RTS -s); fi
+     for ((r = 1; r <= RUNS; r++)); do
+-        if [ "$rts_ok" -eq 1 ]; then
+-            t0=$(date +%s%N)
+-            out=$( { timeout 300 "$EXE" "$file" +RTS -s < /dev/null 2>&1 || true; } | tr -d '\r' )
+-            t1=$(date +%s%N)
+-        else
+-            t0=$(date +%s%N)
+-            out=$( { timeout 300 "$EXE" "$file" < /dev/null 2>&1 || true; } | tr -d '\r' )
+-            t1=$(date +%s%N)
++        if [ "$name" = pipeline ]; then
++            # Clear the generated artifact before each attempt to reject stale results.
++            : > bench/out/summary.csv || exit 2
+         fi
++        t0=$(date +%s%N)
++        out=$(timeout 300 "$EXE" "${args[@]}" < /dev/null 2>&1)
++        rc=$?
++        t1=$(date +%s%N)
+         ms=$(( (t1 - t0) / 1000000 ))
+-        printf '    %-10s run %d: %6d ms\n' "$name" "$r" "$ms"
+-        if [ -z "$best" ] || [ "$ms" -lt "$best" ]; then best=$ms; fi
++        out=${out//$'\r'/}
++        status=ok
++        mb=-
++        if [ "$rts_ok" -eq 1 ]; then mb=$(alloc_mb "$out"); fi
++        if [ "$rc" -ne 0 ] || ! grep -Fxq "$expected" <<<"$out"; then
++            status=FAIL
++        elif [ "$name" = pipeline ]; then
++            tr -d '\r' < bench/out/summary.csv | diff -u bench/summary.expected.csv - || status=FAIL
++        fi
++        printf '%s\t%d\t%d\t%s\t%d\t%s\n' "$name" "$r" "$ms" "$mb" "$rc" "$status" | tee -a "$raw" || exit 2
++        if [ "$status" = FAIL ]; then
++            failed=1
++            ok=FAIL
++            printf '%s\n' "$out" >&2
++        elif [ -z "$best" ] || [ "$ms" -lt "$best" ]; then
++            best=$ms
++            best_mb=$mb
++        fi
+     done
+-    local ok="ok" mb="-"
+-    printf '%s\n' "$out" | grep -Eq "$pattern" || ok="FAIL"
+-    [ "$rts_ok" -eq 1 ] && mb=$(alloc_mb "$out")
+-    RESULTS="${RESULTS}${name}\t${best}\t${mb}\t${ok}\n"
+-    printf '  %-10s best %6d ms   alloc %s MB   %s\n\n' "$name" "$best" "$mb" "$ok"
++    RESULTS="${RESULTS}${name}\t${best:--}\t${best_mb}\t${ok}\n"
+ }
+ 
+ echo "解释器：$EXE"
+ echo "RUNS=$RUNS  RTS=$rts_ok"
+-echo
+-
+-run_one fib        bench/fib.itr        '^fib\(27\) = 196418$'
+-run_one float-sum  bench/float-sum.itr  '^h\(4000\) = '
+-run_one list-ops   bench/list-ops.itr   'len=1000$'
+-run_one pipeline   bench/pipeline.itr   '^pipeline: rows=1976 groups=4$'
++run_one fib        bench/fib.itr        'fib(27) = 196418'
++run_one float-sum  bench/float-sum.itr  'h(4000) = 8.871390299795198'
++run_one list-ops   bench/list-ops.itr   'sorted-head = [0,1,2] len=1000'
++run_one pipeline   bench/pipeline.itr   'pipeline: rows=1976 groups=4'
+ 
+ {
+     echo "# interp bench $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+     echo "# exe: $EXE"
+     echo "# runs: $RUNS (best)"
+-    printf 'bench\tbest_ms\talloc_mb\tcheck\n'
++    printf 'bench\tbest_ms\talloc_MiB\tcheck\n'
+     printf '%b' "$RESULTS"
+-} > bench/results-latest.txt
++} > bench/results-latest.txt || exit 2
+ 
+ echo "已写入 bench/results-latest.txt"
+ 
+-printf '%b' "$RESULTS" | grep -q 'FAIL' && exit 1
+-exit 0
+\ No newline at end of file
++exit "$failed"
+diff --git a/bench/summary.expected.csv b/bench/summary.expected.csv
+new file mode 100644
+index 0000000..d697d2b
+--- /dev/null
++++ b/bench/summary.expected.csv
+@@ -0,0 +1,5 @@
++region,orders,revenue,price_sum,avg_price
++north,495,124050,41569.5,83.97878787878788
++west,495,123495,41567.54999999999,83.97484848484847
++east,491,122660,41123.399999999994,83.75437881873727
++south,495,124105,41371.450000000004,83.57868686868687
+diff --git a/test/bench-guard.sh b/test/bench-guard.sh
+new file mode 100644
+index 0000000..c293a50
+--- /dev/null
++++ b/test/bench-guard.sh
+@@ -0,0 +1,42 @@
++#!/usr/bin/env bash
++# Deliberately fail only the first round. A successful retry cannot mask it.
++set -euo pipefail
++cd "$(dirname "$0")/.."
++tmp=$(mktemp -d)
++trap 'rm -rf "$tmp"' EXIT
++mkdir -p "$tmp/bench/data"
++cp bench/{run.sh,summary.expected.csv} "$tmp/bench/"
++cd "$tmp"
++touch bench/data/sales-big.csv
++cat > mock <<'MOCK'
++#!/usr/bin/env bash
++case "$1" in
++  +RTS) exit 0 ;;
++  bench/fib.itr) echo 'fib(27) = 196418'
++    if [ ! -f fib ]; then touch fib; exit 7; fi ;;
++  bench/float-sum.itr)
++    if [ ! -f float ]; then touch float; echo 'h(4000) = 0'
++    else echo 'h(4000) = 8.871390299795198'; fi ;;
++  bench/list-ops.itr)
++    if [ ! -f list ]; then touch list; echo 'sorted-head = [2,1,0] len=1000'
++    else echo 'sorted-head = [0,1,2] len=1000'; fi ;;
++  bench/pipeline.itr)
++    echo 'pipeline: rows=1976 groups=4'
++    if [ ! -f csv ]; then touch csv
++    else cp bench/summary.expected.csv bench/out/summary.csv; fi ;;
++esac
++echo '  1,048,576 bytes allocated in the heap'
++MOCK
++chmod +x mock
++mkdir -p bench/out
++cp bench/summary.expected.csv bench/out/summary.csv
++rc=0
++INTERP="$PWD/mock" RUNS=2 bash bench/run.sh >log 2>&1 || rc=$?
++[[ $rc == 1 ]]
++awk 'NR>1 {
++  if ($2==1 && $6=="FAIL") bad++
++  if ($2==2 && $6=="ok" && $4==1) good++
++  if ($1=="fib" && $2==1 && $5==7) code++
++} END {exit !(bad==4 && good==4 && code==1)}' bench/out/runs.tsv
++[[ $(grep -c 'FAIL$' bench/results-latest.txt) == 4 ]]
++echo 'PASS: exit status, wrong float, wrong ordering, stale CSV, failed first round'
+diff --git a/test/check-isolation.py b/test/check-isolation.py
+new file mode 100644
+index 0000000..44383ab
+--- /dev/null
++++ b/test/check-isolation.py
+@@ -0,0 +1,54 @@
++"""Run with python3 test/check-isolation.py PATH_TO_INTERP from the repo root."""
++import json
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++
++exe = Path(sys.argv[1]).resolve(strict=True)
++prelude = Path("utils/prelude.itr").read_bytes()
++
++
++def run(*args, stdin=""):
++    return subprocess.run([exe, *args], input=stdin, text=True, encoding="utf-8",
++                          capture_output=True, cwd=root, timeout=40, check=True).stdout
++
++
++def clean(output, count):
++    assert not marker.exists(), "checker performed FileIO"
++    assert "RAN" not in output, output[:120]
++    lines = output.splitlines()
++    assert len(lines) == count, [line[:100] for line in lines]
++    return [json.loads(line) for line in lines]
++
++
++def good(doc):
++    assert not doc["diagnostics"], doc["diagnostics"]
++    assert any(t["t"] == "Int" for t in doc["types"]), doc["types"]
++
++
++with tempfile.TemporaryDirectory(dir=".") as tmp:
++    root = Path(tmp).resolve()
++    (root / "utils").mkdir()
++    (root / "utils/prelude.itr").write_bytes(prelude + b'\nputStrLn "PRELUDE_RAN";\n')
++    marker = root / "marker.txt"
++    (root / "Leaf.itr").write_text('''module Leaf;
++putStrLn "LEAF_RAN";
++writeFileRaw ("marker.txt", "ok");
++def x = 42;
++''')
++    (root / "Mid.itr").write_text('module Mid;\nimport "Leaf.itr" as L;\ndef y = L.x;\n')
++    (root / "Main.itr").write_text('import "Mid.itr" as M;\nM.y;\n')
++    (root / "Direct.itr").write_text('import "Leaf.itr" as L;\nL.x;\n')
++    (root / "Bad.itr").write_text('module Bad;\ndef x = missingValue;\n')
++    (root / "Error.itr").write_text('import "Bad.itr" as B;\nB.x;\n')
++    for flag, file in [("--check-types", "Direct.itr"), ("--check-json", "Main.itr")]:
++        good(clean(run(flag, file), 1)[0])
++    docs = clean(run("--check-server", stdin="Main.itr\nMain.itr\nError.itr\nDirect.itr\n"), 4)
++    for i in (0, 1, 3):
++        good(docs[i])
++    assert "missingValue" in str(docs[2]["diagnostics"]), docs[2]["diagnostics"]
++    output = run("Main.itr")
++    assert "PRELUDE_RAN" in output and "LEAF_RAN" in output, output[:200]
++    assert marker.read_text() == "ok"
++print("PASS: static imports, Prelude, server cache, diagnostics, execution control")
+diff --git a/test/check.sh b/test/check.sh
+index 5c8c48f..f29a196 100644
+--- a/test/check.sh
++++ b/test/check.sh
+@@ -9,7 +9,7 @@
+ #   * hspec 用 cabal 编出来的 -O2 程序跑（run-spec.sh 的 -O0 版本快编慢跑，
+ #     只适合临时验证补丁）。
+ #   * bench 用 RUNS=1 冒烟：只为拦住输出校验失败，成绩以 bench/run.sh 为准。
+-#   * 任一步失败不中断后续步骤（尽量一次暴露全部回归），最后汇总退出码。
++#   * 构建通过后，测试失败不中断后续步骤（尽量一次暴露全部回归），最后汇总退出码。
+ #
+ set -uo pipefail
+ 
+@@ -28,17 +28,37 @@ step () {
+     fi
+ }
+ 
+-step "build (cabal, -O2)" cabal build all test:interp-test
++# WSL 调用 Windows Cabal 时，list-bin 返回 Windows 绝对路径。
++cabal_bin=${CABAL:-cabal}
++resolve_bin () {
++    local path
++    path=$("$cabal_bin" list-bin "$1") || return 1
++    path=${path%$'\r'}
++    if [ ! -x "$path" ] && command -v wslpath >/dev/null; then
++        path=$(wslpath -u "$path") || return 1
++    fi
++    [ -x "$path" ] || return 1
++    printf '%s' "$path"
++}
++step "build (cabal, -O2)" "$cabal_bin" build all test:interp-test
++if [ "$fail" -ne 0 ]; then
++    echo "构建失败，停止以免误测旧产物" >&2
++    exit 2
++fi
+ 
+-TEST_EXE=$(cabal list-bin test:interp-test 2>/dev/null)
++TEST_EXE=$(resolve_bin test:interp-test)
++INTERP=$(resolve_bin exe:interp) || exit 2
++export INTERP
+ if [ -z "$TEST_EXE" ] || [ ! -x "$TEST_EXE" ]; then
+     echo "找不到 hspec 可执行文件（cabal list-bin test:interp-test）" >&2
+     exit 2
+ fi
+ step "hspec" "$TEST_EXE" --seed 42
+ 
++step "check isolation" python3 test/check-isolation.py "$INTERP"
+ step "golden" bash test/run-golden.sh
+ 
++step "bench guard" bash test/bench-guard.sh
+ step "bench (RUNS=1 smoke)" env RUNS=1 bash bench/run.sh
+ 
+ echo

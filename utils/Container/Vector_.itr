@@ -1,0 +1,34 @@
+module Container.Vector_
+
+--  TODO
+import Container.Abilities (Container, fromList, toList, Sized, size) unqualified;
+import Math.Nat (Z, S, KnownNat, natVal, Proxy) unqualified;
+
+data Vector n a = Vector { vec :: [a] };
+
+def replicate c :: Vector n a = Vector (Prelude.replicate (natVal (Proxy :: Proxy n)) c);
+def _fromList l :: Vector n a = if length l == natVal (Proxy :: Proxy n) then Vector l else impossible "vector: length error";
+
+def mkVec = _fromList;
+def _toList (Vector l) = l;
+
+implicit def containerVec = Container {
+    fromList' = _fromList,
+    toList' = _toList
+} :: Container (Vector n a) a;
+
+implicit def sizedVec = Sized {
+    size' = lambda _ -> natVal (Proxy :: Proxy n)
+} :: Sized (Vector n a);
+
+def _invec f (v :: Vector n a) = f v.vec;
+def index i = _invec (Prelude.index i);
+def foldr f z = _invec (Prelude.foldr f z);
+def foldl f z = _invec (Prelude.foldl f z);
+def sum (v :: Vector n a) :: a = _invec Prelude.sum v;
+def elem e = _invec (Prelude.elem e);
+def findMaybe a = _invec (Prelude.findMaybe a);
+
+def _mapvec f (v :: Vector n a) :: Vector n b = Vector (f v.vec);
+def map f = _mapvec (Prelude.map f);
+def filter f = _mapvec (Prelude.filter f);

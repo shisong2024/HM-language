@@ -1,0 +1,10 @@
+-- 探针 2：GADT 的经典用例 —— 按类型索引的表达式 + 求值器返回 index 类型。
+-- 预期：构造子的 scheme 都是统一的 `Expr a0`，各 arm 无法细化 t，报 Type mismatch。
+data Expr t = LitI Int | LitB Bool | Add (Expr Int) (Expr Int) | If (Expr Bool) (Expr t) (Expr t);
+
+def eval (e :: Expr t) :: t = match e with
+      LitI i -> i
+    | LitB b -> b
+    | Add a b -> eval a + eval b
+    | If c x y -> if eval c then eval x else eval y
+    ;

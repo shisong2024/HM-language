@@ -1,0 +1,12 @@
+-- 探针 1：phantom index 今天能写、能标注，但构造子不细化 index —— 静态安全不存在。
+-- 预期：类型检查全过；`def bad = vhead VNil;` 在求值期落到 impossible 分支。
+data Z = Z;
+data S n = S n;
+data Vec a n = VNil | VCons a (Vec a n);
+
+def vhead (v :: Vec a (S n)) = match v with
+      VNil -> impossible "empty"
+    | VCons x xs -> x
+    ;
+
+def bad = vhead VNil;

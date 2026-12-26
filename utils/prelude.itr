@@ -153,7 +153,7 @@ def any l = match l with [] -> false | x: xs -> if x then true else any xs;
 def all l = match l with [] -> true | x: xs -> if not x then false else all xs;
 
 def has f l = any (map f l);
-def index n l = if n < 0 then None else match l with [] -> None | x: xs -> if n == 0 then Just x else index (n - 1) xs;
+def index (n :: Int) l = if n < 0 then None else match l with [] -> None | x: xs -> if n == 0 then Just x else index (n - 1) xs;
 def findMaybe = let _find = lambda n a l -> match l with [] -> None | x: xs -> if x == a then Just n else _find (n + 1) a xs in _find 0;
 
 def reverse l = match l with [] -> [] | x: xs -> snoc x (reverse xs);
@@ -167,13 +167,13 @@ def unzip l = match l with [] -> ([], []) | (x, y): rs -> let res = unzip rs in 
 def range' a b = if a >= b then [] else a: range' (a + 1) b;
 def range = range' 0;
 
-def length l = match l with [] -> 0 | x: xs -> 1 + length xs;
+def length l :: Int = match l with [] -> 0 | x: xs -> 1 + length xs;
 
 def concat l = foldr append [] l;
 def concatMap f l = foldr (lambda x acc -> append (f x) acc) [] l;
 
-def take n l = if n <= 0 then [] else match l with [] -> [] | x: xs -> x: take (n - 1) xs;
-def drop n l = if n <= 0 then l else match l with [] -> [] | x: xs -> drop (n - 1) xs;
+def take (n :: Int) l = if n <= 0 then [] else match l with [] -> [] | x: xs -> x: take (n - 1) xs;
+def drop (n :: Int) l = if n <= 0 then l else match l with [] -> [] | x: xs -> drop (n - 1) xs;
 def takeWhile f l = match l with [] -> [] | x: xs -> if f x then x: takeWhile f xs else [];
 def dropWhile f l = match l with [] -> [] | x: xs -> if f x then dropWhile f xs else l;
 
@@ -232,6 +232,8 @@ infixl 5 |>;
 def ($) f x = f x;
 infixr 0 $;
 
+def (<<) = compose;
+infixr 5 <<;
 
 -- -- functions of tuples
 

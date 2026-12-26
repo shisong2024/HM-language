@@ -14,6 +14,7 @@ bindC c f = case c of
     Failed e -> Failed e
     Request n o v sp (Continuation k) -> Request n o v sp (Continuation ((`bindC` f) . k))
     Primitive n vs env sp (Continuation k) -> Primitive n vs env sp (Continuation ((`bindC` f) . k))
+    Call env d e (Continuation k) -> Call env d e (Continuation (\v -> bindC (k v) f))
     FreshResume k -> FreshResume ((`bindC` f) . k)
     UseResume i sp n -> UseResume i sp (bindC n f)
 
@@ -32,22 +33,28 @@ mapFailure s = go
             Done v -> Done v
             Request n o v sp (Continuation k) -> Request n o v (at sp) (Continuation k)
             Primitive n vs env sp (Continuation k) -> Primitive n vs env (at sp) (Continuation k)
+            Call env d e k -> Call env d e k
             FreshResume k -> FreshResume k
             UseResume i sp n -> UseResume i (at sp) n
 
-handleC :: Ord k => (M.Map k V' -> p -> t -> Computation) -> M.Map k V' -> p -> Text -> k -> t -> [(Text, k, k, t)] -> Computation -> Computation
-handleC evl env d target ret retB arms = loop
+handleC :: (Env -> Int -> Bool -> E' -> Computation)
+        -> Env -> Int -> Bool -> Text -> Text -> E' -> [(Text, Text, Text, E')] -> Computation -> Computation
+handleC evl env d inTail target ret retB arms = loop
     where
         loop = \case
             Failed e -> Failed e
-            Done v -> evl (M.insert ret v env) d retB
+            Done v -> evl (M.insert ret v env) d inTail retB
             Request n o v sp (Continuation k)
                 | n == target -> case [(x, r, b) | (op, x, r, b) <- arms, op == o] of
                     (x, r, b): _ -> FreshResume $ \i ->
                         let resume = VResume i (Continuation (loop . k))
-                        in evl (M.insert r resume (M.insert x v env)) d b
+                        in evl (M.insert r resume (M.insert x v env)) d inTail b
                     [] -> Failed (Located sp (UnhandledEff n o))
                 | otherwise -> Request n o v sp (Continuation (loop . k))
             Primitive n vs cpd sp (Continuation k) -> Primitive n vs cpd sp (Continuation (loop . k))
+            -- 被调函数体必须在 handler 内求值：否则它的 Request 会从
+            -- handleC 手里溜走（续体只接返回值，不接请求）。这是纯递归，
+            -- 与 runC 的 drive 同构，不经过 monad。
+            Call env' d' e (Continuation k) -> loop (bindC (evl env' d' True e) k)
             FreshResume k -> FreshResume (loop . k)
             UseResume i sp next -> UseResume i sp (loop next)

@@ -1,0 +1,647 @@
+diff --git a/app/Main.hs b/app/Main.hs
+index 9602175..38c3f92 100644
+--- a/app/Main.hs
++++ b/app/Main.hs
+@@ -46,6 +46,13 @@ main :: IO ()
+ main = do
+     setLocaleEncoding utf8
+     args <- getArgs
++    case args of
++        "--batch":paths@(_:_) -> runBatch paths
++        ["--batch"] -> TIO.hPutStrLn stderr "Usage: interp --batch FILE..." >> exitWith (ExitFailure 2)
++        _ -> dispatch args
++
++dispatch :: [String] -> IO ()
++dispatch args = do
+     let mode = case args of
+             ["--check-types", _] -> CheckOnly
+             ["--check-json", _]  -> CheckOnly
+@@ -522,10 +529,14 @@ execBatch loud ss src lprs perr =
+         execBatch' syns loud ss src (zip (map fst lprs) prs) perr
+ 
+ execBatch' :: SynTable -> Bool -> Session -> Text -> [(Int, Statement)] -> [(Int, Text)] -> IO (Session, Bool)
+-execBatch' pendingSyns loud ss src lprs perr = do
++execBatch' pendingSyns loud ss src lprs perr =
++    execPrepared pendingSyns loud ss src lprs perr (inferBatch ss (map snd lprs))
++
++execPrepared :: SynTable -> Bool -> Session -> Text -> [(Int, Statement)] -> [(Int, Text)]
++             -> (Either (Located TypeError) CProgram, Counter) -> IO (Session, Bool)
++execPrepared pendingSyns loud ss src lprs perr (tsRes, n) = do
+     let prs = map snd lprs
+         denv = mergeDEnv (buildProgramDEnv prs) (sDEnv ss)
+-        (tsRes, n) = inferBatch ss prs
+         defBad = \case
+             TyDefFailed _ -> True
+             TyDefSkipped _ -> True
+@@ -1381,6 +1392,40 @@ help = mapM_ TIO.putStrLn
+ preludePath :: FilePath
+ preludePath = "utils/prelude.itr"
+ 
++-- Each script starts from initSession. Only the pure preparation of an
++-- import-free Prelude is shared. Rerun the IO action, including its effects.
++runBatch :: [FilePath] -> IO ()
++runBatch = go Nothing
++  where
++    go _ [] = pure ()
++    go cached (path:rest) = do
++        writeIORef moduleMemo M.empty
++        writeIORef moduleMemoOn False
++        content <- readFileSafe preludePath
++        let (prepare, next) = case content of
++                Right tx | Just (old, action) <- cached, tx == old -> (action, cached)
++                Right tx | null (importLines tx), Just action <- preparePrelude tx ->
++                    (action, Just (tx, action))
++                _ -> (withPrelude Execute initSession, Nothing)
++        base <- prepare
++        runFile base path
++        go next rest
++
++preparePrelude :: Text -> Maybe (IO Session)
++preparePrelude tx = do
++    let s = initSession
++        tabs = Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)
++        body = stripModuleHeader (blanckImportLines tx)
++    (tb, lprs) <- either (const Nothing) Just (runProgWithAt preludePath tabs body)
++    let env = s { sFixities = tbFix tb, sFields = tbFld tb, sBatch = T.pack preludePath }
++        names = [n | Def n _ _ _ <- defsOf (map snd lprs)]
++    (syns, prs) <- either (const Nothing) Just (expandProgram (sSyns env)
++        (map (renameTypeRefStmt (sBare env) . resolveAliasStmt (sessionAliasMap env) . snd) lprs))
++    let result@(typed, _) = inferBatch env prs
++        action = execPrepared syns False env body (zip (map fst lprs) prs) [] result
++    -- Force the pure check outside the repeated IO action.
++    typed `seq` pure (addPreludePrefix names . fst <$> action)
++
+ withPrelude :: LoadMode -> Session -> IO Session
+ withPrelude mode s = do
+     r <- readFileSafe preludePath
+diff --git a/bench/batch.py b/bench/batch.py
+new file mode 100644
+index 0000000..e7ed92b
+--- /dev/null
++++ b/bench/batch.py
+@@ -0,0 +1,28 @@
++"""Compare three fresh executions to one batch on the SAME executable."""
++import re
++import subprocess
++import sys
++import time
++
++def measure(args):
++    start = time.perf_counter_ns()
++    result = subprocess.run([sys.argv[1], *args, '+RTS', '-s'], stdin=subprocess.DEVNULL,
++                            capture_output=True, text=True, check=True, timeout=120)
++    ms = (time.perf_counter_ns() - start) / 1e6
++    alloc = re.search(r'([\d,]+) bytes allocated', result.stderr)
++    return result.stdout, ms, int(alloc[1].replace(',', ''))
++
++scripts = ['bench/float-sum.itr'] * 3
++print('round\tmode\tms\tbytes', flush=True)
++for i in range(3):
++    outputs = {}
++    for mode in (['single', 'batch'] if i != 1 else ['batch', 'single']):
++        samples = ([measure([s]) for s in scripts] if mode == 'single'
++                   else [measure(['--batch', *scripts])])
++        outputs[mode] = ''.join(s[0] for s in samples)
++        if outputs[mode].splitlines().count('h(4000) = 8.871390299795198') != len(scripts):
++            raise ValueError(outputs[mode])
++        print(i+1, mode, round(sum(s[1] for s in samples), 2), sum(s[2] for s in samples),
++              sep='\t', flush=True)
++    if outputs['single'] != outputs['batch']:
++        raise ValueError('batch output mismatch')
+diff --git a/bench/profile-copy.py b/bench/profile-copy.py
+index 98b4012..ef8b2dd 100644
+--- a/bench/profile-copy.py
++++ b/bench/profile-copy.py
+@@ -60,6 +60,10 @@ def modify(name, changes):
+     path.write_text(text, encoding='utf8')
+ 
+ modify('src/Interp/Eval.hs', [
++    ('VWorker _ (Worker k) -> k', 'VWorker n (Worker k) -> countEvent "applyWorker" $ countEvent (if "$implicit" `T.isPrefixOf` n then "generatedImplicit" else "workerArg") $ k'),
++    ('then Done entry else fallback', 'then countEvent "reuseDictTuple" (Done entry) else fallback'),
++    ('Done (VBool (check x y))', 'countEvent "intRelation" (Done (VBool (check x y)))'),
++    ('Done (VInt (operation u v))', 'countEvent "slotIntOp" (Done (VInt (operation u v)))'),
+     ('VClosure n b cap ->', 'VClosure n b cap -> countEvent "applyClosure" $ countEvent (if "$implicit" `T.isPrefixOf` n then "generatedImplicit" else "otherParam") $'),
+     ('Lambda t expr -> Done', 'Lambda t expr -> countEvent "makeClosure" $ Done'),
+     ('Var v -> maybe', 'Var v -> countEvent "lookup" $ maybe'),
+@@ -78,7 +82,8 @@ modify('src/Interp/TypeCheck/Implicit.hs', [
+ ])
+ modify('app/Main.hs', [
+     ('case runProgWithAt', 'case timed "parse_ns" $ runProgWithAt'),
+-    ('case tsRes of', 'case timed "infer_ns" tsRes of'),
++    ('inferBatch ss prs = runState', 'inferBatch ss prs = timed "infer_ns" $ forceResult $ runState'),
++    ('installTypes ::', 'forceResult :: (a, b) -> (a, b)\nforceResult pair@(x, _) = x `seq` pair\n\ninstallTypes ::'),
+     ('                (evRes, runtime) <-', '''                dump ("check " ++ show (sBatch ss))
+                 let startTime = clockAt checked
+                 startTime `seq` pure ()
+diff --git a/bench/recursive.py b/bench/recursive.py
+new file mode 100644
+index 0000000..3631e9d
+--- /dev/null
++++ b/bench/recursive.py
+@@ -0,0 +1,35 @@
++"""Differential check: python3 bench/recursive.py P1_EXE P2_EXE"""
++import math
++import subprocess
++import sys
++import tempfile
++from pathlib import Path
++
++program = ['def up n a = if n <= 0 then a else up (n - 1) (a + n);',
++           'def down n = if n > 0 then n + down (n - 1) else 0;',
++           'def step n = if n >= 1 then step (n - 1) + 1 else 0;',
++           'def sumMul n = if n < 1 then 1 else n * sumMul (n - 1);',
++           'def idStep f n = if n < 1 then 0 else f (idStep f (n - 1));',
++           'def part = up 6;']
++expected = []
++for i in range(15):
++    for f in ['up {i} 2', 'down {i}', 'step {i}', 'sumMul {i}',
++              'idStep (lambda x -> x + 2) {i}', 'part {i}', 'down {i}.0']:
++        program.append(f.format(i=i)+';')
++    total = i * (i + 1) // 2
++    expected.extend([total+2, total, i, math.factorial(i), i*2, 21+i, float(total)])
++
++def run(exe, path):
++    r = subprocess.run([exe, path], capture_output=True, timeout=40, check=True)
++    values = [line[7:] for line in r.stdout.decode('utf8').splitlines()
++              if line.startswith('Value: ')]
++    if values != list(map(str, expected)):
++        raise ValueError(values[:14])
++    return r.stdout, r.stderr
++
++with tempfile.TemporaryDirectory(dir='.') as tmp:
++    path = Path(tmp).resolve().relative_to(Path.cwd())/'recursive.itr'
++    path.write_text('\n'.join(program)+'\n')
++    if run(sys.argv[1], path) != run(sys.argv[2], path):
++        raise ValueError('different CLI output')
++print('PASS: 105 reference values, identical stdout and stderr')
+diff --git a/src/Interp/Computation.hs b/src/Interp/Computation.hs
+index 2f15ac5..84aa027 100644
+--- a/src/Interp/Computation.hs
++++ b/src/Interp/Computation.hs
+@@ -14,6 +14,7 @@ bindC c f = case c of
+     Failed e -> Failed e
+     Request n o v sp (Continuation k) -> Request n o v sp (Continuation ((`bindC` f) . k))
+     Primitive n vs env sp (Continuation k) -> Primitive n vs env sp (Continuation ((`bindC` f) . k))
++    Enter c0 (Continuation k) -> Enter c0 (Continuation (\v -> bindC (k v) f))
+     Call env d e (Continuation k) -> Call env d e (Continuation (\v -> bindC (k v) f))
+     FreshResume k -> FreshResume ((`bindC` f) . k)
+     UseResume i sp n -> UseResume i sp (bindC n f)
+@@ -33,6 +34,7 @@ mapFailure s = go
+             Done v -> Done v
+             Request n o v sp (Continuation k) -> Request n o v (at sp) (Continuation k)
+             Primitive n vs env sp (Continuation k) -> Primitive n vs env (at sp) (Continuation k)
++            Enter c0 k -> Enter c0 k
+             Call env d e k -> Call env d e k
+             FreshResume k -> FreshResume k
+             UseResume i sp n -> UseResume i (at sp) n
+@@ -55,6 +57,7 @@ handleC evl env d inTail target ret retB arms = loop
+             -- 被调函数体必须在 handler 内求值：否则它的 Request 会从
+             -- handleC 手里溜走（续体只接返回值，不接请求）。这是纯递归，
+             -- 与 runC 的 drive 同构，不经过 monad。
++            Enter c0 (Continuation k) -> loop (bindC c0 k)
+             Call env' d' e (Continuation k) -> loop (bindC (evl env' d' True e) k)
+             FreshResume k -> FreshResume (loop . k)
+             UseResume i sp next -> UseResume i sp (loop next)
+diff --git a/src/Interp/Eval.hs b/src/Interp/Eval.hs
+index ce338f4..69d81a4 100644
+--- a/src/Interp/Eval.hs
++++ b/src/Interp/Eval.hs
+@@ -11,7 +11,8 @@ import qualified Data.Map as M
+ import qualified Data.Sequence as Seq
+ import qualified Data.Text as T
+ 
+-import Control.Monad (when, foldM, forM)
++import qualified Control.Monad.State.Strict as ST
++import Control.Monad (guard, mzero, when, foldM, forM)
+ import Control.Monad.Reader (MonadReader, ask, local)
+ import Control.Monad.Error.Class (MonadError (throwError, catchError))
+ import Control.Monad.State (MonadState, modify, gets)
+@@ -52,6 +53,7 @@ runCWith host = loop
+         -- 纯蹦床：只消化 Call 节点，自递归会被 GHC 优化成跳转，
+         -- 不经过 monad transformer（否则每次闭包调用都付一遍 StateT/ExceptT/ReaderT 的价）。
+         drive = \case
++            Enter c1 (Continuation k) -> drive (bindC c1 k)
+             Call env' d' e (Continuation k) -> drive (bindC (evaluate env' d' True e) k)
+             c -> c
+ 
+@@ -60,6 +62,7 @@ runCWith host = loop
+             Failed e -> throwError e
+             Request n o v sp (Continuation k) -> atSource sp (host n o v) >>= loop . k
+             Primitive n vs env sp (Continuation k) -> atSource sp (local (const env) (applyPrim n vs)) >>= loop . k
++            Enter {} -> error "runCWith: Enter escaped drive"
+             Call {} -> error "runCWith: Call escaped drive (impossible)"
+             FreshResume k -> resumeNext >>= loop . k
+             UseResume i sp c -> do
+@@ -116,7 +119,7 @@ evaluate env d inTail e =
+             VBool b -> goT (if b then y else n)
+             v       -> Failed $ Located Nothing $ IfNeedsBool v
+         Lambda t expr -> Done $ VClosure t expr env
+-        App f a -> bindC (go f) $ \vf -> bindC (go a) $ \va -> applyValue inTail vf va
++        App f a -> bindC (go f) $ \vf -> bindC (go a) $ \va -> applyValue env d inTail vf va
+         Match s arms -> bindC (go s) $ \v -> case (v, arms) of
+             (VCtor tag _ fields, [(PCtor ctor ps, Var result)])
+                 | tag == ctor, Just field <- project result ps fields -> Done field
+@@ -135,37 +138,205 @@ evaluate env d inTail e =
+             (p, b): rest -> case matchP (p, v) of
+                 Nothing -> arm v rest
+                 Just bs -> evaluate (M.union (M.fromList bs) env) d inTail b
+-        applyValue inT f v = case f of
+-            VClosure n b cap ->
+-                let depth = if inT then d else d + 1
+-                    bound = M.insert n v cap
+-                    slow = Call bound depth b (Continuation Done)
+-                -- Returning a lambda or its argument cannot request an effect.
+-                -- Preserve the ordinary Call path at the depth limit.
+-                in if depth > maxDepth then slow else case stripAt b of
+-                    Lambda x body -> Done (VClosure x body bound)
+-                    Var x | x == n -> Done v
+-                    Match scrut [(PCtor ctor ps, Var result)]
+-                        | Var x <- stripAt scrut, x == n
+-                        , VCtor tag _ fields <- v, tag == ctor
+-                        , Just field <- project result ps fields -> Done field
+-                    _ -> slow
+-            VOperation n o -> Request n o v Nothing (Continuation Done)
+-            VResume i (Continuation k) -> UseResume i Nothing (k v)
+-            -- Dispatch on the actual primitive value, never the source
+-            -- operator or the type. Local dictionaries retain precedence.
+-            VPrim n 2 [VInt x] | VInt y <- v, Just z <- intResult n x y -> Done z
+-            VPrim n ar args -> let args' = args ++ [v] in
+-                if length args' < ar then Done $ VPrim n ar args'
+-                else if n == "putStr" || n == "putStrLn" then Request "Console" n v Nothing (Continuation Done)
+-                else Primitive n args' env Nothing (Continuation Done)
+-            VCtor n ar args | length args < ar -> Done $ VCtor n ar (args ++ [v])
+-            _ -> Failed (Located Nothing $ IsNotFunction f)
+         arithmetic bopr e1 e2 = case bopr of
+             OCmp c -> case eqV (e1, e2) of
+                 Just x -> Done $ VBool (if c == OpEq then x else not x)
+                 Nothing -> Failed $ Located Nothing $ OprArgIsNotComparable e1 e2
+  
++applyValue :: Env -> Depth -> Bool -> V' -> V' -> Computation
++applyValue env d inT f v = case f of
++    VWorker _ (Worker k) -> k (if inT then d else d + 1) v
++    VClosure n b cap ->
++        let depth = if inT then d else d + 1
++            bound = M.insert n v cap
++            slow = Call bound depth b (Continuation Done)
++        -- Returning a lambda or its argument cannot request an effect.
++        -- Preserve the ordinary Call path at the depth limit.
++        in if depth > maxDepth then slow else case stripAt b of
++            Lambda x body -> Done (VClosure x body bound)
++            Var x | x == n -> Done v
++            Match scrut [(PCtor ctor ps, Var result)]
++                | Var x <- stripAt scrut, x == n
++                , VCtor tag _ fields <- v, tag == ctor
++                , Just field <- project result ps fields -> Done field
++            _ -> slow
++    VOperation n o -> Request n o v Nothing (Continuation Done)
++    VResume i (Continuation k) -> UseResume i Nothing (k v)
++    -- Dispatch on the actual primitive value, never the source
++    -- operator or the type. Local dictionaries retain precedence.
++    VPrim n 2 [VInt x] | VInt y <- v, Just z <- intResult n x y -> Done z
++    VPrim n ar args -> let args' = args ++ [v] in
++        if length args' < ar then Done $ VPrim n ar args'
++        else if n == "putStr" || n == "putStrLn" then Request "Console" n v Nothing (Continuation Done)
++        else Primitive n args' env Nothing (Continuation Done)
++    VCtor n ar args | length args < ar -> Done $ VCtor n ar (args ++ [v])
++    _ -> Failed (Located Nothing $ IsNotFunction f)
++-- Compile the applicative fragment once. The frame holds arguments in reverse
++-- order. Only expressions that leave this fragment need a materialized Map.
++type Code = Depth -> [V'] -> Computation
++
++makeFunction :: Text -> Env -> Text -> E' -> V'
++makeFunction name cap first rest = case stripAt rest of
++    Lambda {} | distinct -> if specialize then dictionaries cap hidden else plain
++    _ -> plain
++  where
++    plain = VClosure first rest cap
++    collect acc e = case stripAt e of
++        Lambda x inner -> collect (x:acc) inner
++        _ -> (reverse acc, e)
++    (params, body) = collect [first] rest
++    distinct = length params == S.size (S.fromList params)
++    (hidden, explicit) = span ("$implicit" `T.isPrefixOf`) params
++    specialize = not (null hidden) && not (null explicit)
++        && name `notElem` params && reusable body
++    -- Do not build a fresh plan on every recursion through a fallback node
++    -- (for example, a list function whose recursive call is under Match).
++    reusable e = case stripAt e of
++        If c a b -> reusable c || reusable a || reusable b
++        App f a -> forwards name hidden e || reusable f || reusable a
++        _ -> False
++    dictionaries env (x:xs) = VWorker x (Worker $ \d v ->
++        if d > maxDepth then limit d else Done (dictionaries (M.insert x v env) xs))
++    dictionaries env [] = entry
++      where
++        -- The knot is local to this dictionary tuple, never shared globally.
++        entry = currySlots explicit []
++        Plan code = compile env (reverse explicit) (name, hidden, entry) True body
++        currySlots [x] args = VWorker x (Worker $ \d v ->
++            if d > maxDepth then limit d else Enter (code d (v:args)) (Continuation Done))
++        currySlots (x:xs) args = VWorker x (Worker $ \d v ->
++            if d > maxDepth then limit d else Done (currySlots xs (v:args)))
++        currySlots [] _ = plain
++    limit depth = Enter (Failed (Located Nothing (RecursionLimited depth))) (Continuation Done)
++
++-- Only accept an exact forwarding of all generated dictionaries. The compiler
++-- stops at binders, so neither the target nor the forwarded names can shadow.
++forwards :: Text -> [Text] -> E' -> Bool
++forwards target = go . reverse
++  where
++    go [] expr = case stripAt expr of Var n -> n == target; _ -> False
++    go (x:xs) expr = case stripAt expr of
++        App f arg | Var y <- stripAt arg, x == y -> go xs f
++        _ -> False
++
++-- A real data constructor keeps GHC from eta-expanding compilation into
++-- the per-call loop. Each instruction and its operand lookups are shared.
++data Plan = Plan Code
++
++{-# NOINLINE compile #-}
++compile :: Env -> [Text] -> (Text, [Text], V') -> Bool -> E' -> Plan
++compile cap slots self@(name, hidden, entry) tailPos expr = case expr of
++    At _ inner@At{} -> same inner
++    At sp inner -> let Plan run = same inner in Plan $ \d vs -> mapFailure sp (run d vs)
++    AnnT inner _ -> same inner
++    Var x -> case lookup x (zip slots [0..]) of
++        Just i -> Plan $ \_ vs -> Done (vs !! i)
++        Nothing -> constant (maybe (Failed (Located Nothing (UnboundVariable x))) Done (M.lookup x cap))
++    ILit n -> constant (Done (VInt n))
++    BLit b -> constant (Done (VBool b))
++    If c a b ->
++        let Plan test = sub c; Plan yes = same a; Plan no = same b
++        in Plan $ \d vs -> bindC (test d vs) $ \case
++            VBool True -> yes d vs
++            VBool False -> no d vs
++            v -> Failed (Located Nothing (IfNeedsBool v))
++    App _ _ | not (null hidden), forwards name hidden expr ->
++        Plan $ \d vs -> if d < maxDepth then Done entry else fallback d vs
++    App fun b | App f a <- stripAt fun, App method dict <- stripAt f
++        , Just op <- known method, Just dictionary <- known dict
++        , Just check <- relation op dictionary, Just left <- atom a, Just right <- atom b ->
++        Plan $ \d vs -> case (left vs, right vs) of
++            (VInt x, VInt y) | d < maxDepth - relationBudget -> Done (VBool (check x y))
++            _ -> fallback d vs
++    App fun b | App f a <- stripAt fun, Just (VPrim op 2 []) <- known f
++        , Just operation <- intOp op ->
++        let Plan left = sub a; Plan right = sub b
++        in Plan $ \d vs -> if d >= maxDepth then fallback d vs else
++            bindC (left d vs) $ \x -> bindC (right d vs) $ \y ->
++                case (x,y) of
++                    (VInt u, VInt v) -> Done (VInt (operation u v))
++                    _ -> Primitive op [x,y] (environment vs) Nothing (Continuation Done)
++    App f a | Just (VClosure x b _) <- known f, Var y <- stripAt b, x == y ->
++        let Plan arg = sub a in Plan $ \d vs -> if d >= maxDepth then fallback d vs else arg d vs
++    App f a ->
++        let Plan fun = sub f; Plan arg = sub a
++        in Plan $ \d vs -> bindC (fun d vs) $ \vf ->
++            bindC (arg d vs) $ \va -> applyValue (environment vs) d tailPos vf va
++    Match scrut [(PCtor ctor ps, Var result)] | Var n <- stripAt scrut, n `notElem` slots
++        , Just (VCtor tag _ fields) <- M.lookup n cap, tag == ctor
++        , Just field <- project result ps fields -> constant (Done field)
++    _ -> Plan fallback
++  where
++    atom e = case stripAt e of
++        Var x | Just i <- lookup x (zip slots [0..]) -> Just (!! i)
++        ILit n -> Just (const (VInt n))
++        App f a | Just (VClosure x b _) <- known f, Var y <- stripAt b, x == y ->
++            case stripAt a of ILit n -> Just (const (VInt n)); _ -> Nothing
++        _ -> Nothing
++    known e = case stripAt e of
++        Var n | n `notElem` slots -> M.lookup n cap
++        Match target [(PCtor ctor ps, Var result)] -> do
++            VCtor tag _ fields <- known target
++            if tag == ctor then project result ps fields else Nothing
++        App f a -> do
++            VClosure n b _ <- known f
++            Match target [(PCtor ctor ps, Var result)] <- pure (stripAt b)
++            Var x <- pure (stripAt target)
++            VCtor tag _ fields <- known a
++            if n == x && tag == ctor then project result ps fields else Nothing
++        _ -> Nothing
++    constant c = Plan (\_ _ -> c)
++    sub = compile cap slots self False
++    same = compile cap slots self tailPos
++    environment vs = M.union (M.fromList (zip slots vs)) cap
++    fallback d vs = evaluate (environment vs) d tailPos expr
++
++-- Recognize a pure relation on two integer operands without trusting operator
++-- names. Enumerate the only three results of intCompare. Unknown operands may
++-- flow through lambdas but only intCompare can inspect them. Any other use,
++-- effect, unhandled pattern or exhausted budget abandons this optimization.
++data Sym = Known V' | Lhs | Rhs | First | Lam Text E' (M.Map Text Sym)
++
++relation :: V' -> V' -> Maybe (Integer -> Integer -> Bool)
++relation op dict = do
++    lt <- branch (-1)
++    eq <- branch 0
++    gt <- branch 1
++    pure $ \a b -> case compare a b of LT -> lt; EQ -> eq; GT -> gt
++  where
++    branch order = ST.evalStateT (do
++        Known (VBool result) <- foldM (app order) (Known op) [Known dict, Lhs, Rhs]
++        pure result) relationBudget
++    app :: Integer -> Sym -> Sym -> ST.StateT Int Maybe Sym
++    app order fn arg = case (fn,arg) of
++        (Known (VClosure n body env), _) -> run order (M.insert n arg (M.map Known env)) body
++        (Lam n body env, _) -> run order (M.insert n arg env) body
++        (Known (VPrim "intCompare" 2 []), Lhs) -> pure First
++        (First, Rhs) -> pure (Known (VInt order))
++        _ -> mzero
++    run order env e = do
++        fuel <- ST.get
++        guard (fuel > 0)
++        ST.put (fuel - 1)
++        let step = run order env
++        case stripAt e of
++            Var n -> maybe mzero pure (M.lookup n env)
++            BLit b -> pure (Known (VBool b))
++            Lambda n body -> pure (Lam n body env)
++            App f a -> do
++                fn <- step f
++                arg <- step a
++                app order fn arg
++            Match scrut arms -> do
++                Known v <- step scrut
++                case [(bs,b) | (p,b) <- arms, Just bs <- [matchP (p,v)]] of
++                    (bs,b):_ -> run order (M.union (M.map Known (M.fromList bs)) env) b
++                    [] -> mzero
++            _ -> mzero
++
++relationBudget :: Int
++relationBudget = 48
++
+ evalProgram :: Eval m => Program -> m (Env, M.Map Int (Either (Located EvalError) V'))
+ evalProgram = evalProgramSkipping S.empty
+ 
+@@ -212,11 +383,11 @@ evalProgramSkippingWith host skipped prs = ask >>= \env -> do
+         canKnot = isJust . defParts
+ 
+         clo :: Decl -> Env -> V'
+-        clo d cap = case defParts d of
++        clo d@(Def name _ _ _) cap = case defParts d of
+             -- Capture once per top-level closure. uncons/stringToFloat use the
+             -- lexical environment for Maybe constructors (not explicit AST vars).
+-            Just (v, b) -> VClosure v b (M.restrictKeys cap
+-                (S.insert "Just" (S.insert "None" (S.delete v (freeVars b)))))
++            Just (v, b) -> makeFunction name (M.restrictKeys cap
++                (S.insert "Just" (S.insert "None" (S.delete v (freeVars b))))) v b
+             Nothing     -> error "unexpected."
+ 
+         ctorValues :: [DataDecl] -> Env
+@@ -337,13 +508,15 @@ matchP = \case
+ 
+ -- Total primitives only. Failures and effects must keep their source span
+ -- and use the normal Primitive/Request path.
++intOp :: Text -> Maybe (Integer -> Integer -> Integer)
++intOp "intAdd" = Just (+)
++intOp "intMinus" = Just (-)
++intOp "intTimes" = Just (*)
++intOp "intCompare" = Just (\a b -> case compare a b of LT -> -1; EQ -> 0; GT -> 1)
++intOp _ = Nothing
++
+ intResult :: Text -> Integer -> Integer -> Maybe V'
+-intResult "intAdd" a b = Just (VInt (a+b))
+-intResult "intMinus" a b = Just (VInt (a-b))
+-intResult "intTimes" a b = Just (VInt (a*b))
+-intResult "intCompare" a b = Just (VInt (case compare a b of
+-    LT -> -1; EQ -> 0; GT -> 1))
+-intResult _ _ _ = Nothing
++intResult n a b = (\op -> VInt (op a b)) <$> intOp n
+ 
+ applyPrim :: Eval m => Text -> [V'] -> m V'
+ applyPrim "putStr" [VStr text] = recordOutput (WriteText text)
+diff --git a/src/Interp/Pretty.hs b/src/Interp/Pretty.hs
+index 958b679..e67a5d2 100644
+--- a/src/Interp/Pretty.hs
++++ b/src/Interp/Pretty.hs
+@@ -53,6 +53,7 @@ prettyV' = \case
+     VStr s -> quoted s
+     VList vs -> "[" <> T.intercalate ", " (fmap prettyV' vs) <> "]"
+     VTuple vs -> "(" <> T.intercalate ", " (fmap prettyV' vs) <> ")"
++    VWorker t _ -> T.unwords ["<closure", t, "::", "...>"]
+     VClosure t _ _ -> T.unwords ["<closure", t, "::", "...>"]
+     VPrim n _ args -> primLike n args
+     VCtor n _ args -> primLike n args
+diff --git a/src/Interp/Types.hs b/src/Interp/Types.hs
+index 87716a3..8728d3d 100644
+--- a/src/Interp/Types.hs
++++ b/src/Interp/Types.hs
+@@ -115,12 +115,19 @@ data V'
+     | VList [V']
+     | VTuple [V']
+     | VClosure Text E' Env
++    | VWorker Text Worker
+     | VPrim Text Int [V']
+     | VCtor Text Int [V']
+     | VOperation Text Text
+     | VResume Int Continuation
+     deriving (Show, Eq)
+ 
++-- Runtime-only partially applied function. Like continuations, the host
++-- functions have no structural equality and are never serialized.
++newtype Worker = Worker (Depth -> V' -> Computation)
++instance Show Worker where show _ = "<worker>"
++instance Eq Worker where _ == _ = False
++
+ newtype Continuation = Continuation (V' -> Computation)
+ 
+ data Computation
+@@ -130,6 +137,7 @@ data Computation
+     | Primitive Text [V'] Env (Maybe Span) Continuation
+     -- | 闭包调用的蹦床节点：函数体推迟到 runC 循环里求值。尾调用因此是
+     --   循环迭代而不是宿主栈帧，深度守卫也只统计非尾调用链。
++    | Enter Computation Continuation
+     | Call Env Depth E' Continuation
+     | FreshResume (Int -> Computation)
+     | UseResume Int (Maybe Span) Computation
+diff --git a/test/Spec.hs b/test/Spec.hs
+index cb050c6..f0746bf 100644
+--- a/test/Spec.hs
++++ b/test/Spec.hs
+@@ -17,7 +17,7 @@ import Interp.Types
+ import Interp.Parser (run, runProg, runProgWith, runWith, maskComments, moduleHeaderOf, stripModuleHeader)
+ import Interp.Synonym (expandProgram)
+ import Interp.TypeCheck (typeChecker, programChecker, buildProgramDEnv, mergeDEnv)
+-import Interp.Eval (evaluate, maxDepth, runC, evalwDepth, evalCheckedProgram)
++import Interp.Eval (makeFunction, relation, evaluate, maxDepth, runC, evalwDepth, evalCheckedProgram)
+ import Interp.Builtin (initSession)
+ import Interp.Pretty
+ 
+@@ -411,6 +411,62 @@ main = do
+ 
+ spec :: Spec
+ spec = do
++  describe "递归字典与实参槽位" $ do
++    let hidden = "$implicit0"
++        var = Var
++        goWith next = App (App (var "self") next) (BLit False)
++        worker rhs = fn
++          where
++            fn = makeFunction "self" (M.singleton "self" fn) hidden
++                (Lambda "flag" (If (var "flag") (If (BLit True) rhs (goWith (var hidden))) (var hidden)))
++        invoke f d flag = evalState (runReaderT (runExceptT
++            (runC (evaluate (M.singleton "f" f) 0 True
++             (App (App (var "f") (ILit d)) (BLit flag))))) M.empty) emptyRuntime
++    it "同一递归定义在两组字典下独立绑定" $ do
++        let f = worker (goWith (var hidden))
++        invoke f 42 True `shouldBe` Right (VInt 42)
++        invoke f 87 True `shouldBe` Right (VInt 87)
++    it "递归显式换字典时必须求值新字典" $
++        invoke (worker (goWith (ILit 123))) 11 True `shouldBe` Right (VInt 123)
++    it "局部同名绑定不命中外层字典" $
++        invoke (worker (Let hidden (ILit 9) (goWith (var hidden)))) 3 True
++            `shouldBe` Right (VInt 9)
++    it "内层同名递归目标仍按作用域解析" $
++        invoke (worker (Let "self" (Lambda "x" (Lambda "y" (ILit 13)))
++            (goWith (var hidden)))) 4 True `shouldBe` Right (VInt 13)
++    it "部分应用与多实参转发保持参数顺序" $ do
++        let f = makeFunction "f" (M.singleton "f" f) hidden
++                 (Lambda "a" (Lambda "b" (If (var "a")
++                   (App (App (App (var "f") (var hidden)) (BLit False)) (var "b"))
++                   (TupleLit [var hidden, var "b"]))))
++            expr = Let "p" (App (var "f") (ILit 4)) (App (App (var "p") (BLit True)) (ILit 7))
++        evalState (runReaderT (runExceptT (runC (evaluate (M.singleton "f" f) 0 True expr)))
++            M.empty) emptyRuntime `shouldBe` Right (VTuple [VInt 4, VInt 7])
++    it "比较结果遵循实际字典，支持反序，不能按运算符名称假定升序" $ do
++        let cmp = App (App (var "dict") (var "x")) (var "y")
++            body = Match cmp [(PInt 1, BLit True), (PWild, BLit False)]
++            op = VClosure "dict" (Lambda "x" (Lambda "y" body)) M.empty
++        case relation op (VPrim "intCompare" 2 []) of
++            Nothing -> expectationFailure "expected an integer relation"
++            Just test -> [test 1 2, test 4 4, test 5 2] `shouldBe` [False, False, True]
++        case relation op (VPrim "intMinus" 2 []) of
++            Nothing -> pure ()
++            Just _ -> expectationFailure "non-comparison accepted"
++    it "递归工作函数可在 handler 中请求并恢复效果" $ do
++        let body = If (var "flag") (App (var hidden) (ILit 7)) (goWith (var hidden))
++            f = worker body
++            expr = Handle (App (App (var "f") (var "op")) (BLit True))
++                "Ping" [] "ret" (var "ret") [("ping","v","resume",App (var "resume") (var "v"))]
++            env = M.fromList [("f", f), ("op", VOperation "Ping" "ping")]
++        evalState (runReaderT (runExceptT (runC (evaluate env 0 True expr))) M.empty)
++            emptyRuntime `shouldBe` Right (VInt 7)
++    it "符号化拒绝直接观察未知参数或执行效果" $ do
++        let shouldSatisfyNothing m msg = case m of { Nothing -> pure (); Just _ -> expectationFailure msg }
++        let op body = VClosure "dict" (Lambda "x" (Lambda "y" body)) M.empty
++        relation (op (Match (var "x") [(PWild, BLit True)])) (VInt 0)
++            `shouldSatisfyNothing` "dynamic match"
++        relation (op (Impossible Nothing)) (VInt 0) `shouldSatisfyNothing` "trap"
++
+   describe "求值快速路径" $ do
+     let runAt depth env expr = evalState (runReaderT (runExceptT
+             (runC (evaluate env depth False expr))) env) emptyRuntime
+diff --git a/test/check-isolation.py b/test/check-isolation.py
+index f78b3e6..bb76968 100644
+--- a/test/check-isolation.py
++++ b/test/check-isolation.py
+@@ -56,4 +56,10 @@ def x = 42;
+     output = run("Main.itr")
+     assert "PRELUDE_RAN" in output and "LEAF_RAN" in output, output[:200]
+     assert marker.read_text() == "ok"
++    # A cached check must not share user bindings, module values or effects.
++    assert run("--batch", "Main.itr", "Main.itr") == output + output
++    (root / "Change.itr").write_text('writeFileRaw ("utils/prelude.itr", "def changed = true;");')
++    (root / "Changed.itr").write_text("changed;")
++    changed = run("--batch", "Change.itr", "Changed.itr")
++    assert changed.count("PRELUDE_RAN") == 1 and "Value: true" in changed, changed[:300]
+ print("PASS: static imports, Prelude, server cache, diagnostics, execution control")

@@ -1,0 +1,38 @@
+===== phantom-unsound =====
+Eval Error:
+8 |       VNil -> impossible "empty"
+  |               ^
+Reached a branch marked impossible: empty.
+[exit=1]
+===== eval-typed-tag-fails =====
+3: data Expr t
+  Add : Expr Int -> Expr Int -> Expr a0
+  If : Expr Bool -> Expr a0 -> Expr a0 -> Expr a0
+  LitB : Bool -> Expr a0
+  LitI : Int -> Expr a0
+5: Type Error:
+7 |     | LitB b -> b
+  |                 ^
+Type mismatch: expected Bool but got Int.
+  note: all arms of a `match` must have the same type.
+
+  in definition of `eval`
+
+[exit=1]
+===== index-eq-ability =====
+4: data Z
+  Z : Z
+5: data S n
+  S : a0 -> S a0
+6: data Vec a n
+  VCons : a0 -> Vec a0 a1 -> Vec a0 a1
+  VNil : Vec a0 a1
+8: ability Add n m p
+  Add {witness'} : Unit -> Add a0 a1 a2
+9: implicit def addZ : Forall a0. Add Z a0 a0
+10: implicit def addS : Forall a0 a1 a2. Add (S a0) a1 (S a2)
+12: def useAdd : Forall a0 a1 a2 a3. {ad :: Add a0 a1 a2} => Vec a3 a0 -> Vec a3 a1 -> Vec a3 a2 -> Unit
+14: def t1 : Unit
+15: def t2 : Unit
+16: def t3 : {add0 :: Add (S Z) (S Z) Z} => Unit
+[exit=0]

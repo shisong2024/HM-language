@@ -9,7 +9,7 @@ import Control.Monad (unless, when, forM, foldM)
 import Control.Monad.State (get)
 
 import Data.Maybe (catMaybes, isJust, isNothing)
-import Data.List (nub)
+import Data.List (nub, sortOn, partition)
 import Data.Text (Text)
 import Data.Set (Set)
 
@@ -96,17 +96,118 @@ dischargeOpen tenv ws = do
     return ( [(wtdHole w, Var n) | (w, hs) <- zip ws hits, Just n <- [predlessName hs]]
            , [w | (w, hs) <- zip ws hits, isNothing (predlessName hs)] )
 
--- | 边界定稿用的合并版：一次扫描同时做「无前提兑现」和「实例改进」（DN-033），
--- 避免对每个 want 把同一批候选实例化两遍（bench 上 fib 6.6s→12s 的教训）。
-dischargeAndRefine :: Checker m => TEnv -> [Wanted] -> m ([(HoleId, E')], [Wanted])
-dischargeAndRefine tenv ws = do
-    hits <- forM ws $ \w ->
-        if eligibleIn ws w then candidateHits tenv w else return []
-    let solved = [(wtdHole w, Var n) | (w, hs) <- zip ws hits, Just n <- [predlessName hs]]
-    kept <- forM [(w, hs) | (w, hs) <- zip ws hits, isNothing (predlessName hs)] $ \(w, hs) ->
-        if eligibleIn ws w then refineFrom w hs else return w
+-- ---------------------------------------------------------------------------
+-- 约束求解工作列表（DN-040 终态）
+--
+-- 把原先散在各处的有状态解析统一成 given/wanted 分层的 solve → zonk：
+--   * given：具名约束（用户声明的隐式参数，wtdBind = Just n）——只被携带进残差，
+--     不参与候选搜索/兑现；同类型的未名 want 也不被全局实例顶掉（declared 集）。
+--   * wanted：其余约束进工作列表。每轮按 wantedKey（当前替换下）规范排序逐条尝试：
+--       R1 闭合目标 → resolveWanted 递归构造字典；
+--       R2 开放目标 + 作用域里唯一「无前提」匹配候选 → 兑现成 Var 候选（DN-028）；
+--       R3 开放目标 + 唯一候选头 → 实例改进（DN-033），仅当严格减少自由变量时提交，
+--          提交后留在待解，下一轮重新分派（可能变闭合走 R1 / 可兑现走 R2）；
+--       字面量 want / 与具名 given 同型的 want → 不进规则，直接留残差。
+--     本轮只要有解出或 R3 提交（进度），剩余项就带进下一轮（替换变了可能可解）；
+--     整轮无进度则收敛。fuel 防病态循环。
+--   * zonk：用最终替换把残差 want 刷新，按原始输入顺序返回。
+-- ---------------------------------------------------------------------------
+
+-- | 求解模式（DN-040）。
+data SolveMode
+    = CloseBoundary   -- ^ def 边界：给定 given 保留、闭合 resolve、开放 兑现/改进/残差
+    | ResolveAll      -- ^ 顶层表达式：所有 want 都走 resolveWanted；失败可在有进度后重试
+    deriving (Eq, Show)
+
+-- | 求解结果：已解洞（字典表达式）、残差 wants（已 zonk、输入顺序）、失败（规范顺序）。
+data SolveResult = SolveResult
+    { srSolved   :: [(HoleId, E')]
+    , srResidual :: [Wanted]
+    , srFailed   :: [(Wanted, Located TypeError)]
+    }
+
+-- | 单条 want 在一轮里的处理结果。
+data StepRes
+    = StepSolved E'                         -- ^ 解出（填洞的字典表达式）
+    | StepCommit                            -- ^ 提交了替换（R3）；下轮重新分派
+    | StepKeep (Maybe (Located TypeError))  -- ^ 本轮未解：Nothing=留残差；Just=有进度才重试
+
+-- | 工作列表通用驱动（DN-040）：每轮把待解项按 wantedKey（当前替换下、α 归一）
+-- 规范排序后逐条尝试；本轮只要有解出或替换提交（进度），剩余项就带进下一轮；
+-- 无进度则停。返回（已解、残差带输入索引、失败带输入索引）。
+runWantedRounds :: Checker m
+    => Int -> [(Int, Wanted)] -> (Wanted -> m StepRes)
+    -> m ([(HoleId, E')], [(Int, Wanted)], [(Int, Wanted, Located TypeError)])
+runWantedRounds fuel live0 attempt = go fuel live0 [] [] []
+  where
+    go fuel live solved resid fails
+        | null live = return (solved, resid, fails)
+        | fuel <= 0 = return (solved, resid <> live, fails)
+        | otherwise = do
+            st <- get
+            let sub = effTypeSub st
+                ordered = sortOn (\(_, w) -> wantedKey (applyWanted sub w)) live
+            (prog, solved', keep, retry, failNow) <-
+                foldM step (False, solved, [], [], []) ordered
+            if prog
+                then go (fuel - 1)
+                        (retry <> [(i, w) | (i, w, _) <- keep])
+                        solved' resid (fails <> failNow)
+                else return ( solved'
+                            , resid <> [(i, w) | (i, w, Nothing) <- keep]
+                            , fails <> failNow <> [(i, w, e) | (i, w, Just e) <- keep] )
+    step (prog, solved, keep, retry, fails) (i, w) = do
+        st <- get
+        let w' = applyWanted (effTypeSub st) w
+        r <- attempt w'
+        return $ case r of
+            StepSolved dict -> (True, (wtdHole w', dict) : solved, keep, retry, fails)
+            StepCommit -> (True, solved, keep, (i, w') : retry, fails)
+            StepKeep Nothing -> (prog, solved, (i, w', Nothing) : keep, retry, fails)
+            StepKeep (Just err) -> (prog, solved, (i, w', Just err) : keep, retry, fails)
+
+-- | DN-040：given/wanted 分层的约束求解工作列表（solve 阶段；残差已 zonk 好，
+-- 调用方直接进入泛化）。返回已解字典、残差（输入顺序）与失败（规范顺序）。
+solveWanteds :: Checker m => SolveMode -> TEnv -> [Wanted] -> m SolveResult
+solveWanteds mode tenv ws0 = do
+    let declared = S.fromList [wtdType w | w <- ws0, isJust (wtdBind w)]
+        indexed = zip [0 :: Int ..] ws0
+        (givens, wants0) = partition (isJust . wtdBind . snd) indexed
+    (solved, resid, fails) <- runWantedRounds 128 wants0 (attempt declared)
     st <- get
-    return (solved, map (applyWanted (effTypeSub st)) kept)
+    let sub = effTypeSub st
+        residual = sortOn fst (map (\(i, w) -> (i, applyWanted sub w)) (givens <> resid))
+        failedSorted = sortOn (\(_, w, _) -> wantedKey (applyWanted sub w)) fails
+    return SolveResult
+        { srSolved = solved
+        , srResidual = map snd residual
+        , srFailed = [(w, err) | (_, w, err) <- failedSorted]
+        }
+  where
+    attempt declared w = case mode of
+        ResolveAll -> do
+            r <- tryInfer (resolveWanted tenv w)
+            return $ either (\e -> StepKeep (Just e)) StepSolved r
+        CloseBoundary
+            -- 无名且闭合：R1 递归构造字典（对应旧 concreteWs）。
+            | not (deferWanted w) -> do
+                r <- tryInfer (resolveWanted tenv w)
+                return $ either (\e -> StepKeep (Just e)) StepSolved r
+            -- 具名/自动名且闭合：旧 deferWanted 就把它们留作延迟（成为命名谓词），不进 R1。
+            | isClosedType (wtdType w) -> return (StepKeep Nothing)
+            -- 字面量 want / 具名 given / 与 given 同型：不进规则，留残差。
+            | wtdLit w || isJust (wtdBind w) || S.member (wtdType w) declared ->
+                return (StepKeep Nothing)
+            -- 其余开放目标：R2 无前提兑现 / R3 实例改进。
+            | otherwise -> do
+                hits <- candidateHits tenv w
+                case predlessName hits of
+                    Just n -> return (StepSolved (Var n))
+                    Nothing -> do
+                        w' <- refineFrom w hits
+                        return $ if S.size (ftv (wtdType w')) < S.size (ftv (wtdType w))
+                            then StepCommit
+                            else StepKeep Nothing
 
 -- | 把 want 在作用域里的候选实例化一遍。调用方按 need 决定扫描结果怎么用。
 candidateHits :: Checker m => TEnv -> Wanted -> m [(Text, [Pred], T')]

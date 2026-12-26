@@ -15,6 +15,7 @@ import Control.Monad (forM_, foldM, forM, unless, when)
 import Control.Monad.Reader (ask)
 
 import Data.Text (Text, pack, stripPrefix, splitOn)
+import qualified Data.Text as T
 import Data.Map ((!?))
 import Data.List (nub, partition)
 
@@ -25,7 +26,7 @@ import Interp.TypeCheck.Elaboration
 import Interp.TypeCheck.Pattern (patType, checkDupPatVar, exhaustive)
 import Interp.TypeCheck.Solver
 import Interp.TypeCheck.Common
-import Interp.TypeCheck.Implicit (groupWanted, nameGroups, deferWanted, resolveWanted, isClosedType, dischargeOpen, dischargeAndRefine)
+import Interp.TypeCheck.Implicit (groupWanted, nameGroups, deferWanted, resolveWanted, isClosedType, dischargeOpen, solveWanteds, SolveMode (..), srSolved, srResidual, srFailed)
 import Interp.Pretty (tick)
 import Data.Maybe (fromMaybe, isJust, isNothing)
 import Data.Set (Set)
@@ -77,7 +78,7 @@ typeOfExprWECore env ienv e = case stripAt e of
         let wanted = case stripAt e of
                 Var _ -> [w { wtdBind = wtdName w } | w <- irWanted r]
                 _ -> irWanted r
-        (sch, _) <- closeBinding True env (irType r) wanted (irExpr r) (irNow r)
+        (sch, _) <- closeBinding True S.empty env (irType r) wanted (irExpr r) (irNow r)
         denv <- ask
         mapM_ (checkAbilityType denv . predType) (sPreds sch)
         get >>= \st -> return (sch, resolveEff st (applyEff (irSub r) (irNow r)))
@@ -214,27 +215,31 @@ inferExprCore env ienv e = case e of
 
     Let n rhs body -> inferLet env ienv n rhs body
 
-    StrictLet n rhs body -> do
-        rr <- inferExpr env ienv rhs
-        stFlex <- get
-        let env1 = applyTEnv (irSub rr) env
-            wantedVs = S.unions (map (ftv . wtdType) (irWanted rr))
-            ordinarySch = if irNow rr == emptyEff then
-                Forall (ftv (irType rr) `S.difference`
-                        (ftvTEnv env1 `S.union` wantedVs `S.union` numFlex stFlex `S.union` fracFlex stFlex `S.union` flexRootsOf stFlex)) [] (irType rr)
-                else Forall S.empty [] (irType rr)
-        (sch, rhsIR, rhsWanted) <- case stripAt rhs of
-            Lambda {} -> do
-                (outerWs, localWs) <- splitWanted env1 (irWanted rr)
-                (s,b) <- closeBindingWithOpen True False (S.fromList (map wtdHole outerWs))
-                    (ownedByOutward outerWs) env1 (irType rr) localWs (irExpr rr) emptyEff
-                return (s,b,outerWs)
-            _ -> return (ordinarySch,irExpr rr,irWanted rr)
-        rb <- inferExpr (M.insert n sch env1) ienv body
-        let su = compose (irSub rb) (irSub rr)
-        return $ InferRes su (map (applyWanted su) (rhsWanted <> irWanted rb))
-            (apply su (irType rb)) (StrictLet n rhsIR (irExpr rb))
-            (applyEff su (unionEff (irNow rr) (irNow rb)))
+    StrictLet n rhs body -> case stripAt rhs of
+        -- DN-045：do 绑定里的自引用 lambda 与 `let n = lambda … in` 同款递归打结；
+        -- 其余 do 绑定（非 lambda / 带效果 RHS / 裸表达式 $discard）仍走严格顺序语义。
+        Lambda {} | S.member n (freeVars rhs) -> inferLet env ienv n rhs body
+        _ -> do
+            rr <- inferExpr env ienv rhs
+            stFlex <- get
+            let env1 = applyTEnv (irSub rr) env
+                wantedVs = S.unions (map (ftv . wtdType) (irWanted rr))
+                ordinarySch = if irNow rr == emptyEff then
+                    Forall (ftv (irType rr) `S.difference`
+                            (ftvTEnv env1 `S.union` wantedVs `S.union` numFlex stFlex `S.union` fracFlex stFlex `S.union` flexRootsOf stFlex)) [] (irType rr)
+                    else Forall S.empty [] (irType rr)
+            (sch, rhsIR, rhsWanted) <- case stripAt rhs of
+                Lambda {} -> do
+                    (outerWs, localWs) <- splitWanted env1 (irWanted rr)
+                    (s,b) <- closeBindingWithOpen False S.empty (S.fromList (map wtdHole outerWs))
+                        (ownedByOutward outerWs) env1 (irType rr) localWs (irExpr rr) emptyEff
+                    return (s,b,outerWs)
+                _ -> return (ordinarySch,irExpr rr,irWanted rr)
+            rb <- inferExpr (M.insert n sch env1) ienv body
+            let su = compose (irSub rb) (irSub rr)
+            return $ InferRes su (map (applyWanted su) (rhsWanted <> irWanted rb))
+                (apply su (irType rb)) (StrictLet n rhsIR (irExpr rb))
+                (applyEff su (unionEff (irNow rr) (irNow rb)))
 
     Handle body n ts ret retBody ops -> inferHandler env ienv body n ts ret retBody ops
 
@@ -515,11 +520,9 @@ splitWanted :: Checker m => TEnv -> [Wanted] -> m ([Wanted], [Wanted])
 splitWanted env ws = do
     st <- get
     let sub = effTypeSub st
-        root i = case apply sub (TVar i) of
-            TVar j -> Just j
-            _      -> Nothing
-        rooted t = S.fromList [j | i <- S.toList (ftv t), Just j <- [root i]]
-        envRoots = S.fromList [j | i <- S.toList (ftvTEnv env), Just j <- [root i]]
+        -- 看 zonk 后的类型（同 DN-043）：变量可能被换成含别的变量的复合类型。
+        rooted t = ftv (apply sub t)
+        envRoots = S.unions [ftv (apply sub (TVar i)) | i <- S.toList (ftvTEnv env)]
         varSets = map (rooted . wtdType) ws
         grow s =
             let s' = S.unions (s : [v | v <- varSets, not (S.null (v `S.intersection` s))])
@@ -527,19 +530,26 @@ splitWanted env ws = do
         linked = grow envRoots
     return $ partition (\w -> not (S.null (rooted (wtdType w) `S.intersection` linked))) ws
 
+-- | 绑定体是不是 lambda（剥 At/AnnT）。DN-042：lambda 体绑定（`let f = lambda …` /
+--   `def f = lambda …` / do 绑定）视同有参 def——不走 MR 默认化、随类型泛化。
+isLambdaBody :: E' -> Bool
+isLambdaBody e = case stripAt e of
+    Lambda {} -> True
+    _ -> False
+
 inferLet :: Checker m => TEnv -> IEnv -> Text -> E' -> E' -> m InferRes
 inferLet env ienv n rhs body = do
     (su, sch, rhsIR, initNow, outward) <- case stripAt rhs of
         Lambda {} | S.member n (freeVars rhs) -> do
-            (sub, bds) <- inferBindingGroupWithNotes False S.empty env ienv [Def n [] Nothing rhs]
+            (sub, bds, outward) <- inferBindingGroupWithNotes False True S.empty env ienv [Def n [] Nothing rhs]
             case bds of
-                [(_, ty, e)] -> return (sub, ty, e, emptyEff, [])
+                [(_, ty, e)] -> return (sub, ty, e, emptyEff, outward)
                 _ -> throwError $ Located Nothing DictConstrainDidNotConverge
         _ -> do
             rr <- inferExpr env ienv rhs
             let env1 = applyTEnv (irSub rr) env
             (otd, localWs) <- splitWanted env1 (irWanted rr)
-            (ty, e) <- closeBindingWithOpen True False (S.fromList (map wtdHole otd))
+            (ty, e) <- closeBindingWithOpen (not (isLambdaBody rhs)) S.empty (S.fromList (map wtdHole otd))
                 (ownedByOutward otd) env1 (irType rr) localWs (irExpr rr) (irNow rr)
             return (irSub rr, ty, e, if null (sPreds ty) then irNow rr else emptyEff, otd)
     rb <- inferExpr (M.insert n sch (applyTEnv su env)) ienv body
@@ -745,10 +755,12 @@ checkNonExhaustive denv t arms
     | otherwise = throwError $ Located Nothing $ NonExhaustivePat t
 
 inferBindingGroup :: Checker m => Set Text -> TEnv -> [IFrame] -> [Decl] -> m (TSub, [(Text, S', E')])
-inferBindingGroup = inferBindingGroupWithNotes True
+inferBindingGroup impSet outer ienv ds = do
+    (sub, bds, _) <- inferBindingGroupWithNotes True False impSet outer ienv ds
+    return (sub, bds)
 
-inferBindingGroupWithNotes :: Checker m => Bool -> Set Text -> TEnv -> [IFrame] -> [Decl] -> m (TSub, [(Text, S', E')])
-inferBindingGroupWithNotes annoate impSet outer ienv ds = do
+inferBindingGroupWithNotes :: Checker m => Bool -> Bool -> Set Text -> TEnv -> [IFrame] -> [Decl] -> m (TSub, [(Text, S', E')], [Wanted])
+inferBindingGroupWithNotes annoate splitLocal impSet outer ienv ds = do
     prepared <- mapM prepareDecl ds
     declared <- mapM declaredMono prepared
     let names = map declName ds
@@ -772,82 +784,146 @@ inferBindingGroupWithNotes annoate impSet outer ienv ds = do
     where
         note n action = if annoate then withNote ("in definition of " <> tick n) action else action
 
-        settle fuel sub schs ppd types hs sigMap
-            | fuel <= (0 :: Int) = throwError $ Located Nothing DictConstrainDidNotConverge
-            | otherwise = do
-                let renv = M.unions [applyTEnv sub schs, applyTEnv sub outer, applyTEnv sub hs]
-                (su, rev) <- foldM (inferOne renv) (sub, []) (zip ppd types)
-                let inferred = reverse rev
-                -- owned 只取环境，不含本批 scheme：批内绑定的类型变量正是
-                -- 要被默认/泛化的对象，算进去会把默认化整个关掉。
-                mapM_ (\(n, r) -> defaultAllFlexIn (monoOf ppd n)
-                        (ftvTEnv (applyTEnv sub outer)) (irType r) (irWanted r)) inferred
-                stD <- get
-                -- 签名变量的编号会被统一改写（`v` 归到对侧变量上）。每轮把根改回声明时
-                -- 的编号：量化集和内容保持一致，递归点才是签名的一个实例；否则 scheme
-                -- 逐轮换绑定名，定点检测永远不会收敛。无签名的 def 全走原路径。
-                --
-                -- 顺带在**每组约束定形之后**收掉「无前提全局实例能兑现」的那些（DN-028）：
-                -- 不收，这类约束会在多态递归点逐层加深
-                -- （`Measured v (Node v a)` → `Measured v (Node v (Node v a))`…），
-                -- 把 64 轮燃料烧光。规则见 dischargeOpen；closeBindingWithOpen 里
-                -- 还有一道同样规则的扫描，负责统一完成后才显出形状的那些。
-                let declVars n = maybe S.empty snd (M.lookup n sigMap)
-                    full = compose (effTypeSub stD) su
-                    renOf vs = M.fromList
-                        [(u, TVar v) | v <- S.toList vs, TVar u <- [apply full (TVar v)], u /= v]
-                    canon rn g t
-                        | M.null rn = (g, t)
-                        | otherwise = (map (applyPred rn) g, apply rn t)
-                    wantOf r = map (applyWanted (effTypeSub stD))
-                        (filter deferWanted (irWanted (applyInfer su r)))
-                discharged <- forM (zip3 (map fst inferred) types (map snd inferred)) $
-                    \(n, ty, r) -> do
-                        (_, kept) <- dischargeOpen renv (wantOf r)
-                        return (n, ty, kept)
-                let nextRaw = M.fromList
-                        [ (n, uncurry (Forall vs) (canon rn g (apply su ty)))
-                        | (n, ty, ws) <- discharged
-                        , let vs = declVars n
-                        , let rn = renOf vs
-                        , let g = map fst (nameGroups (groupWanted ws)) ]
-                    next = applyTEnv (effTypeSub stD) nextRaw
-                let old = applyTEnv su schs
-                    same = M.keysSet next == M.keysSet old &&
-                           all (\k -> alphaSchemeKey (next M.! k) == alphaSchemeKey (old M.! k)) (M.keys next)
-                if not same then settle (fuel - 1) su next ppd types hs sigMap
-                else finish su next (2 :: Int)
-            where
-                -- 最后一轮：用当前 scheme 环境展开全部函数体并 closeBinding。
-                -- closeBinding 可能再移动方案（隐藏字典增删）；若发生漂移，
-                -- 就用最终方案再展开一遍，保证「函数体参数」与「scheme」一致。
-                finish s0 envSchs rounds = do
-                    let env0 = M.union (applyTEnv s0 envSchs) (applyTEnv s0 outer)
-                    (fSu, fRev) <- foldM (inferOne env0) (s0, []) (zip ppd types)
-                    checked <- forM (reverse fRev) $ \(n, r0) -> do
-                        let r = applyInfer fSu r0
-                        defaultAllFlexIn (monoOf ppd n)
-                            (ftvTEnv (applyTEnv fSu outer)) (irType r) (irWanted r)
-                        stN <- get
-                        when (monoOf ppd n) $ flexCheck (numFlex stN `S.union` fracFlex stN)
-                        (sch, body) <- note n $ closeBinding (monoOf ppd n) (applyTEnv fSu outer) (irType r) (irWanted r) (irExpr r) (irNow r)
-                        case M.lookup n sigMap of
-                            Just (dt, vs) -> note n (verifySignature vs dt sch)
-                            Nothing -> return ()
-                        return (n, sch, body)
-                    let schemeKey x = (map predType (sPreds x), sType x)
-                        closedSchs = M.fromList [(n, sch) | (n, sch, _) <- checked]
-                        drifted = any (\(n, sch, _) -> maybe True ((/= schemeKey sch) . schemeKey) (M.lookup n envSchs)) checked
-                    if rounds > 0 && drifted
-                        then finish fSu closedSchs (rounds - 1)
-                        else return (fSu, checked)
+        -- ── DN-039：worklist 化 settle ─────────────────────────────────────
+        -- 旧实现每轮把整组 def 全部重推一遍，直到整组方案 α 不变；但「变化」
+        -- 只需要传播给组内真正引用了变化名字的 def（dirty 集）。无自引用的
+        -- 单 def 组第 1 轮就出结果、不再空跑确认轮。带 implicit 的组保守处理：
+        -- 组员方案同时是隐式候选（按类型匹配），任何变化都全组重推。
+        settle fuel sub schs ppd types hs sigMap = wave fuel sub schs groupNameSet ppd types hs sigMap
+          where
+            groupNameSet = S.fromList (map declName ppd)
+            impGroup = not (S.null (groupNameSet `S.intersection` impSet))
+
+            depsIn n = case [(b, ps) | Def n0 ps _ b <- ppd, n0 == n] of
+                ((b, ps) : _) -> (freeVars b `S.difference` S.fromList (map paramName ps))
+                    `S.intersection` groupNameSet
+                [] -> S.empty
+
+            dirtyAfter changed
+                | S.null changed = S.empty
+                | impGroup = groupNameSet
+                | otherwise = S.fromList
+                    [d | d <- S.toList groupNameSet, not (S.null (depsIn d `S.intersection` changed))]
+
+            wave fuel sub schs dirty ppd types hs sigMap
+                | fuel <= (0 :: Int) = throwError $ Located Nothing DictConstrainDidNotConverge
+                | otherwise = do
+                    let renv = M.unions [applyTEnv sub schs, applyTEnv sub outer, applyTEnv sub hs]
+                        tyOf = M.fromList (zip (map declName ppd) types)
+                        dyn = [(d, tyOf M.! declName d) | d@(Def n _ _ _) <- ppd, S.member n dirty]
+                    (su, rev) <- foldM (inferOne renv) (sub, []) dyn
+                    let inferred = reverse rev
+                    -- owned 只取环境，不含本批 scheme：批内绑定的类型变量正是
+                    -- 要被默认/泛化的对象，算进去会把默认化整个关掉。
+                    -- 签名声明变量（sigMap 的 declVars）加进 owned：默认化豁免（DN-041）。
+                    mapM_ (\(n, r) -> defaultAllFlexIn (monoOf ppd n)
+                            (ftvTEnv (applyTEnv sub outer)
+                                `S.union` maybe S.empty snd (M.lookup n sigMap))
+                            (irType r) (irWanted r)) inferred
+                    stD <- get
+                    -- 签名变量的编号会被统一改写（`v` 归到对侧变量上）。每轮把根改回声明时
+                    -- 的编号：量化集和内容保持一致，递归点才是签名的一个实例；否则 scheme
+                    -- 逐轮换绑定名，定点检测永远不会收敛。无签名的 def 全走原路径。
+                    --
+                    -- 顺带在**每组约束定形之后**收掉「无前提全局实例能兑现」的那些（DN-028）：
+                    -- 不收，这类约束会在多态递归点逐层加深
+                    -- （`Measured v (Node v a)` → `Measured v (Node v (Node v a))`…），
+                    -- 把 64 轮燃料烧光。规则见 dischargeOpen；closeBindingWithOpen 里
+                    -- 还有一道同样规则的扫描，负责统一完成后才显出形状的那些。
+                    let declVars n = maybe S.empty snd (M.lookup n sigMap)
+                        full = compose (effTypeSub stD) su
+                        renOf vs = M.fromList
+                            [(u, TVar v) | v <- S.toList vs, TVar u <- [apply full (TVar v)], u /= v]
+                        canon rn g t
+                            | M.null rn = (g, t)
+                            | otherwise = (map (applyPred rn) g, apply rn t)
+                        wantOf r = map (applyWanted (effTypeSub stD))
+                            (filter deferWanted (irWanted (applyInfer su r)))
+                    discharged <- forM [(n, tyOf M.! n, r) | (n, r) <- inferred] $
+                        \(n, ty, r) -> do
+                            (_, kept) <- dischargeOpen renv (wantOf r)
+                            return (n, ty, kept)
+                    let nextRaw = M.fromList
+                            [ (n, uncurry (Forall vs) (canon rn g (apply su ty)))
+                            | (n, ty, ws) <- discharged
+                            , let vs = declVars n
+                            , let rn = renOf vs
+                            , let g = map fst (nameGroups (groupWanted ws)) ]
+                        freshSchemes = applyTEnv (effTypeSub stD) nextRaw
+                        applied = applyTEnv su schs
+                        next = foldr M.delete applied (S.toList dirty)
+                            `M.union` freshSchemes
+                        changedKeys = [k | k <- S.toList (M.keysSet next `S.union` M.keysSet applied)
+                                     , fmap alphaSchemeKey (M.lookup k next) /= fmap alphaSchemeKey (M.lookup k applied)]
+                        -- 没被重推的 def 也可能被本轮替换「顺手」特化（共享变量）：
+                        -- 那也是方案内容变化，依赖它的 def 要进 dirty。
+                        touchedClean = [k | k <- S.toList (M.keysSet applied `S.difference` dirty)
+                                      , fmap alphaSchemeKey (M.lookup k applied) /= fmap alphaSchemeKey (M.lookup k schs)]
+                        nextDirty = dirtyAfter (S.fromList (changedKeys <> touchedClean))
+                        groupNames = T.unpack (T.intercalate "," (map declName ppd))
+                        roundNo = 65 - fuel :: Int
+                    dbgWants ("settle [" <> groupNames <> "] wave " <> show roundNo
+                              <> " dirty=" <> show (S.size dirty)
+                              <> (if S.null nextDirty then ": stable" else ": changed " <> show (S.toList (S.fromList (changedKeys <> touchedClean))))) $
+                      if S.null nextDirty
+                        then finish su next (2 :: Int)
+                        else wave (fuel - 1) su next nextDirty ppd types hs sigMap
+            -- 最后一轮：用当前 scheme 环境展开全部函数体并 closeBinding。
+            -- closeBinding 可能再移动方案（隐藏字典增删）；若发生漂移，
+            -- 就用最终方案再展开一遍，保证「函数体参数」与「scheme」一致。
+            finish s0 envSchs rounds = do
+                let env0 = M.union (applyTEnv s0 envSchs) (applyTEnv s0 outer)
+                (fSu, fRev) <- foldM (inferOne env0) (s0, []) (zip ppd types)
+                checked <- forM (reverse fRev) $ \(n, r0) -> do
+                    let r = applyInfer fSu r0
+                        -- 签名声明变量（DN-041）：默认化豁免，但仍进泛化。
+                        rigid = maybe S.empty snd (M.lookup n sigMap)
+                        envNow = applyTEnv fSu outer
+                    (sch, body, outward) <- if splitLocal
+                        -- DN-044：本地递归 let-lambda 的内层边界同 inferLet 非递归分支：
+                        -- 与外层环境变量相连的 want 拆出去交给外层边界解决（否则
+                        -- closeBinding 会把它们当歧义隐式参数报 AmbiguousImpType）。
+                        then do
+                            (otd, localWs) <- splitWanted envNow (irWanted r)
+                            (sch, body) <- note n $
+                                closeBindingWithOpen (monoOf ppd n) rigid
+                                    (S.fromList (map wtdHole otd)) (ownedByOutward otd)
+                                    envNow (irType r) localWs (irExpr r) (irNow r)
+                            return (sch, body, otd)
+                        else do
+                            defaultAllFlexIn (monoOf ppd n)
+                                (ftvTEnv envNow `S.union` rigid) (irType r) (irWanted r)
+                            stN <- get
+                            when (monoOf ppd n) $ flexCheckChecked rigid (numFlex stN `S.union` fracFlex stN)
+                            (sch, body) <- note n $ closeBinding (monoOf ppd n) rigid envNow (irType r) (irWanted r) (irExpr r) (irNow r)
+                            return (sch, body, [])
+                    case M.lookup n sigMap of
+                        Just (dt, vs) -> note n (verifySignature vs dt sch)
+                        Nothing -> return ()
+                    return (n, sch, body, outward)
+                let closedSchs = M.fromList [(n, sch) | (n, sch, _, _) <- checked]
+                    -- 漂移必须按 α 归一比较：每轮重推都给显式参数发新的类型变量编号，
+                    -- 拿裸编号 `schemeKey` 比会永远「漂移」（旧实现因此每组合都空跑满
+                    -- 3 轮 finish，DN-038）。谓词/类型 α 相等就算稳定。
+                    driftedNames = [n | (n, sch, _, _) <- checked
+                                  , maybe True (\old -> alphaSchemeKey sch /= alphaSchemeKey old)
+                                        (M.lookup n envSchs)]
+                dbgWants ("finish [" <> T.unpack (T.intercalate "," (map declName ppd)) <> "] left "
+                          <> show rounds <> (if null driftedNames then " clean" else " drifted=" <> show driftedNames)) $
+                  if not (null driftedNames) && rounds > 0
+                    then finish fSu closedSchs (rounds - 1)
+                    else if not (null driftedNames)
+                        then throwError $ Located Nothing (InstanceFixpointNotConverged driftedNames)
+                        else return ( fSu
+                                    , [(n, sch, body) | (n, sch, body, _) <- checked]
+                                    , concat [ws | (_, _, _, ws) <- checked] )
 
         -- 有参 def 泛化字面量变量（Haskell 式）；无参 def 仍是 MR 作用域。
         -- implicit def 是实例：总是泛化（Num a => Num (Dual a)）；
-        -- 普通 def 只有无参时才按 MR 单态默认。
+        -- lambda 体绑定（DN-042）视同有参 def，不走 MR 默认化。
         monoOf pd n
             | S.member n impSet = False
-            | otherwise = case [null ps0 | Def n0 ps0 _ _ <- pd, n0 == n] of
+            | otherwise = case [null ps0 && not (isLambdaBody b) | Def n0 ps0 _ b <- pd, n0 == n] of
                   (b: _) -> b
                   []     -> True
 
@@ -932,54 +1008,13 @@ litWantFail w e@(Located sp err) = case (wtdLit w, err) of
     litArg (TCon _ [t]) = t
     litArg t = t
 
--- alphaSchemeKey: structural key for convergence (DN-031).
--- settle instantiates fresh vars each round; seq comparison re-burns fuel forever.
--- Auto-generated pred names (container0, ...) are ignored: their index can drift.
--- Renumber by first occurrence (preds in order, then type): ascending-id order is
--- not permutation invariant, so a scheme whose var ids rotate each round would
--- never compare equal (TG.groupBy: pred Map k v + arg var permutes every round).
-alphaSchemeKey :: S' -> ([Pred], T')
-alphaSchemeKey sch = (map (renPred rn) ps, renT rn ty)
-  where
-    ps = sPreds sch
-    ty = sType sch
-    ordered = nub (concatMap inorder (map predType ps <> [ty]))
-    rest = S.toAscList (S.unions (map ftv (ty : map predType ps)))
-    rn = M.fromList (zip (ordered <> [i | i <- rest, i `notElem` ordered]) (map TVar [0 ..]))
-
-    inorder :: T' -> [Int]
-    inorder = \case
-        TVar i -> [i]
-        TList t -> inorder t
-        TTuple ts -> concatMap inorder ts
-        TFunc a e b -> inorder a <> inorderEff e <> inorder b
-        TCon _ ts -> concatMap inorder ts
-        _ -> []
-
-    inorderEff e =
-        concatMap (concatMap (concatMap inorder)) (M.elems (effParams e)) <> S.toAscList (effVars e)
-
-renPred :: TSub -> Pred -> Pred
-renPred rn = \case
-    Implicit t       -> Implicit (renT rn t)
-    NameImplicit n t -> NameImplicit n (renT rn t)
-    AutoImplicit _ t -> AutoImplicit "" (renT rn t)
-
-renT :: TSub -> T' -> T'
-renT rn = \case
-    TVar i -> M.findWithDefault (TVar i) i rn
-    TList t -> TList (renT rn t)
-    TTuple ts -> TTuple (map (renT rn) ts)
-    TFunc a e b -> TFunc (renT rn a) ((applyEff rn e) { effExclusions = M.empty }) (renT rn b)
-    TCon c ts -> TCon c (map (renT rn) ts)
-    t -> t
-
-closeBinding :: Checker m => Bool -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
-closeBinding mono outer ty wanted body now = do
+closeBinding :: Checker m => Bool -> Set Int -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
+closeBinding mono rigid outer ty wanted body now = do
     -- mono=True：MR 边界，所有未决字面量变量默认成 Int/Float；
     -- mono=False：有参 def，字面量变量随类型泛化，只默认歧义根。
-    defaultAllFlexIn mono (ftvTEnv outer) ty wanted
-    closeBindingWithOpen mono False S.empty S.empty outer ty wanted body now
+    -- rigid：签名声明过的变量（DN-027）——默认化豁免、仍在本边界量化（DN-041）。
+    defaultAllFlexIn mono (ftvTEnv outer `S.union` rigid) ty wanted
+    closeBindingWithOpen mono rigid S.empty S.empty outer ty wanted body now
 
 -- 柔性字的「根」：字面量变量经过统一可能指向另一个变量；
 -- 根集合用于默认化与泛化排除（避免把字面量共享到的参数变量泛化掉）。
@@ -1013,7 +1048,9 @@ defaultFlexSeeds mono ws tyVars owned seeds = do
         resolve i = case apply sub (TVar i) of
             TVar j -> Just j
             _      -> Nothing
-        rootOf t = S.fromList [j | i <- S.toList (ftv t), Just j <- [resolve i]]
+        -- 根的集合必须看「zonk 后的类型」：apply sub 可能把变量换成含别的变量的复合类型
+        --（a ↦ [b]），只跟直接 var→var 链（resolve）会漏掉 b，把它误当歧义变量默认掉。
+        rootOf t = ftv (apply sub t)
         tyRoots = S.unions (map rootOf [TVar i | i <- S.toList tyVars])
         wantVars = map rootOf (map wtdType ws)
         grow s =
@@ -1047,19 +1084,29 @@ defaultFlexSeeds mono ws tyVars owned seeds = do
             (M.fromList [(j, target j) | j <- S.toList pending]) (effTypeSub c) })
 
 -- 柔性字面量检查 = 默认化（实例是否存在的问题留给定稿阶段报 NumericLitMismatch）。
+-- exempt：签名声明变量（DN-041）——显式钉住的变量，即使与柔性变量共享根也不默认。
 flexCheck :: Checker m => S.Set Int -> m ()
-flexCheck = flexCheckAt Nothing
+flexCheck = flexCheckChecked S.empty
+
+flexCheckChecked :: Checker m => S.Set Int -> S.Set Int -> m ()
+flexCheckChecked exempt = flexCheckAtWith Nothing exempt
 
 flexCheckAt :: Checker m => Maybe Span -> S.Set Int -> m ()
-flexCheckAt _msp ids = do
+flexCheckAt msp = flexCheckAtWith msp S.empty
+
+flexCheckAtWith :: Checker m => Maybe Span -> S.Set Int -> S.Set Int -> m ()
+flexCheckAtWith _msp exempt ids = do
     st <- get
     let flex = flexRootsOf st
         frac = fracRootsOf st
+        exemptRoots = S.fromList
+            [ j | i <- S.toList exempt, TVar j <- [apply (effTypeSub st) (TVar i)] ]
         pending = S.fromList
             [ j | i <- S.toList ids
                 , TVar j <- [apply (effTypeSub st) (TVar i)]
                 , S.member j ids
                 , S.member j flex
+                , S.notMember j exemptRoots
             ]
         target j = if S.member j frac then TFloat else TInt
     unless (S.null pending) $
@@ -1079,8 +1126,8 @@ defaultFlexInWanted mono owned ty ws =
     defaultFlexSeeds mono ws (ftv ty) owned
         (S.unions (map (ftv . wtdType) ws))
 
-closeBindingWithOpen :: Checker m => Bool -> Bool -> Set HoleId -> Set Int -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
-closeBindingWithOpen mono resolveClosed open inherited outer ty0 wantedRaw body now = do
+closeBindingWithOpen :: Checker m => Bool -> Set Int -> Set HoleId -> Set Int -> TEnv -> T' -> [Wanted] -> E' -> Eff -> m (S', E')
+closeBindingWithOpen mono rigid open inherited outer ty0 wantedRaw body now = do
     initial <- get
     let provisional = freezeType initial ty0
         anchored = relationClosure initial $
@@ -1093,29 +1140,33 @@ closeBindingWithOpen mono resolveClosed open inherited outer ty0 wantedRaw body 
             modify (\c -> c { effDefs = M.insert v emptyEff (effDefs c) })
     validateEffects
     let ownedVars = ftvTEnv outer `S.union` inherited
-    defaultFlexInWanted mono ownedVars ty0 wantedRaw
+    -- rigid（签名声明变量）冻结默认化，但不算 ownedC（仍要泛化进 sVars）。
+    defaultFlexInWanted mono (ownedVars `S.union` rigid) ty0 wantedRaw
     st <- get
     let ownedC = relationClosure st ownedVars
         wanted0 = map (applyWanted (effTypeSub st)) wantedRaw
         (constLitWs, wanted1raw) = partition constLitWant wanted0
         constSolved = [(wtdHole w, Var "$litConst") | w <- constLitWs]
-    -- DN-028：到这里统一已经完成，能被无前提实例兑现的约束就地解掉（`measure x` 的
-    -- 目标要等结果变量与本边界类型合上才显出 `Measured v (Node v a)` 的形状）。
-    -- 解掉的洞直接填成候选引用，剩下的才进泛化/延迟分组。
-    -- DN-028 + DN-033：一次候选扫描，既兑现无前提唯一实例，也提交开放目标的
-    -- 实例改进绑定（`Container (Seq a0) a1` ⇒ a1=a0），别让可推变量被泛化出去。
-    (instSolved, wanted1) <- dischargeAndRefine outer wanted1raw
+    -- DN-040：约束求解工作列表（solve → zonk）。给定（具名隐式参数）保留进残差；
+    -- 闭合目标 resolve，开放目标 无前提兑现（DN-028）/ 实例改进（DN-033），
+    -- 迭代到不动点；残差换新后进入下面的泛化/隐藏参数分组。
+    sr <- solveWanteds CloseBoundary outer wanted1raw
     stI <- get
-    let ty = freezeType stI ty0
+    let instSolved = srSolved sr
+        wanted1 = srResidual sr
+        ty = freezeType stI ty0
         callNow = resolveEff stI now
         seedVars = S.unions [ftv ty, ftvEff callNow, S.unions (map (ftv . wtdType) wanted1)]
             `S.difference` ownedC
         genVars = relationClosure stI seedVars `S.difference` ownedC
-        flexExcl = if mono
+        -- 声明变量（rigid）即便和字面量柔性变量共享根，也要留在泛化集里（DN-041）。
+        rigidRoots = S.fromList
+            [ j | i <- S.toList rigid, TVar j <- [apply (effTypeSub stI) (TVar i)] ]
+        flexExcl = (if mono
             then numFlex stI `S.union` fracFlex stI `S.union` flexRootsOf stI
-            else S.empty
+            else S.empty) `S.difference` rigidRoots
 
-        concrete = if resolveClosed then isClosedType . wtdType else not . deferWanted
+        concrete = not . deferWanted
         propagates w = ftv (wtdType w) `S.isSubsetOf` genVars
 
         concreteWs = filter concrete wanted1
@@ -1125,6 +1176,11 @@ closeBindingWithOpen mono resolveClosed open inherited outer ty0 wantedRaw body 
     case badWs of
         w: _ -> throwError $ Located (wtdSpan w)
             (AmbiguousImpType (wtdType w))
+        [] -> return ()
+
+    -- 工作列表里解不出的闭合目标 / 字面量错误：泛化检查之后按规范顺序报第一个。
+    case srFailed sr of
+        (w, err): _ -> throwError (litWantFail w err)
         [] -> return ()
 
     concreteSolutions <- forM concreteWs $ \w -> do

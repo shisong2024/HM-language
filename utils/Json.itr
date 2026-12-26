@@ -5,8 +5,8 @@ module Json (
 );
 
 import Effects as E
-import Data.Map as M
-import Data.Abilities (toList) unqualified;
+import Container.Map as M
+import Container.Abilities (toList) unqualified;
 
 -- definition of JSON
 

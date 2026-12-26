@@ -38,7 +38,7 @@ evalwDepth expr = do
     return res
 
 eval :: Eval m => E' -> m V'
-eval e = ask >>= \env -> gets rtDepth >>= \d -> runC (evaluate env d e)
+eval e = ask >>= \env -> gets rtDepth >>= \d -> runC (evaluate env d True e)
 
 runC :: Eval m => Computation -> m V'
 runC = runCWith defaultHost
@@ -49,11 +49,18 @@ defaultHost t o v = if t == "Console" then applyPrim o [v] else throwError (Loca
 runCWith :: Eval m => (Text -> Text -> V' -> m V') -> Computation -> m V'
 runCWith host = loop
     where
-        loop = \case
+        -- 纯蹦床：只消化 Call 节点，自递归会被 GHC 优化成跳转，
+        -- 不经过 monad transformer（否则每次闭包调用都付一遍 StateT/ExceptT/ReaderT 的价）。
+        drive = \case
+            Call env' d' e (Continuation k) -> drive (bindC (evaluate env' d' True e) k)
+            c -> c
+
+        loop c0 = case drive c0 of
             Done v -> return v
             Failed e -> throwError e
             Request n o v sp (Continuation k) -> atSource sp (host n o v) >>= loop . k
             Primitive n vs env sp (Continuation k) -> atSource sp (local (const env) (applyPrim n vs)) >>= loop . k
+            Call {} -> error "runCWith: Call escaped drive (impossible)"
             FreshResume k -> resumeNext >>= loop . k
             UseResume i sp c -> do
                 used <- gets rtResumeUsed
@@ -72,10 +79,10 @@ resumeNext = do
     return i
 
 evalWith :: Eval m => (Text -> Text -> V' -> m V') -> E' -> m V'
-evalWith host e = ask >>= \env -> gets rtDepth >>= \depth -> runCWith host (evaluate env depth e)
+evalWith host e = ask >>= \env -> gets rtDepth >>= \depth -> runCWith host (evaluate env depth True e)
 
-evaluate :: Env -> Int -> E' -> Computation
-evaluate env d e = 
+evaluate :: Env -> Int -> Bool -> E' -> Computation
+evaluate env d inTail e = 
     if d > maxDepth then Failed (Located Nothing (RecursionLimited d)) 
     else case e of
         Impossible m -> Failed (Located Nothing (Unreachable m))
@@ -90,25 +97,31 @@ evaluate env d e =
         ListLit es -> values es (Done . VList)
         TupleLit es -> values es (Done . VTuple)
         BOpr bopr e1 e2 -> bindC (go e1) $ \va -> bindC (go e2) $ \vb -> arithmetic bopr va vb
-        At sp ex -> mapFailure sp (go ex)
+        At sp ex -> mapFailure sp (goT ex)
         Let t e1 e2 -> case stripAt e1 of
             Lambda x eb | recRhs e1 ->
-                let recEnv = M.insert t (VClosure x eb recEnv) env in evaluate recEnv d e2
-            _ -> bindC (go e1) (\v -> evaluate (M.insert t v env) d e2)
-        StrictLet t e1 e2 -> bindC (go e1) (\v -> evaluate (M.insert t v env) d e2)
-        Handle b n _ r rb arms -> handleC evaluate env d n r rb arms (go b)
+                let recEnv = M.insert t (VClosure x eb recEnv) env in evaluate recEnv d inTail e2
+            _ -> bindC (go e1) (\v -> evaluate (M.insert t v env) d inTail e2)
+        StrictLet t e1 e2 -> case stripAt e1 of
+            -- DN-045：自引用 lambda 的 do 绑定同 Let 打结（推断期已改走 Let 节点，
+            -- 这里兜底直接求值 StrictLet 的路径）。
+            Lambda x eb | recRhs e1 ->
+                let recEnv = M.insert t (VClosure x eb recEnv) env in evaluate recEnv d inTail e2
+            _ -> bindC (go e1) (\v -> evaluate (M.insert t v env) d inTail e2)
+        Handle b n _ r rb arms -> handleC evaluate env d inTail n r rb arms (go b)
         DictCall {} -> Failed $ Located Nothing UnelaboratedDictCall
         If c y n -> bindC (go c) $ \case
-            VBool b -> go (if b then y else n)
+            VBool b -> goT (if b then y else n)
             v       -> Failed $ Located Nothing $ IfNeedsBool v
         Lambda t expr -> Done $ VClosure t expr env
-        App f a -> bindC (go f) $ \vf -> bindC (go a) $ \va -> applyValue vf va
+        App f a -> bindC (go f) $ \vf -> bindC (go a) $ \va -> applyValue inTail vf va
         Match s arms -> bindC (go s) (`arm` arms)
-        AnnT a _ -> go a
+        AnnT a _ -> goT a
         ImpHole h -> Failed (Located Nothing (UnboundVariable
             ("internal implicit hole " <> T.pack (show h))))
     where
-        go = evaluate env d
+        go = evaluate env d False
+        goT = evaluate env d inTail
         values l k = case l of
             [] -> k []
             x: xs -> bindC (go x) (\v -> values xs (k . (v: )))
@@ -116,9 +129,9 @@ evaluate env d e =
             [] -> Failed $ Located Nothing $ NonExhaustiveMatch v
             (p, b): rest -> case matchP (p, v) of
                 Nothing -> arm v rest
-                Just bs -> evaluate (M.union (M.fromList bs) env) d b
-        applyValue f v = case f of
-            VClosure n b cap -> evaluate (M.insert n v cap) (d + 1) b
+                Just bs -> evaluate (M.union (M.fromList bs) env) d inTail b
+        applyValue inT f v = case f of
+            VClosure n b cap -> Call (M.insert n v cap) (if inT then d else d + 1) b (Continuation Done)
             VOperation n o -> Request n o v Nothing (Continuation Done)
             VResume i (Continuation k) -> UseResume i Nothing (k v)
             VPrim n ar args -> let args' = args ++ [v] in
@@ -204,9 +217,9 @@ recRhs e = case stripAt e of
     Lambda {} -> True
     _ -> False
 
--- 计数的是「累计函数应用层数」，尾递归走完全程也会累加，
--- 所以它实质是单条求值链的步数上限，不是 Haskell 栈深。
--- 实测 2000 行 CSV 的逐字符解析需要 >50000 步，故取 100000。
+-- 计的是**非尾调用**链深：尾调用走 `Call` 蹦床（runC 循环迭代），不递增；
+-- 非尾调用会在堆上累积待续 continuation，失控递归仍以 ~250 MB/s 吃内存，
+-- 所以保留上限兜底。纯尾循环理论上无限（和其它语言一样，靠 Ctrl-C 停）。
 maxDepth :: Depth
 maxDepth = 100000
 

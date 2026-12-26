@@ -1,0 +1,675 @@
+
+== build (cabal, -O2) ==
+Build profile: -w ghc-9.6.7 -O2
+In order, the following will be built (use -v for more details):
+ - interp-0.1.0.0 (lib) (file src\Interp\Eval.hs changed)
+ - interp-0.1.0.0 (test:interp-test) (dependency rebuilt)
+ - interp-0.1.0.0 (exe:interp) (dependency rebuilt)
+Preprocessing library for interp-0.1.0.0...
+Building library for interp-0.1.0.0...
+[10 of 16] Compiling Interp.Eval      ( src\Interp\Eval.hs, E:\_love\interp-p1-20261221\dist-newstyle\build\x86_64-windows\ghc-9.6.7\interp-0.1.0.0\opt\build\Interp\Eval.o ) [Source file changed]
+
+src\Interp\Eval.hs:93:16: warning: [GHC-63397] [-Wname-shadowing]
+    This binding for ��d�� shadows the existing binding
+      bound at src\Interp\Eval.hs:85:14
+   |
+93 |         RLit _ d _ _ -> Done $ VFloat d
+   |                ^
+[11 of 16] Compiling Interp.TypeCheck.Pattern ( src\Interp\TypeCheck\Pattern.hs, E:\_love\interp-p1-20261221\dist-newstyle\build\x86_64-windows\ghc-9.6.7\interp-0.1.0.0\opt\build\Interp\TypeCheck\Pattern.o ) [Interp.Eval changed]
+[12 of 16] Compiling Interp.TypeCheck.Elaboration ( src\Interp\TypeCheck\Elaboration.hs, E:\_love\interp-p1-20261221\dist-newstyle\build\x86_64-windows\ghc-9.6.7\interp-0.1.0.0\opt\build\Interp\TypeCheck\Elaboration.o ) [Interp.Eval changed]
+[13 of 16] Compiling Interp.Qualify   ( src\Interp\Qualify.hs, E:\_love\interp-p1-20261221\dist-newstyle\build\x86_64-windows\ghc-9.6.7\interp-0.1.0.0\opt\build\Interp\Qualify.o ) [Interp.Eval changed]
+
+src\Interp\Qualify.hs:15:1: warning: [-Wunused-imports]
+    The import of ��Text.Megaparsec�� is redundant
+      except perhaps to import instances from ��Text.Megaparsec��
+    To import instances alone, use: import Text.Megaparsec()
+   |
+15 | import Text.Megaparsec (SourcePos (sourceLine, sourceColumn), unPos)
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+src\Interp\Qualify.hs:166:24: warning: [GHC-63397] [-Wname-shadowing]
+    This binding for ��m�� shadows the existing binding
+      bound at src\Interp\Qualify.hs:133:19
+    |
+166 |             Impossible m -> Impossible m
+    |                        ^
+[15 of 16] Compiling Interp.TypeCheck.Infer ( src\Interp\TypeCheck\Infer.hs, E:\_love\interp-p1-20261221\dist-newstyle\build\x86_64-windows\ghc-9.6.7\interp-0.1.0.0\opt\build\Interp\TypeCheck\Infer.o ) [Interp.Eval changed]
+
+src\Interp\TypeCheck\Infer.hs:808:18: warning: [GHC-63397] [-Wname-shadowing]
+    This binding for ��fuel�� shadows the existing binding
+      bound at src\Interp\TypeCheck\Infer.hs:792:16
+    |
+808 |             wave fuel sub schs dirty ppd types hs sigMap
+    |                  ^^^^
+
+src\Interp\TypeCheck\Infer.hs:808:23: warning: [GHC-63397] [-Wname-shadowing]
+    This binding for ��sub�� shadows the existing binding
+      bound at src\Interp\TypeCheck\Infer.hs:792:21
+    |
+808 |             wave fuel sub schs dirty ppd types hs sigMap
+    |                       ^^^
+
+src\Interp\TypeCheck\Infer.hs:808:27: warning: [GHC-63397] [-Wname-shadowing]
+    This binding for ��schs�� shadows the existing binding
+      bound at src\Interp\TypeCheck\Infer.hs:792:25
+    |
+808 |             wave fuel sub schs dirty ppd types hs sigMap
+    |                           ^^^^
+
+src\Interp\TypeCheck\Infer.hs:808:38: warning: [GHC-63397] [-Wname-shadowing]
+    This binding for ��ppd�� shadows the existing binding
+      bound at src\Interp\TypeCheck\Infer.hs:792:30
+    |
+808 |             wave fuel sub schs dirty ppd types hs sigMap
+    |                                      ^^^
+
+src\Interp\TypeCheck\Infer.hs:808:42: warning: [GHC-63397] [-Wname-shadowing]
+    This binding for ��types�� shadows the existing binding
+      bound at src\Interp\TypeCheck\Infer.hs:792:34
+    |
+808 |             wave fuel sub schs dirty ppd types hs sigMap
+    |                                          ^^^^^
+
+src\Interp\TypeCheck\Infer.hs:808:48: warning: [GHC-63397] [-Wname-shadowing]
+    This binding for ��hs�� shadows the existing binding
+      bound at src\Interp\TypeCheck\Infer.hs:792:40
+    |
+808 |             wave fuel sub schs dirty ppd types hs sigMap
+    |                                                ^^
+
+src\Interp\TypeCheck\Infer.hs:808:51: warning: [GHC-63397] [-Wname-shadowing]
+    This binding for ��sigMap�� shadows the existing binding
+      bound at src\Interp\TypeCheck\Infer.hs:792:43
+    |
+808 |             wave fuel sub schs dirty ppd types hs sigMap
+    |                                                   ^^^^^^
+[16 of 16] Compiling Interp.TypeCheck ( src\Interp\TypeCheck.hs, E:\_love\interp-p1-20261221\dist-newstyle\build\x86_64-windows\ghc-9.6.7\interp-0.1.0.0\opt\build\Interp\TypeCheck.o ) [Interp.Eval changed]
+
+src\Interp\TypeCheck.hs:20:43: warning: [-Wunused-imports]
+    The import of ��unless�� from module ��Control.Monad�� is redundant
+   |
+20 | import Control.Monad (foldM, forM, forM_, unless, when)
+   |                                           ^^^^^^
+
+src\Interp\TypeCheck.hs:21:30: warning: [-Wunused-imports]
+    The import of ��sortOn�� from module ��Data.List�� is redundant
+   |
+21 | import Data.List (partition, sortOn)
+   |                              ^^^^^^
+
+src\Interp\TypeCheck.hs:505:20: warning: [GHC-63397] [-Wname-shadowing]
+    This binding for ��ftv�� shadows the existing binding
+      imported from ��Interp.TypeCheck.Solver�� at src\Interp\TypeCheck.hs:32:1-30
+    |
+505 |             addFtv ftv bs' = S.unions (ftv : [ftvS' (cScheme b) | b <- bs'])
+    |                    ^^^
+Preprocessing test suite 'interp-test' for interp-0.1.0.0...
+Preprocessing executable 'interp' for interp-0.1.0.0...
+Building executable 'interp' for interp-0.1.0.0...
+Building test suite 'interp-test' for interp-0.1.0.0...
+[1 of 1] Compiling Main             ( test\Spec.hs, E:\_love\interp-p1-20261221\dist-newstyle\build\x86_64-windows\ghc-9.6.7\interp-0.1.0.0\t\interp-test\opt\build\interp-test\interp-test-tmp\Main.o ) [Source file changed]
+[1 of 1] Compiling Main             ( app\Main.hs, E:\_love\interp-p1-20261221\dist-newstyle\build\x86_64-windows\ghc-9.6.7\interp-0.1.0.0\x\interp\opt\build\interp\interp-tmp\Main.o ) [Interp.Eval changed]
+
+app\Main.hs:298:5: warning: [GHC-63397] [-Wname-shadowing]
+    This binding for ��spanOf�� shadows the existing binding
+      imported from ��Interp.Parser�� at app\Main.hs:6:1-20
+    |
+298 |     spanOf i txt =
+    |     ^^^^^^
+
+app\Main.hs:706:35: warning: [-Wunused-matches]
+    Defined but not used: ��rp��
+    |
+706 |     compileModule mh mname a disp rp env content imps views =
+    |                                   ^^
+[2 of 2] Linking E:\\_love\\interp-p1-20261221\\dist-newstyle\\build\\x86_64-windows\\ghc-9.6.7\\interp-0.1.0.0\\x\\interp\\opt\\build\\interp\\interp.exe [Objects changed]
+[2 of 2] Linking E:\\_love\\interp-p1-20261221\\dist-newstyle\\build\\x86_64-windows\\ghc-9.6.7\\interp-0.1.0.0\\t\\interp-test\\opt\\build\\interp-test\\interp-test.exe [Objects changed]
+
+== hspec ==
+
+求值快速路径
+  投影取实际传入的字典字段，忽略外层同名值 [✔]
+  返回外层变量时不可误识别为投影 [✔]
+  投影不吞掉构造子不匹配 [✔]
+  嵌套模式仍检查常量和后备分支 [✔]
+  部分应用保留外部实参，内层同名形参正确遮蔽 [✔]
+  恒等函数和部分应用仍受非尾调用深度限制 [✔]
+  运行时按原语值分派，不绑定源程序里的运算符名 [✔]
+  整数除零仍报告原错误 [✔]
+  顶层闭包保留 uncons 隐式查找的 Maybe 构造子 [✔]
+  连续应用仍只执行一次实参效果，顺序从左到右 [✔]
+词法与空白
+  整数独占一行可以解析 [✔]
+  整数后面紧跟字母是 Parse error（不是把它当函数应用） [✔]
+  保留字不能当变量名 [✔]
+  单表达式入口 run 不认 def —— 它只在程序模式里合法 [✔]
+  标识符可以带数字、下划线和撇号 [✔]
+  不带行首空白的普通表达式 [✔]
+模块头解析（含跨行导出列表）
+  单行模块头 + 导出列表 [✔]
+  导出列表跨行 [✔]
+  无导出列表 → 第二项是 Nothing [✔]
+  跨行模块头剥离后行数不变、正文仍在原行 [✔]
+  模块头行尾不能再跟正文 [✔]
+  多个模块头报错 [✔]
+优先级与结合性
+  乘号比加号紧 [✔]
+  幂号比乘号紧 [✔]
+  加号左结合 [✔]
+  幂号右结合 [✔]
+  整除是向下取整 [✔]
+一元负号
+  裸负数 [✔]
+  连续负号 [✔]
+  负号比幂号松 [✔]
+  括号改变结合 [✔]
+  减一个负数 [✔]
+Float 与数值字面量
+  浮点字面量与运算 [✔]
+  浮点除法是真除 [✔]
+  5 + 1.2：整数字面量按上下文变 Float [✔]
+  do 绑定共享数值字面量变量 [✔]
+  未受 Float 约束的字面量默认 Int [✔]
+  标注 Float 的参数接受整数字面量 [✔]
+  Float 的比较与显示 [✔]
+  readFloat 解析失败给 None [✔]
+  整数字面量落进非数值类型要报错 [✔]
+  有参 def 的字面量随参数泛化 [✔]
+  泛型 inc 可以作用在 Float 上 [✔]
+  无参 def 仍 MR 默认：def n5 = 5 是 Int [✔]
+  小数字面量的类型是 Float（默认化） [✔]
+  Fractional 约束下默认 Float（/ 与 sqrt） [✔]
+  有参 def 的 Fractional 字面量也随参数泛化 [✔]
+  闭合且无候选的字典约束显示在 def 类型里 [✔]
+  非字面量的 Int 与 Float 混用仍是类型错 [✔]
+  let 不把外层变量的数值约束默认掉 [✔]
+  实例体里的 let 之后仍是泛化实例 [✔]
+整数是 Integer，不是机器字
+  2^100 精确 [✔]
+  2^63 不溢出 [✔]
+  超长字面量 [✔]
+  除零是 Eval error [✔]
+比较运算符
+  1 < 2 [✔]
+  1 <= 2 [✔]
+  2 < 2 [✔]
+  2 <= 2 [✔]
+  1 > 2 [✔]
+  2 > 1 [✔]
+  1 >= 2 [✔]
+  2 >= 2 [✔]
+  1 == 2 [✔]
+  1 != 2 [✔]
+  比较的结果是 Bool，可以参与运算（经 if） [✔]
+  比较比 +- 松：1 < 2 + 3 解析成 1 < (2 + 3) [✔]
+  比较比 +- 松：0 == 1 - 1 解析成 0 == (1 - 1) [✔]
+  但 a + b < c 本来就对，所以旧缺陷很难察觉 [✔]
+  == 是多态的：Bool 之间也能比 [✔]
+  == 是多态的：比较结果也能再比 [✔]
+Bool 与 if
+  true [✔]
+  false [✔]
+  if 取 then 分支 [✔]
+  if 取 else 分支 [✔]
+  条件不是 Bool 要报错 [✔]
+  两个分支类型不一致要报错 [✔]
+  两个分支都是函数时，类型统一 [✔]
+lambda / 闭包 / 词法作用域
+  单参数应用 [✔]
+  柯里化两参数 [✔]
+  裸 lambda 的类型是 a -> a [✔]
+  多参数缩写 lambda x y -> e 等价于柯里化 [✔]
+  非函数被应用要报错 [✔]
+  参数给多了要报错 [✔]
+  自应用触发 occurs check [✔]
+let 求值
+  let 绑非函数，取出来应当是那个值 [✔]
+  let 绑非函数，参与算术 [✔]
+  嵌套 let [✔]
+  let 绑函数，应用它应当真的归约一层 [✔]
+  let 绑柯里化函数 [✔]
+  let 绑非函数，括号包裹 [✔]
+  lambda 体内嵌 let [✔]
+  内层 let 遮蔽外层，且内层 RHS 看见的是外层 x [✔]
+  两个并列的 let [✔]
+  let 绑定的值只求值一次（共享） [✔]
+  递归函数：fact 5 [✔]
+  递归函数：fact 20（不溢出） [✔]
+  let 绑定的函数是多态的（对 Bool 也能用） [✔]
+  多态 let 在同一次求值里用两种类型 [✔]
+  词法作用域：闭包捕获定义处的 a，不是调用处的 [✔]
+  let 的非 lambda RHS 看不见自己：x = x 是未绑定，不是递归 [✔]
+  非 lambda RHS 仍然看得见外层的同名变量 [✔]
+let 解构绑定
+  二元组 [✔]
+  三元组 [✔]
+  嵌套元组 [✔]
+  元组里的 _ [✔]
+  整个模式就是 _ [✔]
+  被绑定的分量类型由 e 决定（不是自由变量） [✔]
+  单变量 let 的自递归没被影响 [✔]
+  脱糖后的体会正常报类型错 [✔]
+  e 不是元组 → 类型错 [✔]
+  脱糖临时名（$let@…）不泄漏进报错 [✔]
+  Just x → Parse error [✔]
+  [] → Parse error [✔]
+  整数字面量 → Parse error [✔]
+  h: t → Parse error [✔]
+列表与元组
+  列表字面量：类型与渲染 [✔]
+  空列表的类型是多态 [a]，不是 [Int] [✔]
+  嵌套列表 [✔]
+  列表元素类型必须一致：异构列表是类型错 [✔]
+  元组字面量：类型与渲染 [✔]
+  嵌套元组 [✔]
+  元组的两个位置各自独立多态 [✔]
+  元组长度必须一致（if 两侧） [✔]
+  列表里的元组 [✔]
+  let 的非 lambda RHS 里自引用：未绑定（列表/元组不会改变这个结论） [✔]
+  occurs check 仍然生效（列表里放自己） [✔]
+  列表上的 == 是结构化比较：相同为 true [✔]
+  列表上的 == 是结构化比较：元素不同为 false [✔]
+  元组上的 == 是结构化比较：相同为 true [✔]
+  元组上的 != 是结构化比较：不同为 true [✔]
+模式匹配
+  整数模式：从头往下试，第一个匹配的臂胜出 [✔]
+  整数模式：前面的臂不匹配时落到后面的臂 [✔]
+  Bool 模式 [✔]
+  列表模式：cons 臂绑定头与尾 [✔]
+  列表模式：空表臂 [✔]
+  cons 模式不写括号也行（: 右结合，臂体不会把 | 吃掉） [✔]
+  元组模式：嵌套也能取到内层 [✔]
+  通配符不绑定任何名字 [✔]
+  臂体里可以用 if [✔]
+  match 是表达式，能当实参 [✔]
+  cons 是内置函数，实参够了就归约（不是留着不动的 VPrim） [✔]
+  中缀冒号脱糖成 cons [✔]
+  cons 构造的值与列表字面量是同一种值（能被 cons 模式解构） [✔]
+  cons 的元素类型跟着走（多态） [✔]
+  各臂的结果类型必须一致 [✔]
+  元组模式的元数必须和 scrutinee 对得上 [✔]
+  列表模式不穷尽（只有 cons 臂）：类型检查就拒绝，不必等到运行期 [✔]
+  Bool 模式缺一半：类型检查拒绝 [✔]
+  Int 的穷尽性判不了 —— 放行，运行期报 Eval Error [✔]
+  全通配臂能兜住任何类型 [✔]
+  同一个模式里绑定两次：类型错 [✔]
+  嵌套模式里的重复也要抓到 [✔]
+  cons 模式里的重复也要抓到 [✔]
+  报的是最先重复的那个名字 [✔]
+  不同臂用同一个名字是合法的 [✔]
+  模式变量可以和外层同名（形参不算重复，臂内它是遮蔽的那个） [✔]
+  def 里的 match：参数与结果都保持多态 [✔]
+  模式绑定的变量不污染泛化：tail 能用在两种元素类型上 [✔]
+  递归 + 模式：自己写的 length（作用在 cons 构造的值上） [✔]
+  少写 with：报错要提到 with，不是 reserved symbol [✔]
+  臂里少写 ->：报错要提到 -> [✔]
+  臂体为空：缺表达式的地方要报 unexpected [✔]
+  少写 else / in：报 unexpected，不再误报 reserved symbol [✔]
+程序模式：def / SCC / 会话状态
+  两个解析入口均跳过行首空白 [✔]
+  0 参 def：def x = 1 先定义，下一行的表达式取到它 [✔]
+  带参 def 的类型是泛化后的 scheme，不是实例化的 T' [✔]
+  带参 def 能应用 [✔]
+  多参数 def 等价于柯里化 [✔]
+  def 体能调用【同一个批】里更早定义的 def（两者不同 SCC） [✔]
+  def 体能调用【上一行】定义的 def（跨批，会话 Env 必须真的接上） [✔]
+  跨批三级链 f → g → h [✔]
+  def 体能读到会话里 0 参 def 的值 [✔]
+  参数名遮蔽同名的外层 def：def b a = a + 1 里的 a 是参数 [✔]
+  回归：用户报的 max2/max3 —— 两个 def 分两行，第三行调用 [✔]
+  互递归：even/odd 在同一个批里由同一个 SCC 一起定型并一起结绳 [✔]
+  会话里重定义遮蔽旧定义（TEnv 与 Env 都要覆盖） [✔]
+  计数器跨行单调：第二行的类型变量编号不回到 0 [✔]
+  一行里只要有类型错误，整行不提交（调用方保留旧会话） [✔]
+  def 绑定的语法是 =，lambda 参数用 ->（两者不一致，见报告） [✔]
+ADT：data / 构造子 / 构造子模式
+  零参 data：构造子是值，且类型就是 data 名 [✔]
+  带参 data 能声明（当前红：parseData 的 varName 不吃空格） [✔]
+  构造子模式：match 能匹配构造子 [✔]
+  ADT 让多态 head 第一次写得出来（这是整件事的收益） [✔]
+  构造子部分应用：还差参数时不报错，饱和后就是值 [✔]
+  构造子模式数量不符要报错 [✔]
+  未声明的构造子在模式里要报错 [✔]
+  穷尽性：漏了构造子要报错 [✔]
+  重复的 data / 构造子名要报错 [✔]
+  occurs check：Node l l l 要报 Occurs check failed，不能挂死 [✔]
+  标注 e :: T 的变量是新鲜的：不泄漏到外面 [✔]
+  标注写出了具体类型：对不上要报错 [✔]
+错误位置渲染（Span）
+  未绑定变量：有插入符，且源行回显正确 [✔]
+  插入符的列号 == 出错 token 在源码行里的列号 [✔]
+递归与终止
+  阶乘 [✔]
+  斐波那契 [✔]
+  尾递归 5000 层 [✔]
+  尾递归 150000 层（超过旧深度上限） [✔]
+  互递归 5000 层 [✔]
+  高阶：把递归函数当参数传来传去 [✔]
+  let 绑定的递归函数 [✔]
+  递归函数跨行定义后仍可调用（会话 Env 接得上） [✔]
+已知缺陷（断言当前行为，修好后请搬走）
+  互递归只有 def 支持；let 仍然不行（let 不是互递归结点） [✔]
+属性测试（QuickCheck）
+  加法全链路成立 [✔]
+    +++ OK, passed 100 tests.
+  乘法全链路成立 [✔]
+    +++ OK, passed 100 tests.
+  恒等函数应用 [✔]
+    +++ OK, passed 100 tests.
+  f -3 被解析成减法，不是「把 f 应用到 -3」 [✔]
+  小于号与 Prelude 一致 [✔]
+    +++ OK, passed 100 tests.
+  括号包裹不改变语义 [✔]
+    +++ OK, passed 100 tests.
+隐式参数
+  唯一的具体候选会被自动填入调用点 [✔]
+  候选写在后面也能解析（整批一起检查，与声明顺序无关） [✔]
+  具体字典以命名约束保留在调用接口 [✔]
+  开放字典的实例改进：负载变量被重复变量头钉回元素类型 [✔]
+  prelude 的 ordInt 真的能当候选被选中 [✔]
+  缺字典在调用处报出需要的类型 [✔]
+  缺字典调用错误带位置 [✔]
+  默认候选歧义在调用处报错 [✔]
+  用了参数才留下约束：def a {o :: Ord a} = o [✔]
+  当前行为（缺陷）：没用到隐式参数时它静默蒸发 [✔]
+  包装式实例自引用被 occurs check 拒绝（旧缺陷已修复） [✔]
+  带上下文的候选现在被接受（R5 容器工厂） [✔]
+  互递归：约束经传播到 od（自动字典名不在显示层露出） [✔]
+  一个坏 def 不会阻止同批后面的 def 被检查 [✔]
+自定义操作符
+  def 符号名 + infixr 声明 [✔]
+  只 def 不声明：默认 infixl 9 [✔]
+  括号写法 def (<+>) 等价 [✔]
+  声明能在 def 前面（顺序无关） [✔]
+  ★ 声明真的在动优先级：infixl 9 紧过 + [✔]
+  ★ 声明真的在动优先级：infixl 1 松过 + [✔]
+  infixr 是右结合 [✔]
+  infix 链式被拒（不是悄悄左结合） [✔]
+  一元负号不吃用户操作符：-1 <+> 2 [✔]
+  算术运算符已是普通用户操作符：单独声明 fixity 合法 [✔]
+  字符集：. : # 不是操作符名 [✔]
+  保留符号 | 不能作为用户操作符 [✔]
+  $ 现在是合法用户操作符名 [✔]
+  def (+) 覆盖 prelude 的 + [✔]
+  def (<) 可以替换库比较函数 [✔]
+  对照：声明独占一行时 fixity 生效 [✔]
+  同一行写在 def 后面的 infix 声明生效 [✔]
+  同一行非法优先级 12 被拒 [✔]
+  合法单行声明可以解析 [✔]
+DictCall 精确字典传参与递归接口
+  default [✔]
+  only-o1 [✔]
+  only-o2 [✔]
+  both-reversed [✔]
+  argument-position [✔]
+  lexical-isolation [✔]
+  ordinary-argument-isolation [✔]
+  rhs-isolation [✔]
+  wrapper [✔]
+  alias [✔]
+  partial [✔]
+  parenthesized-partial [✔]
+  no-ordinary-args [✔]
+  unknown-label [✔]
+  duplicate-label [✔]
+  wrong-type [✔]
+  missing-global [✔]
+  legacy-rejected [✔]
+  scc-single-direction [✔]
+  recursive-default [✔]
+  recursive-explicit [✔]
+  recursive-inferred [✔]
+  recursive-let-explicit [✔]
+  recursive-unknown [✔]
+  mutual-explicit [✔]
+  unshared-types [✔]
+  highorder-rejected [✔]
+  foo-four [✔]
+R0 收尾与 R2 操作符
+  r0-trailing [✔]
+  r0-string [✔]
+  r0-apostrophe [✔]
+  r0-minus [✔]
+  r0-semicolon-string [✔]
+  r0-offset [✔]
+  r0-fix-error [✔]
+  跨 data 同名字段合法，按 scrutinee 类型解析 [✔]
+  同名字段可以有不同类型（Int vs String） [✔]
+  具体类型的记录更新 r { f = v } 保留未更新字段 [✔]
+  记录构造缺字段：错误带行:列定位（不再指向文件开头） [✔]
+  访问不属于该 data 的字段被拒绝 [✔]
+  r0-same-line [✔]
+  r2-reference [✔]
+  r2-right [✔]
+  r2-left [✔]
+  r2-map [✔]
+  r2-strings [✔]
+  r2-ordering [✔]
+  r2-arithmetic-ref [✔]
+  r2-minus-power [✔]
+  r2-precedence [✔]
+  r2-chained [✔]
+  r2-override [✔]
+  r2-user-no-space [✔]
+  r2-custom-sections [✔]
+  r2-list-ord-recursive-candidate [✔]
+  r2-sort [✔]
+  comment masking preserves exact CRLF and offsets [✔]
+  escaped quotes do not start comments [✔]
+  single expression comments use the same scanner [✔]
+  operator reference retains its propagated dictionary scheme [✔]
+  fixity rejects multi-digit zero [✔]
+R3 pure output log
+  putStr returns the existing Unit constructor [✔]
+  putStr keeps its bytes without adding newline [✔]
+  putStrLn stores the newline request separately [✔]
+  empty output and embedded newline remain observable events [✔]
+  expression events preserve evaluation order [✔]
+  lambda depth restoration does not drop output [✔]
+  ordinary let shares one evaluated output request [✔]
+  an unused branch produces no request [✔]
+  left to right tuple evaluation preserves requests [✔]
+  map can invoke the new ordinary function [✔]
+  recursive output preserves every request [✔]
+  a non-function definition initializes output once [✔]
+  a deferred closure does not execute merely by definition [✔]
+  prefix output survives a caught expression failure [✔]
+  prefix output survives fatal definition initialization failure [✔]
+  ill-typed nested output never executes raw source [✔]
+  ill-typed output argument does not produce a request [✔]
+  each evaluation starts with a fresh output log [✔]
+  Unicode and escapes remain decoded text in the event [✔]
+  many requests preserve sequence length and order [✔]
+  missing Unit cannot enqueue an invalid output request [✔]
+参数化 effect、handler 与 do
+  状态传递式深 handler 串起 get/set 并返回终态 [✔]
+  resume 只能用一次：第二次 resume 报 EvalError [✔]
+  handler 可以丢弃续体（abort），直接给答案 [✔]
+  未处理的操作向内层 handler 之外转发（嵌套 handler 各管一个 effect） [✔]
+  handler 必须恰好覆盖每个操作一次（静态拒绝漏 arm） [✔]
+  操作的类型带 effect row；def 引用后 row 保留 [✔]
+  处理掉一个 effect 后，另一个 effect 仍留在残余类型里 [✔]
+  用户 handler 能拦截内置 Console，吞掉输出 [✔]
+  FileIO handler：readFileRaw 的续体接受文件内容字符串（回归：曾因 readFileRaw 被误标成 Either String Unit 而拒绝） [✔]
+  do 从左到右求值，未使用的绑定也被强制初始化（StrictLet） [✔]
+  do 里后一个绑定可遮蔽前一个同名绑定 [✔]
+  do 可以嵌套 [✔]
+  空 do 块解析失败 [✔]
+  以绑定结尾的 do 块被拒绝（必须以表达式收尾） [✔]
+同名 effect 的多实例（保守 A）
+  两个不同载荷的 raise 在同一名下并存 [✔]
+  handler 只消化自己的实例，其余留在残差行 [✔]
+  两层 handler 把两条实例都处理掉 [✔]
+  能统一的载荷仍旧并成一条实例（旧行为不变） [✔]
+字段多态（Stage 2）
+  多态投影：同一函数作用于不同 data、不同字段类型 [✔]
+  多态投影的类型带 getter 记录行约束 [✔]
+  多态更新：r {v = x} 泛型作用，未改字段保留 [✔]
+  多态更新的类型带 setter 记录行约束 [✔]
+  多态投影可高阶传递：twice inc 把 n 加两次 [✔]
+  链式读改：(p{v=..}).v 同时留下 getter 和 setter 约束 [✔]
+  多态投影到没有该字段的具体 data 报错 [✔]
+  字段在任何 data 都不存在时，多态定义报友好错误（不泄漏内部名） [✔]
+显式参数类型标注 (x :: T)
+  标注把字段访问钉成单态：def getNameP (r :: Person) = r.name [✔]
+  标注后拒绝其它同名字段的类型（Cat 不是 Person） [✔]
+  标注基本类型 (x :: Int) [✔]
+  标注里的未知类型报错 [✔]
+  标注含类型变量时照常泛化 (o :: Ord a) [✔]
+  对照：不标注时同一函数是多态的（带记录行约束） [✔]
+def 类型签名
+  签名只钉类型：def idy (x :: a) :: a = x [✔]
+  多态递归：递归点的类型参数变复杂，HM 推不出、签名能给出 [✔]
+  对照：同一个函数不写签名就倒在场展开上（Occurs check） [✔]
+  签名的箭头不要求纯：没写 effect 行就是开放行 [✔]
+  写出 effect 行就是上界：{FileIO} 挡不住 Console [✔]
+  没标注的参数不算声明过的：钉成 Int 也不报签名过宽 [✔]
+  签名过宽（变量被函数体钉死）定向报错 [✔]
+  签名过宽（两个变量被合并）定向报错 [✔]
+  签名与函数体不符时按普通类型不匹配报错 [✔]
+  签名里的未知类型带定位注记 [✔]
+  隐式字典跟着签名走：递归点自己带约束也能算 [✔]
+  多条模式方程共用一个签名（只写在首行也覆盖全部） [✔]
+  两条方程写出不一致的签名：定向报错 [✔]
+无前提实例兑现含变量的目标
+  有全局无前提实例就当场解掉，不外抛约束 [✔]
+  多态递归的约束不再逐层加深（以前会烧光 64 轮燃料） [✔]
+  有前提的实例不兑现：C (a, Int) 仍需调用方提供 [✔]
+  候选歧义时不猜：两条同头无前提实例共存，约束原样保留 [✔]
+  用户点名声明并使用的隐式参数不被实例顶掉 [✔]
+实例与普通定义两层不动点（DN-038）
+  普通 def 的前提被实例兑现、调用链两端方案一致 [✔]
+约束求解顺序无关（DN-039）
+  两个 want 交换出现顺序，类型与运行值一致 [✔]
+约束求解工作列表（DN-040）
+  具名闭合约束保留为命名谓词，不被局部实例顶掉 [✔]
+签名声明变量豁免默认化（DN-041）
+  无参 def 带签名：Num a => Poly1 a（fromInt 与字面量两种写法） [✔]
+  对照：无签名无参 def 仍按 MR 默认 Int [✔]
+lambda 体绑定视同有参 def（DN-042）
+  let / 顶层 / do 里的 lambda 绑定泛化，数值不再默认成 Int [✔]
+  递归 let-lambda 泛化后仍按调用点定型 [✔]
+  对照：无参非 lambda 值绑定仍 MR 默认 [✔]
+默认化根集合看 zonk 后的类型（DN-043）
+  内联 :: a 注解共享 + 结构替换：不误默认成 Int [✔]
+递归 let-lambda 的外层隐式约束外抛（DN-044）
+  与外层注解变量相连的 Fractional 约束上抛给包裹函数 [✔]
+do 绑定自引用 lambda 按 let 递归（DN-045）
+  do 里的 go = lambda … go … 递归自身，与 let 版本同型同值 [✔]
+  外层同名 go 不再被捕获（自引用 = 递归） [✔]
+  非自引用 do 绑定语义不变（字面量共享默认 + lambda 绑定泛化） [✔]
+impossible 兜底臂
+  兜底臂不再污染效果行 [✔]
+  对照：同一个位置用 raise 收场就会带上 Error 效果 [✔]
+  跑到就报错，消息保留 [✔]
+  不带消息也能用 [✔]
+  类型任意：元组位置也能填，调用不 trap 时正常返回 [✔]
+  底可以出现在任何类型位置：函数返回类型也能量化成 a [✔]
+  没有削弱穷尽检查：漏臂照样报 [✔]
+  保留字按词边界生效：impossibleThing 仍是普通名字 [✔]
+ability derived 自动访问器
+  尾撇字段生成同名访问器（scheme 与手写一致） [✔]
+  调用点由全局实例解字典并正常求值 [✔]
+  非尾撇字段不生成访问器 [✔]
+  没有 derived 时不生成 [✔]
+  与手写同名定义冲突报 DuplicateDef [✔]
+guard 块
+  基本分类：guard 作为 def body [✔]
+  首个成立分支优先（后面的真分支不取） [✔]
+  guard 可嵌套 [✔]
+  guard 是表达式：可作语句，也可括号内嵌进算式 [✔]
+  条件强制为 Bool：guard { n -> .. } 使 n :: Bool [✔]
+  缺 else 兜底被拒绝 [✔]
+  else 只能出现一次且在最后 [✔]
+  空 guard 块解析失败 [✔]
+模式函数方程（A1）
+  Stage1 构造子模式参数：与手写 match 等价 [✔]
+  Stage1 record 模式参数：def getAge (Person { age = a }) = a [✔]
+  Stage1 tuple 模式参数：def sum2 (x, y) = x + y [✔]
+  Stage1 标注与模式混合：(x :: Int) 仍钉住类型 [✔]
+  Stage1 单方程非穷尽（多构造子只覆盖一个）被 match 现有检查拒绝 [✔]
+  Stage2 多方程覆盖多构造子后穷尽 [✔]
+  Stage2 递归多方程（cons） [✔]
+  Stage2 首个匹配优先：后面的死方程不取 [✔]
+  Stage2 字面量方程 + catch-all 兜底 [✔]
+  Stage2 互递归的多方程 [✔]
+  Stage2 算子也能多方程（列表拼接，递归） [✔]
+  Stage2 与 guard 组合 [✔]
+  Stage2 隐式参数在多方程间一致时正常合并 [✔]
+  Stage2 元数不一致：定向报错 [✔]
+  Stage2 隐式参数不一致：定向报错 [✔]
+  Stage2 合并后仍缺构造子：非穷尽报错 [✔]
+  Stage2 多条同名模式方程合并成一个 def [✔]
+  全普通参数的重名不合并（保留既有 DuplicateDef 行为） [✔]
+编译器回归：deps 扣参数
+  参数名与顶层 def 同名不造成假 SCC / 单态化 [✔]
+
+Finished in 2.3288 seconds
+427 examples, 0 failures
+
+== check isolation ==
+PASS: static imports, Prelude, server cache, diagnostics, execution control
+
+== golden ==
+解释器：/mnt/e/_love/interp-p1-20261221/dist-newstyle/build/x86_64-windows/ghc-9.6.7/interp-0.1.0.0/x/interp/opt/build/interp/interp.exe
+
+✓ 基线（test.txt）
+✓ 解析错误（test/parse-errors.txt）
+✓ 模块×字段多态（test/modfield.txt）
+✓ 选择性导入 + 裸名（test/modsel.txt）
+✓ 裸名与本文件定义冲突（test/modsel-clash.txt）
+✓ 导出列表隐藏（test/modsel-hidden.txt）
+✓ hiding 隐藏（test/modsel-hide.txt）
+✓ CSV 库 M1（test/csv-m1.txt）
+✓ M3 数据管线（test/pipeline.txt）
+✓ Float 与数值字面量（test/float.txt）
+✓ Floating + Complex（test/complex.txt）
+✓ Number 家族（test/numcols.txt）
+✓ 选择性导入 × 隐式候选（test/modsel-imp.txt）
+✓ 字面量重载（test/lit-overload.txt）
+✓ 同名 effect 多实例（test/eff-multi.txt）
+✓ Logic 模型求值（test/logic.txt）
+✓ def 类型签名（test/sig.txt）
+✓ impossible 兜底臂（test/impossible.txt）
+✓ 无前提实例兑现开目标（test/inst-open.txt）
+✓ 别名身份回归（test/alias-id.txt）
+✓ ability derived 自动访问器（test/derived.txt）
+✓ 同尾默认别名的 unqualified 导入（test/dupalias.txt）
+✓ 同尾别名下裸名冲突的诊断定位（test/dupalias-clash.txt）
+✓ JSON round-trip（test/parsejson.txt）
+✓ --check-types 结构化输出（test/check-types.itr）
+✓ --check-server 常驻检查（两个请求两行 JSON）
+
+· 已知缺陷行为未变（test/known-bugs.txt）
+  当前为空 —— 没有已知缺陷被固化。
+  新发现的缺陷请写进 test/known-bugs.txt 并重生成 test/known-bugs.current.txt。
+  修好一条，这里就会报警 —— 这正是它的用途。
+
+✓ REPL 求值了管道输入的最后一行
+✓ REPL 跨行保持定义（def 后能用）
+✓ REPL 里 0 参 def 也能用
+✓ REPL 的 :t 打印表达式类型
+✓ REPL 的 :t 尾部带分号也收
+✓ REPL 的 :t 认得会话里的 def
+✓ REPL 解析错误不退出、继续下一行
+✓ REPL 类型变量显示从 a0 起编号
+✓ 长会话里 :t 仍从 a0 起编号（不泄漏计数器原值）
+✓ REPL def 体能调用上一行定义的 def
+✓ REPL 用户报的 max2/max3 三行会话
+R3 output golden passed
+
+基线全绿。
+
+== bench guard ==
+PASS: exit status, wrong float, wrong ordering, stale CSV, failed first round
+
+== bench (RUNS=1 smoke) ==
+解释器：/mnt/e/_love/interp-p1-20261221/dist-newstyle/build/x86_64-windows/ghc-9.6.7/interp-0.1.0.0/x/interp/opt/build/interp/interp.exe
+RUNS=1  RTS=1
+fib	1	2010	7571	0	ok
+float-sum	1	651	1434	0	ok
+list-ops	1	744	1920	0	ok
+pipeline	1	2725	7675	0	ok
+已写入 bench/results-latest.txt
+
+✅ 基线全绿

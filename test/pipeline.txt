@@ -5,8 +5,8 @@
 import Data.Csv as C;
 import Data.Table as T;
 import Data.Group as DG;
-import Data.Map as M;
-import Report;
+import Container.Map as M;
+import Data.Report;
 import Effects as E;
 
 def salesPath = "test/sales.csv";

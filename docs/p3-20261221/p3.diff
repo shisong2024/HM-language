@@ -1,0 +1,786 @@
+diff --git a/app/Main.hs b/app/Main.hs
+index 38c3f92..ecb2aac 100644
+--- a/app/Main.hs
++++ b/app/Main.hs
+@@ -1,7 +1,10 @@
+ {-# LANGUAGE OverloadedStrings, LambdaCase #-}
+ {-# LANGUAGE FlexibleContexts, ScopedTypeVariables #-}
++{-# LANGUAGE TemplateHaskell #-}
+ module Main where
+ 
++import PreludeImage (makeImage, readImage)
++
+ import Interp.Eval
+ import Interp.Parser
+ import Interp.Pretty
+@@ -30,7 +33,7 @@ import System.IO (stderr, stdout, hFlush, isEOF, hSetBuffering, BufferMode (Line
+ import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
+ import System.IO.Unsafe (unsafePerformIO)
+ import Data.Time.Clock (UTCTime)
+-import System.Environment (getArgs)
++import System.Environment (getArgs, lookupEnv)
+ import System.Exit (exitWith, ExitCode (ExitFailure))
+ import System.Directory (canonicalizePath, doesFileExist, getModificationTime, getFileSize)
+ import System.FilePath (takeDirectory, normalise, isAbsolute, (</>))
+@@ -52,18 +55,17 @@ main = do
+         _ -> dispatch args
+ 
+ dispatch :: [String] -> IO ()
++dispatch ["--check-server"] = checkServer
+ dispatch args = do
+     let mode = case args of
+             ["--check-types", _] -> CheckOnly
+             ["--check-json", _]  -> CheckOnly
+-            ["--check-server"]   -> CheckOnly
+             _                    -> Execute
+-    base <- withPrelude mode initSession
++    base <- withPrelude mode
+     case args of
+         ["--check-types", path] -> do
+             writeIORef moduleMemoOn True
+             checkTypesFile base path
+-        ["--check-server"] -> checkServer base
+         ["--check-json",  path] -> checkTypesFile base path
+         [path] -> runFile base path
+         []     -> do
+@@ -152,25 +154,34 @@ memoValid memo seen k
+ 
+ -- | 常驻检查进程：stdin 每行一个文件路径，每个请求输出一行 JSON。
+ -- 复用进程内的 prelude 与模块缓存（模块按 mtime 失效），保存后的温启动只查目标文件。
+-checkServer :: Session -> IO ()
+-checkServer base = do
++checkServer :: IO ()
++checkServer = do
+     writeIORef moduleMemoOn True
+     hSetBuffering stdout LineBuffering
+-    go
++    go Nothing
+   where
+-    go = do
++    go cached = do
+         done <- isEOF
+-        if done then return ()
+-        else do
+-            line <- TIO.getLine
+-            let path = T.unpack (T.strip line)
+-            if null path then go else do
+-                checkTypesFile base path
+-                    `catch` \(e :: SomeException) ->
+-                        emitCheckJson "" [] [] Nothing
+-                            [(Nothing, "check-server: " <> T.pack (show e))]
++        unless done $ do
++            path <- T.unpack . T.strip <$> TIO.getLine
++            if null path then go cached else do
++                next <- request cached path `catch` \(e :: SomeException) -> do
++                    emitCheckJson "" [] [] Nothing
++                        [(Nothing, "check-server: " <> T.pack (show e))]
++                    pure Nothing
+                 hFlush stdout
+-                go
++                go next
++    request cached path = do
++        content <- readFileSafe preludePath
++        -- A changed Prelude invalidates every module typed against it.
++        -- With imports, rebuild the base until we can track that graph too.
++        base <- case (content, cached) of
++            (Right tx, Just (old, s)) | tx == old -> pure s
++            _ -> writeIORef moduleMemo M.empty >> loadPrelude CheckOnly content
++        checkTypesFile base path
++        pure $ case content of
++            Right tx | null (importLines tx) -> Just (tx, base)
++            _ -> Nothing
+ 
+ {-# NOINLINE moduleMemoOn #-}
+ moduleMemoOn :: IORef Bool
+@@ -502,9 +513,10 @@ inferBatch ss prs = runState
+ 
+ installTypes :: SynTable -> Program -> DEnv -> CProgram -> Counter -> Session -> Session
+ installTypes pendingSyns prs denv checked n ss = ss
+-    { sTEnv   = foldr M.delete (M.union nTEnv (sTEnv ss)) stale
++    { sTEnv   = installed
+     , sEnv    = foldr M.delete (sEnv ss) stale
+-    , sNext   = n
++    , sNext   = if null (effRels n) && closedEnvironment installed
++                  then emptyCounter (nextId n) else n
+     , sDEnv   = denv
+     , sFields = M.filter (not . null)
+           . M.map (filter (\fi -> fiCtor fi `notElem` stale))
+@@ -514,7 +526,7 @@ installTypes pendingSyns prs denv checked n ss = ss
+     }
+   where
+     tps = cTypes checked
+-    nTEnv = cTEnv checked
++    installed = foldr M.delete (M.union (cTEnv checked) (sTEnv ss)) stale
+     newCs = concatMap (map fst . dCtors) (dataDeclsOf prs)
+     stale = [c | d <- dataDeclsOf prs, Just cs <- [M.lookup (dName d) (denvDatas (sDEnv ss))]
+         , c <- cs, c `notElem` newCs]
+@@ -1404,15 +1416,18 @@ runBatch = go Nothing
+         content <- readFileSafe preludePath
+         let (prepare, next) = case content of
+                 Right tx | Just (old, action) <- cached, tx == old -> (action, cached)
+-                Right tx | null (importLines tx), Just action <- preparePrelude tx ->
++                Right tx | null (importLines tx), Just action <- preparePrelude Execute tx ->
+                     (action, Just (tx, action))
+-                _ -> (withPrelude Execute initSession, Nothing)
++                _ -> (loadPrelude Execute content, Nothing)
+         base <- prepare
+         runFile base path
+         go next rest
+ 
+-preparePrelude :: Text -> Maybe (IO Session)
+-preparePrelude tx = do
++embedded :: Text -> Maybe (CProgram, Counter)
++embedded = readImage $(makeImage)
++
++preparePrelude :: LoadMode -> Text -> Maybe (IO Session)
++preparePrelude mode tx = do
+     let s = initSession
+         tabs = Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)
+         body = stripModuleHeader (blanckImportLines tx)
+@@ -1421,22 +1436,42 @@ preparePrelude tx = do
+         names = [n | Def n _ _ _ <- defsOf (map snd lprs)]
+     (syns, prs) <- either (const Nothing) Just (expandProgram (sSyns env)
+         (map (renameTypeRefStmt (sBare env) . resolveAliasStmt (sessionAliasMap env) . snd) lprs))
+-    let result@(typed, _) = inferBatch env prs
+-        action = execPrepared syns False env body (zip (map fst lprs) prs) [] result
+-    -- Force the pure check outside the repeated IO action.
+-    typed `seq` pure (addPreludePrefix names . fst <$> action)
+-
+-withPrelude :: LoadMode -> Session -> IO Session
+-withPrelude mode s = do
+-    r <- readFileSafe preludePath
++    let executeImage result = addPreludePrefix names . fst <$>
++            execPrepared syns False env body (zip (map fst lprs) prs) [] result
++        dynamic = let result@(typed, _) = inferBatch env prs
++                  in typed `seq` executeImage result
++        fallback = case mode of
++            Execute -> dynamic
++            CheckOnly -> fst <$> loadContent mode False s s preludePath tx preludePrefix
++        use (checked, n) = case mode of
++            Execute -> executeImage (Right checked, n)
++            CheckOnly -> pure $ addPreludePrefix names $
++                installTypes syns prs (mergeDEnv (buildProgramDEnv prs) (sDEnv env)) checked n env
++        cached = embedded tx
++    pure $ do
++        setting <- lookupEnv "INTERP_PRELUDE_CACHE"
++        case (setting, cached) of
++            (Just "off", _) -> fallback
++            (Just "trace", Just image) -> TIO.hPutStrLn stderr "Prelude cache hit" >> use image
++            (_, Just image) -> use image
++            _ -> fallback
++
++preludePrefix :: Program -> Session -> Session
++preludePrefix prs = addPreludePrefix [n | Def n _ _ _ <- defsOf prs]
++
++withPrelude :: LoadMode -> IO Session
++withPrelude mode = readFileSafe preludePath >>= loadPrelude mode
++
++loadPrelude :: LoadMode -> Either Text Text -> IO Session
++loadPrelude mode r = do
++    let s = initSession
+     case r of
+         Left msg -> do
+             report mode ("warning: cannot read " <> T.pack preludePath <> " ("
+                 <> msg <> "); continuing without Prelude")
+             return s
+-        Right tx -> fst <$> loadContent mode False s s preludePath tx prefix
+-  where
+-    prefix prs = addPreludePrefix [n | Def n _ _ _ <- defsOf prs]
++        Right tx | null (importLines tx), Just action <- preparePrelude mode tx -> action
++        Right tx -> fst <$> loadContent mode False s s preludePath tx preludePrefix
+ 
+ aliasFields :: Maybe Text -> [(Int, Statement)] -> Session -> Session
+ aliasFields ma lprs s = case ma of
+diff --git a/app/PreludeImage.hs b/app/PreludeImage.hs
+new file mode 100644
+index 0000000..340be44
+--- /dev/null
++++ b/app/PreludeImage.hs
+@@ -0,0 +1,123 @@
++{-# LANGUAGE DeriveAnyClass, DeriveGeneric, StandaloneDeriving, TemplateHaskell #-}
++{-# LANGUAGE FlexibleInstances, OverloadedStrings #-}
++{-# OPTIONS_GHC -Wno-orphans -O0 #-}
++-- Only pure checker output crosses the build boundary. The binary payload is
++-- embedded by GHC, never loaded from a user-writable cache file.
++module PreludeImage (makeImage, readImage) where
++
++import Control.Monad (guard)
++import Control.Monad.Except (runExceptT)
++import Control.Monad.Reader (runReaderT)
++import Control.Monad.State (runState)
++import Data.Binary (Binary(..), encode, decodeOrFail)
++import qualified Data.ByteString as B
++import qualified Data.ByteString.Lazy as L
++import qualified Data.Map as M
++import Data.Text (Text)
++import qualified Data.Text as T
++import qualified Data.Text.Encoding as TE
++import GHC.Generics (Generic)
++import Language.Haskell.TH.Syntax (Q, Exp, addDependentFile, runIO, lift)
++import Text.Megaparsec.Pos (SourcePos(..), mkPos, unPos)
++import System.Directory (doesFileExist)
++import Interp.Builtin (initSession, emptyCounter)
++import Interp.Parser (runProgWithAt, stripModuleHeader)
++import Interp.Synonym (expandProgram)
++import Interp.TypeCheck (programChecker, closedEnvironment)
++import Interp.Types
++
++instance Binary Span where
++    put (Span a b) = pos a >> pos b
++      where pos (SourcePos path l c) = put (path, unPos l, unPos c)
++    get = Span <$> pos <*> pos
++      where pos = do
++                (path, l, c) <- get
++                pure (SourcePos path (mkPos l) (mkPos c))
++deriving instance Generic P'
++deriving instance Binary P'
++deriving instance Generic E'
++deriving instance Binary E'
++deriving instance Generic DictArg
++deriving instance Binary DictArg
++deriving instance Generic Opr
++deriving instance Binary Opr
++deriving instance Generic CmpOpr
++deriving instance Binary CmpOpr
++deriving instance Generic Assoc
++deriving instance Binary Assoc
++deriving instance Generic Fixity
++deriving instance Binary Fixity
++deriving instance Generic T'
++deriving instance Binary T'
++deriving instance Generic Eff
++deriving instance Binary Eff
++deriving instance Generic S'
++deriving instance Binary S'
++deriving instance Generic Pred
++deriving instance Binary Pred
++deriving instance Generic Param
++deriving instance Binary Param
++deriving instance Generic Decl
++deriving instance Binary Decl
++deriving instance Generic Statement
++deriving instance Binary Statement
++deriving instance Generic DataDecl
++deriving instance Binary DataDecl
++deriving instance Generic EffDecl
++deriving instance Binary EffDecl
++deriving instance Generic Counter
++deriving instance Binary Counter
++deriving instance Generic TypeError
++deriving instance Binary TypeError
++deriving instance Generic StmtTy
++deriving instance Binary StmtTy
++deriving instance Generic CProgram
++deriving instance Binary CProgram
++deriving instance Generic (Located TypeError)
++deriving instance Binary (Located TypeError)
++
++type Image = (CProgram, Counter)
++
++makeImage :: Q Exp
++makeImage = do
++    let path = "utils/prelude.itr"
++    exists <- runIO (doesFileExist path)
++    if not exists then [| Nothing |] else do
++        addDependentFile path
++        bytes <- runIO (B.readFile path)
++        case TE.decodeUtf8' bytes of
++            Left _ -> [| Nothing |]
++            Right raw -> do
++                let tx = T.replace "\r\n" "\n" raw
++                case build path tx of
++                    Nothing -> [| Nothing |]
++                    Just result -> lift (Just (TE.encodeUtf8 tx, L.toStrict (encode result)))
++
++build :: FilePath -> Text -> Maybe Image
++build path tx = do
++    let s = initSession
++        tabs = Tabs (sFixities s) (sFields s) M.empty (sBare s)
++        body = stripModuleHeader (T.unlines (T.lines tx))
++        ok (TyDef _ _) = True
++        ok (TyExpr (Right _)) = True
++        ok _ = False
++    guard (not (any (T.isPrefixOf "import" . T.stripStart) (T.lines tx)))
++    (_, lprs) <- either (const Nothing) Just (runProgWithAt path tabs body)
++    (_, prs) <- either (const Nothing) Just (expandProgram (sSyns s) (map snd lprs))
++    let (res, n) = runState (runExceptT (runReaderT
++            (programChecker (sTEnv s) (sImp s) prs) (sDEnv s))) (sNext s)
++    checked <- either (const Nothing) Just res
++    guard (all ok (cTypes checked))
++    -- A consumer never queries the Prelude's hover table or substitution.
++    -- programChecker resets the span log before every batch.
++    let next | null (effRels n) && closedEnvironment (M.union (cTEnv checked) (sTEnv s)) = emptyCounter (nextId n)
++             | otherwise = n { spanTypes = [] }
++    pure (checked { cSpanTypes = [], cSub = M.empty }, next)
++
++readImage :: Maybe (B.ByteString, B.ByteString) -> Text -> Maybe Image
++readImage image tx = do
++    (source, payload) <- image
++    guard (source == TE.encodeUtf8 tx)
++    case decodeOrFail (L.fromStrict payload) of
++        Right (rest, _, value) | L.null rest -> Just value
++        _ -> Nothing
+diff --git a/bench/extended.py b/bench/extended.py
+new file mode 100644
+index 0000000..1474b40
+--- /dev/null
++++ b/bench/extended.py
+@@ -0,0 +1,72 @@
++"""From the P3 root: python3 bench/extended.py P2_EXE P3_EXE P2_PRELUDE."""
++import json
++from pathlib import Path
++import re
++import shutil
++import subprocess
++import sys
++import tempfile
++import time
++
++executables = [Path(x).resolve(strict=True) for x in sys.argv[1:3]]
++preludes = [Path(sys.argv[3]), Path("utils/prelude.itr")]
++cases = {
++    "mini": "Value: 1",
++    "fib": "fib(27) = 196418",
++    "float-sum": "h(4000) = 8.871390299795198",
++    "list-ops": "sorted-head = [0,1,2] len=1000",
++    "pipeline": "pipeline: rows=1976 groups=4",
++    "check": None,
++    "map": "map=(Just 254,None) size=300",
++    "trie": "trie=(Just 30,None)",
++    "graph": "graph=51 edges=(true,false)",
++    "json": Path("test/parsejson.expected.txt").read_text().strip(),
++}
++
++
++def measure(i, name, expected):
++    args = ["bench/" + name + ".itr"]
++    if name == "check":
++        args = ["--check-types", "bench/pipeline.itr"]
++    summary = root / "bench/out/summary.csv"
++    summary.unlink(missing_ok=True)
++    start = time.perf_counter()
++    result = subprocess.run([executables[i], *args, "+RTS", "-s"], cwd=root,
++                            capture_output=True, timeout=180, check=True)
++    ms = round((time.perf_counter() - start) * 1000)
++    out = result.stdout.decode().replace("\r", "")
++    if name == "check":
++        doc = json.loads(out)
++        assert not doc["diagnostics"] and doc["types"]
++    elif name == "json":
++        assert expected in out
++    elif expected not in out.splitlines():
++        raise ValueError((name, out[-250:]))
++    if name == "pipeline":
++        assert summary.read_text() == Path("bench/summary.expected.csv").read_text()
++
++    def stat(field):
++        match = re.search(r"([0-9,]+) bytes " + field, result.stderr.decode())
++        return int(match[1].replace(",", ""))
++    print(i+2, trial, name, ms, stat("allocated"), stat("maximum residency"),
++          sep="\t", flush=True)
++
++
++with tempfile.TemporaryDirectory(dir=".") as tmp:
++    root = Path(tmp)
++    (root / "bench/out").mkdir(parents=True)
++    shutil.copytree("bench/data", root / "bench/data")
++    for file in Path("bench").glob("*.itr"):
++        shutil.copy(file, root / file)
++    shutil.copy("test/parsejson.txt", root / "bench/json.itr")
++    (root / "bench/mini.itr").write_text("1;\n")
++    for n in [100, 400, 800]:
++        name = f"reverse{n}"
++        (root / f"bench/{name}.itr").write_text(f"reverse (range' 1 {n+1});\n")
++        cases[name] = "Value: [" + ", ".join(map(str, range(n, 0, -1))) + "]"
++    print("version\tround\tcase\tms\tallocated_B\tmax_residency_B", flush=True)
++    for trial in range(1, 4):
++        for i in ([1, 0] if trial == 2 else [0, 1]):
++            shutil.copytree(preludes[i].parent, root / "utils", dirs_exist_ok=True)
++            for name, expected in cases.items():
++                measure(i, name, expected)
+diff --git a/bench/graph.itr b/bench/graph.itr
+new file mode 100644
+index 0000000..37b8ac3
+--- /dev/null
++++ b/bench/graph.itr
+@@ -0,0 +1,6 @@
++import Container.Graph.UDG as G;
++import Container.Map as M;
++import Container.Set as S;
++import Container.Seq as Q;
++def chain = foldl (lambda g i -> G.addE i (i + 1) g) (G.UDG M.Leaf) (range' 1 51);
++putStrLn ("graph=" ++ show (length (G.bfs 1 chain)) ++ " edges=" ++ show (G.hasE 5 6 chain, G.hasE 6 5 chain));
+diff --git a/bench/map.itr b/bench/map.itr
+new file mode 100644
+index 0000000..f316e74
+--- /dev/null
++++ b/bench/map.itr
+@@ -0,0 +1,3 @@
++import Container.Map as M;
++def tree = foldl (lambda t i -> M.insert i (i * 2) t) M.Leaf (range' 1 301);
++putStrLn ("map=" ++ show (M.lookup 127 tree, M.lookup 301 tree) ++ " size=" ++ show (length (M.keys tree)));
+diff --git a/bench/trie.itr b/bench/trie.itr
+new file mode 100644
+index 0000000..b443df5
+--- /dev/null
++++ b/bench/trie.itr
+@@ -0,0 +1,4 @@
++import Container.Trie as T;
++import Container.Map as M;
++def tree = foldl (lambda t i -> T.insert [1,i,3] i t) (T.Trie None M.Leaf) (range' 1 101);
++putStrLn ("trie=" ++ show (T.lookup [1,30,3] tree, T.lookup [1,101,3] tree));
+diff --git a/interp.cabal b/interp.cabal
+index a7ce4fa..365f369 100644
+--- a/interp.cabal
++++ b/interp.cabal
+@@ -35,9 +35,10 @@ library
+ executable interp
+     import:           warnings
+     main-is:          Main.hs
++    other-modules:    PreludeImage
+     hs-source-dirs:   app
+     ghc-options:      -rtsopts
+-    build-depends:    directory, filepath, base, interp, text, mtl, megaparsec, containers, time
++    build-depends:    binary, bytestring, template-haskell, directory, filepath, base, interp, text, mtl, megaparsec, containers, time
+     default-language: Haskell2010
+ 
+ test-suite interp-test
+diff --git a/src/Interp/Eval.hs b/src/Interp/Eval.hs
+index 69d81a4..3e6222f 100644
+--- a/src/Interp/Eval.hs
++++ b/src/Interp/Eval.hs
+@@ -137,12 +137,20 @@ evaluate env d inTail e =
+             [] -> Failed $ Located Nothing $ NonExhaustiveMatch v
+             (p, b): rest -> case matchP (p, v) of
+                 Nothing -> arm v rest
+-                Just bs -> evaluate (M.union (M.fromList bs) env) d inTail b
++                Just bs -> evaluate (extendPattern bs env) d inTail b
+         arithmetic bopr e1 e2 = case bopr of
+             OCmp c -> case eqV (e1, e2) of
+                 Just x -> Done $ VBool (if c == OpEq then x else not x)
+                 Nothing -> Failed $ Located Nothing $ OprArgIsNotComparable e1 e2
+  
++-- Most matches bind zero, one or two names. Match Map.fromList's
++-- last-binding-wins rule even for unchecked ASTs with duplicate binders.
++extendPattern :: [(Text, V')] -> Env -> Env
++extendPattern [] env = env
++extendPattern [(x,v)] env = M.insert x v env
++extendPattern [(x,v),(y,w)] env = M.insert y w (M.insert x v env)
++extendPattern bindings env = M.union (M.fromList bindings) env
++
+ applyValue :: Env -> Depth -> Bool -> V' -> V' -> Computation
+ applyValue env d inT f v = case f of
+     VWorker _ (Worker k) -> k (if inT then d else d + 1) v
+@@ -165,6 +173,14 @@ applyValue env d inT f v = case f of
+     -- Dispatch on the actual primitive value, never the source
+     -- operator or the type. Local dictionaries retain precedence.
+     VPrim n 2 [VInt x] | VInt y <- v, Just z <- intResult n x y -> Done z
++    VPrim "#cons" 2 [h] | VList xs <- v -> Done (VList (h:xs))
++    VPrim "++" 2 [VStr a] | VStr b <- v -> Done (VStr (a <> b))
++    VPrim "fromCode" 1 [] | VInt i <- v, i >= 0, i <= 0xFFFF ->
++        Done (VStr (T.singleton (chr (fromInteger i))))
++    VPrim "uncons" 1 [] | VStr str <- v ->
++        case unconsValue env str of
++            Right value -> Done value
++            Left err -> Failed (Located Nothing err)
+     VPrim n ar args -> let args' = args ++ [v] in
+         if length args' < ar then Done $ VPrim n ar args'
+         else if n == "putStr" || n == "putStrLn" then Request "Console" n v Nothing (Continuation Done)
+@@ -496,6 +512,8 @@ matchP = \case
+     (PStr a, VStr b) | a == b -> Just []
+ 
+     (PNil, VList []) -> Just []
++    (PCons ph pt, VList (x: xs))
++        | PVar h <- stripPAt ph, PVar t <- stripPAt pt -> Just [(h,x),(t,VList xs)]
+     (PCons ph pt, VList (x: xs)) -> (++) <$> matchP (ph, x) <*> matchP (pt, VList xs)
+ 
+     (PTuple ps, VTuple vs) | length ps == length vs -> 
+@@ -518,6 +536,15 @@ intOp _ = Nothing
+ intResult :: Text -> Integer -> Integer -> Maybe V'
+ intResult n a b = (\op -> VInt (op a b)) <$> intOp n
+ 
++unconsValue :: Env -> Text -> Either EvalError V'
++unconsValue env s = case T.uncons s of
++    Nothing -> ctor "None" []
++    Just (c, rest) -> ctor "Just" [VTuple [VInt (fromIntegral (ord c)), VStr rest]]
++  where
++    ctor n args = case env !? n of
++        Just (VCtor _ ar _) -> Right (VCtor n ar args)
++        _ -> Left (UnboundVariable n)
++
+ applyPrim :: Eval m => Text -> [V'] -> m V'
+ applyPrim "putStr" [VStr text] = recordOutput (WriteText text)
+ applyPrim "putStrLn" [VStr text] = recordOutput (WriteLine text)
+@@ -528,15 +555,9 @@ applyPrim "++" [VStr a, VStr b] = return $ VStr (a <> b)
+ applyPrim "fromCode" [VInt i]
+     | i < 0 || i > 0xFFFF = throwError $ Located Nothing $ NotACodepoint i
+     | otherwise = return $ VStr (T.singleton (chr (fromInteger i)))
+-applyPrim "uncons" [VStr s] = case T.uncons s of
+-    Nothing -> ctor "None" []
+-    Just (c, rest) -> ctor "Just" [VTuple [VInt (fromIntegral (ord c)), VStr rest]]
+-    where
+-        ctor n args = do
+-            env <- ask
+-            case env !? n of
+-                Just (VCtor _ ar _) -> return $ VCtor n ar args
+-                _ -> throwError $ Located Nothing $ UnboundVariable n
++applyPrim "uncons" [VStr s] = do
++    env <- ask
++    either (throwError . Located Nothing) pure (unconsValue env s)
+ applyPrim n [VInt a, VInt b] | Just z <- intResult n a b = return z
+ applyPrim "intNeg" [VInt a] = return $ VInt (negate a)
+ applyPrim "intDiv" [VInt _, VInt 0] = throwError $ Located Nothing $ DividedByZero 0
+diff --git a/src/Interp/TypeCheck.hs b/src/Interp/TypeCheck.hs
+index 33c6546..a3f92a7 100644
+--- a/src/Interp/TypeCheck.hs
++++ b/src/Interp/TypeCheck.hs
+@@ -3,6 +3,7 @@ module Interp.TypeCheck
+     ( typeChecker
+     , typeOfExprWE
+     , programChecker
++    , closedEnvironment
+     , sccChecker
+     , buildDEnv
+     , buildProgramDEnv
+@@ -229,7 +230,7 @@ programCheckerCore outerT outerI program = do
+     rawSpans <- spanTypes <$> get
+     -- 同一 span 可能因重推断被记多次；按 span 去重，保留最新（rawSpans 前插、最前最新，
+     -- 故 reverse 后用 fromListWith const 让最后插入者胜出）。
+-    let spanTypesN = M.elems $ M.fromListWith const
++    let spanIndex = M.fromListWith const
+             [ ((sl, sc, el, ec), (sp, normalizeT (apply finalSub (apply ordSub ty))))
+             | (sp, ty) <- reverse rawSpans
+             , let (sl, sc) = spanStart sp
+@@ -252,12 +253,8 @@ programCheckerCore outerT outerI program = do
+                 _          -> elaborateStmt stmt
+             | (i, stmt) <- zip [0..] program
+             ]
+-        floatTab = M.fromList
+-            [ ((sl, sc, el, ec), ty)
+-            | (sp, ty) <- spanTypesN
+-            , let (sl, sc) = spanStart sp
+-                  (el, ec) = spanEnd sp
+-            ]
++        -- Reuse the hover index, preserving the latest type for each span.
++        floatTab = M.map snd spanIndex
+         baseTypes = M.fromList
+             [ (i, M.findWithDefault (TyDefSkipped []) n defRes)
+             | (i, stmt) <- zip [0..] program
+@@ -287,7 +284,7 @@ programCheckerCore outerT outerI program = do
+         , cEffects = M.fromList [(i, e) | (i, Right (_, _, e)) <- exprRes]
+             <> M.mapMaybe (\case TyDef _ sch -> Just (sInitEff sch); _ -> Nothing) typeMap
+         , cIFrame  = impNames
+-        , cSpanTypes = spanTypesN
++        , cSpanTypes = M.elems spanIndex
+         }
+ 
+ -- ---------------------------------------------------------------------------
+@@ -559,4 +556,12 @@ candidateHeadsOverlap (Forall av _ at) (Forall bv _ bt) =
+                 (TTuple xs,TTuple ys) -> pairs xs ys
+                 (TCon n xs,TCon m ys) | n == m -> pairs xs ys
+                 (TFunc x e y,TFunc u f v) | e == f -> pairs [x,y] [u,v]
+-                _ -> Nothing
+\ No newline at end of file
++                _ -> Nothing
++
++-- A closed interface carries its quantified variables and effect constraints
++-- in each scheme. No variable in the next batch can refer to an old solution.
++closedEnvironment :: TEnv -> Bool
++closedEnvironment = all closed
++  where
++    closed sch = S.null (ftvS' sch)
++        && ftvEff (sInitEff sch) `S.isSubsetOf` sVars sch
+diff --git a/src/Interp/TypeCheck/Solver.hs b/src/Interp/TypeCheck/Solver.hs
+index 8ee71db..7790932 100644
+--- a/src/Interp/TypeCheck/Solver.hs
++++ b/src/Interp/TypeCheck/Solver.hs
+@@ -492,14 +492,18 @@ inputEffectVars = \case
+     _ -> S.empty
+ 
+ relationClosure :: Counter -> Set Int -> Set Int
+-relationClosure st start =
+-    let next = S.unions
+-            ( start: [ effVars a `S.union` effVars b
+-            | (a0, b0) <- effRels st <> [(Eff S.empty (S.singleton v), e) | (v, e) <- M.toList (effDefs st)]
+-            , let a = a0, let b = b0
+-            , not (S.null (S.intersection start (effVars a `S.union` effVars b)))
+-            ])
+-    in if next == start then start else relationClosure st next
++relationClosure st start
++    | S.null start = S.empty
++    | otherwise = grow start
++  where
++    -- A closed definition contributes only {v}, which cannot grow a set.
++    -- Share the nontrivial edges across fixed-point iterations.
++    edges = [effVars a `S.union` effVars b | (a,b) <- effRels st]
++         ++ [S.insert v vs | (v,e) <- M.toList (effDefs st)
++                           , let vs = effVars e, not (S.null vs)]
++    grow seen =
++        let next = S.unions (seen : [edge | edge <- edges, not (S.disjoint seen edge)])
++        in if next == seen then seen else grow next
+ 
+ validateEffects :: (MonadState Counter m, MonadError (Located TypeError) m) => m ()
+ validateEffects = do
+diff --git a/test/cache.py b/test/cache.py
+new file mode 100644
+index 0000000..7a5d8e1
+--- /dev/null
++++ b/test/cache.py
+@@ -0,0 +1,56 @@
++"""Exercise the built-in Prelude snapshot and server invalidation."""
++import json
++import os
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++
++exe = Path(sys.argv[1]).resolve(strict=True)
++source = Path("utils/prelude.itr").read_bytes()
++env = os.environ.copy()
++env["WSLENV"] = "INTERP_PRELUDE_CACHE:" + env.get("WSLENV", "")
++
++
++def invoke(setting, *args):
++    return subprocess.run([exe, *args], cwd=root, capture_output=True, timeout=40,
++                          check=True, env=dict(env, INTERP_PRELUDE_CACHE=setting))
++
++
++with tempfile.TemporaryDirectory(dir=".") as tmp:
++    root = Path(tmp)
++    (root / "utils").mkdir()
++    prelude = root / "utils/prelude.itr"
++    prelude.write_bytes(source)
++    (root / "Main.itr").write_text('reverse [1,2,3];\nuncons ("a" ++ fromCode 98);\n')
++    for args in [("Main.itr",), ("--check-types", "Main.itr")]:
++        hit = invoke("trace", *args)
++        off = invoke("off", *args)
++        assert b"Prelude cache hit" in hit.stderr, hit.stderr[:240]
++        assert hit.stdout == off.stdout and not off.stderr
++        if len(args) == 1:
++            assert b"Value: [3, 2, 1]" in hit.stdout
++        else:
++            assert not json.loads(hit.stdout)["diagnostics"]
++
++    (root / "Leaf.itr").write_text("module Leaf;\ndef result = stamp;\n")
++    (root / "Main.itr").write_text('import "Leaf.itr" as L;\nL.result;\n')
++    prelude.write_bytes(source + b"\ndef stamp = true;\n")
++    miss = invoke("trace", "Main.itr")
++    assert b"Prelude cache hit" not in miss.stderr and b"Value: true" in miss.stdout
++    saved = prelude.stat()
++    with subprocess.Popen([exe, "--check-server"], cwd=root, stdin=subprocess.PIPE,
++                          stdout=subprocess.PIPE) as proc:
++        try:
++            for value, ty in [(b"true", "Bool"), (b"1234", "Int")]:
++                prelude.write_bytes(source + b"\ndef stamp = " + value + b";\n")
++                os.utime(prelude, ns=(saved.st_atime_ns, saved.st_mtime_ns))
++                proc.stdin.write(b"Main.itr\n")
++                proc.stdin.flush()
++                doc = json.loads(proc.stdout.readline())
++                assert not doc["diagnostics"], doc["diagnostics"]
++                assert doc["types"][-1]["t"] == ty, doc["types"][-2:]
++        finally:
++            proc.stdin.close()
++            proc.wait(timeout=20)
++print("PASS: cache hit, bypass, source mismatch, transitive server invalidation")
+diff --git a/test/check.sh b/test/check.sh
+index f29a196..873167b 100644
+--- a/test/check.sh
++++ b/test/check.sh
+@@ -56,6 +56,7 @@ fi
+ step "hspec" "$TEST_EXE" --seed 42
+ 
+ step "check isolation" python3 test/check-isolation.py "$INTERP"
++step "Prelude cache" python3 test/cache.py "$INTERP"
+ step "golden" bash test/run-golden.sh
+ 
+ step "bench guard" bash test/bench-guard.sh
+diff --git a/utils/Data/Csv.itr b/utils/Data/Csv.itr
+index 8d104db..4948177 100644
+--- a/utils/Data/Csv.itr
++++ b/utils/Data/Csv.itr
+@@ -96,7 +96,7 @@ def posMessage (p :: Pos) (msg :: String) =
+ -- pos      current character position (1-based)
+ -- rowLine  starting line of the current row
+ -- fields   completed fields (in reverse order)
+--- cur      current field (in reverse order, character codes)
++-- cur      current field in input order
+ -- rows     completed rows (in reverse order, (starting line, fields))
+ -- ============================================================
+ 
+@@ -117,14 +117,14 @@ def go st (Pos ln col) rowLine fields cur rows input = match st with
+             else if c == 13
+                 then go FieldStart (Pos (ln + 1) 1) (ln + 1) [] ""
+                         (finishRowIfAny rowLine fields cur rows) (dropLf rest)
+-            else go InUnquoted (Pos ln (col + 1)) rowLine fields (fromCode c ++ cur) rows rest
++            else go InUnquoted (Pos ln (col + 1)) rowLine fields (cur ++ fromCode c) rows rest
+         )
+ 
+     | InUnquoted -> ( match uncons input with
+           None -> Right (listRev ((rowLine, rowOf fields cur) : rows))
+         | Just (c, rest) ->
+             if c == 44
+-                then go FieldStart (Pos ln (col + 1)) rowLine (strReverse cur : fields) "" rows rest
++                then go FieldStart (Pos ln (col + 1)) rowLine (cur : fields) "" rows rest
+             else if c == 10
+                 then go FieldStart (Pos (ln + 1) 1) (ln + 1) [] ""
+                         ((rowLine, rowOf fields cur) : rows) rest
+@@ -133,7 +133,7 @@ def go st (Pos ln col) rowLine fields cur rows input = match st with
+                         ((rowLine, rowOf fields cur) : rows) (dropLf rest)
+             else if c == 34
+                 then Left (QuoteInUnquoted (Pos ln col))
+-            else go InUnquoted (Pos ln (col + 1)) rowLine fields (fromCode c ++ cur) rows rest
++            else go InUnquoted (Pos ln (col + 1)) rowLine fields (cur ++ fromCode c) rows rest
+         )
+ 
+     | InQuoted qpos -> ( match uncons input with
+@@ -143,12 +143,12 @@ def go st (Pos ln col) rowLine fields cur rows input = match st with
+                 then go (QuoteInQuoted qpos) (Pos ln (col + 1)) rowLine fields cur rows rest
+             else if c == 10
+                 then go (InQuoted qpos) (Pos (ln + 1) 1) rowLine fields
+-                        (fromCode 10 ++ cur) rows rest
++                        (cur ++ fromCode 10) rows rest
+             else if c == 13
+                 then go (InQuoted qpos) (Pos (ln + 1) 1) rowLine fields
+-                        (fromCode 10 ++ cur) rows (dropLf rest)
++                        (cur ++ fromCode 10) rows (dropLf rest)
+             else go (InQuoted qpos) (Pos ln (col + 1)) rowLine fields
+-                    (fromCode c ++ cur) rows rest
++                    (cur ++ fromCode c) rows rest
+         )
+ 
+     | QuoteInQuoted qpos -> ( match uncons input with
+@@ -156,9 +156,9 @@ def go st (Pos ln col) rowLine fields cur rows input = match st with
+         | Just (c, rest) ->
+             if c == 34
+                 then go (InQuoted qpos) (Pos ln (col + 1)) rowLine fields
+-                        (fromCode 34 ++ cur) rows rest
++                        (cur ++ fromCode 34) rows rest
+             else if c == 44
+-                then go FieldStart (Pos ln (col + 1)) rowLine (strReverse cur : fields) "" rows rest
++                then go FieldStart (Pos ln (col + 1)) rowLine (cur : fields) "" rows rest
+             else if c == 10
+                 then go FieldStart (Pos (ln + 1) 1) (ln + 1) [] ""
+                         ((rowLine, rowOf fields cur) : rows) rest
+@@ -175,7 +175,7 @@ def go st (Pos ln col) rowLine fields cur rows input = match st with
+ 
+ -- ---------- parser additional ----------
+ 
+-def rowOf fields cur = listRev (strReverse cur : fields);
++def rowOf fields cur = listRev (cur : fields);
+ 
+ def finishRowIfAny rowLine fields cur rows =
+     if null fields
+diff --git a/utils/prelude.itr b/utils/prelude.itr
+index 4300afc..974b7cc 100644
+--- a/utils/prelude.itr
++++ b/utils/prelude.itr
+@@ -156,7 +156,7 @@ def has f l = any (map f l);
+ def index (n :: Int) l = if n < 0 then None else match l with [] -> None | x: xs -> if n == 0 then Just x else index (n - 1) xs;
+ def findMaybe = let _find = lambda n a l -> match l with [] -> None | x: xs -> if x == a then Just n else _find (n + 1) a xs in _find 0;
+ 
+-def reverse l = match l with [] -> [] | x: xs -> snoc x (reverse xs);
++def reverse l = foldl (lambda acc x -> x: acc) [] l;
+ def append fl bl = match fl with [] -> bl | x: xs -> x: append xs bl;
+ def snoc a l = match l with [] -> [a] | x: xs -> x: snoc a xs;
+ 

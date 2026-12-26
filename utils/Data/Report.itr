@@ -1,9 +1,9 @@
-module Report (
+module Data.Report (
     renderText,
     renderMarkdown
 );
 
--- utils/Report.itr
+-- utils/Data/Report.itr
 -- 报表渲染：等宽纯文本表 + GitHub Markdown 表。
 --
 -- 约定：
