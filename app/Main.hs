@@ -26,7 +26,7 @@ import Control.Monad.Except (runExceptT)
 import Control.Monad.State (runState, StateT (runStateT))
 import Control.Exception (try, IOException, SomeException, catch)
 
-import System.IO (stdout, hFlush, isEOF, hSetBuffering, BufferMode (LineBuffering))
+import System.IO (stderr, stdout, hFlush, isEOF, hSetBuffering, BufferMode (LineBuffering))
 import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
 import System.IO.Unsafe (unsafePerformIO)
 import Data.Time.Clock (UTCTime)
@@ -46,7 +46,12 @@ main :: IO ()
 main = do
     setLocaleEncoding utf8
     args <- getArgs
-    base <- withPrelude initSession
+    let mode = case args of
+            ["--check-types", _] -> CheckOnly
+            ["--check-json", _]  -> CheckOnly
+            ["--check-server"]   -> CheckOnly
+            _                    -> Execute
+    base <- withPrelude mode initSession
     case args of
         ["--check-types", path] -> do
             writeIORef moduleMemoOn True
@@ -90,7 +95,7 @@ runFile base path = do
     -- DN-039：单次脚本运行是短命进程，模块缓存只在本次进程内生效（进程退出即弃），
     -- 同一条 import 链上重复出现的模块只编译一次（Entry 仍带 mtime+size 校验）。
     writeIORef moduleMemoOn True
-    (_, ok) <- loadScript True base base path
+    (_, ok) <- loadScript Execute True base base path
     unless ok $ exitWith (ExitFailure 1)
 
 -- ============================================================
@@ -107,6 +112,7 @@ data MemoEntry = MemoEntry
     , meSize  :: Integer
     , meDeps  :: [FilePath]          -- 直接依赖的规范路径（递归校验）
     , meRef   :: ModuleRef
+    , meMode  :: LoadMode
     , meView  :: Session
     }
 
@@ -155,7 +161,7 @@ checkServer base = do
                 checkTypesFile base path
                     `catch` \(e :: SomeException) ->
                         emitCheckJson "" [] [] Nothing
-                            [(Nothing, "check-server: " <> T.pack (show e))]
+                            [(Nothing, "E0901", "check-server: " <> T.pack (show e))]
                 hFlush stdout
                 go
 
@@ -173,7 +179,7 @@ checkTypesFile base path = do
     case src of
         Left msg ->
             emitCheckJson "" [] [] Nothing
-                [(Just (1, 1, 1, 1), "Cannot read " <> T.pack path <> " : " <> msg)]
+                [(Just (1, 1, 1, 1), "E0501", "Cannot read " <> T.pack path <> " : " <> msg)]
         Right content -> do
             let parsedImps = [(i, l, parseImportLineText path l) | (i, l) <- importLinesWithNo content]
             (s1, impDiags) <- loadImportsBestEffort base0 (dirOf path) parsedImps
@@ -181,16 +187,16 @@ checkTypesFile base path = do
                 Left perr ->
                     let dspan = parseErrSpan perr
                     in emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
-                         ((dspan, "Parse Error:\n" <> stripOwnPos perr) : impDiags)
+                         ((dspan, "E0001", "Parse Error:\n" <> stripOwnPos perr) : impDiags)
                 Right (_tb, lprs)
                     | Just (d0, msg) <- checkBareClash [d | (_, _, Right d) <- parsedImps] (map snd lprs) ->
                         emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
-                            ((importSpanOfDecl parsedImps d0, msg) : impDiags)
+                            ((importSpanOfDecl parsedImps d0, "E0502", msg) : impDiags)
                 Right (_tb, lprs) ->
                     case expandProgram (sSyns s1)
                             (map (renameTypeRefStmt (sBare s1) . resolveAliasStmt (sessionAliasMap s1) . snd) lprs) of
                         Left msg -> emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
-                                        ((Nothing, msg) : impDiags)
+                                        ((Nothing, "E0100", msg) : impDiags)
                         Right (_syns, prs) -> do
                             let (tcRes, _n) = runState
                                     (runExceptT (runReaderT
@@ -199,12 +205,12 @@ checkTypesFile base path = do
                                     (sNext s1)
                             case tcRes of
                                 Left terr ->
-                                    let (msp, dmsg) = diagOfLocated content terr
+                                    let (msp, code, dmsg) = diagOfLocated content terr
                                         msp' = case msp of
                                             Just _  -> msp
                                             Nothing -> secondDefSpan content lprs terr
                                     in emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
-                                        ((msp', dmsg) : impDiags)
+                                        ((msp', code, dmsg) : impDiags)
                                 Right checked -> do
                                     let defsList =
                                             [ (line, n, prettyS' sch)
@@ -258,7 +264,7 @@ importLinesWithNo t = [(s, T.strip txt) | (s, txt, _) <- importSpans t]
 -- | 尽力加载 import：失败的收集成诊断（定位到 import 行），成功的照常应用；
 -- 坏一个 import 不再让整文件失去类型信息（B）。
 loadImportsBestEffort :: Session -> FilePath -> [(Int, Text, Either Text ImportDecl)]
-                      -> IO (Session, [(Maybe (Int, Int, Int, Int), Text)])
+                      -> IO (Session, [Diagnostic])
 loadImportsBestEffort base dir = go base []
   where
     -- 诊断范围覆盖整条 import 语句（含跨行），红色波浪线不再缩成一个点。
@@ -267,19 +273,19 @@ loadImportsBestEffort base dir = go base []
         in Just (i, 1, i + length ls - 1, T.length (last ls) + 1)
     go s acc [] = return (s, reverse acc)
     go s acc ((i, txt, Left e) : rest) =
-        go s ((atLine i txt, "Import Error: " <> e) : acc) rest
+        go s ((atLine i txt, "E0502", "Import Error: " <> e) : acc) rest
     go s acc ((i, txt, Right d) : rest) = do
         rr <- resolveImportDecl dir d
         case rr of
-            Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
+            Left err -> go s ((atLine i txt, "E0502", "Import Error: " <> err) : acc) rest
             Right (disp, resolved) -> case checkImportTarget s d resolved of
-                Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
+                Left err -> go s ((atLine i txt, "E0502", "Import Error: " <> err) : acc) rest
                 Right () -> do
-                    r <- loadModule False base [] (importAlias d) disp resolved
+                    r <- loadModule CheckOnly False base [] (importAlias d) disp resolved
                     case r of
-                        Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
+                        Left err -> go s ((atLine i txt, "E0502", "Import Error: " <> err) : acc) rest
                         Right (ref, view) -> case applyLoaded True d s ref view of
-                            Left err -> go s ((atLine i txt, "Import Error: " <> err) : acc) rest
+                            Left err -> go s ((atLine i txt, "E0502", "Import Error: " <> err) : acc) rest
                             Right s' -> go s' acc rest
 
 -- | 按具体的 import 声明找那段语句的 4 元组范围。不能按别名找：DN-035 之后
@@ -347,7 +353,7 @@ stripOwnPos msg = case T.lines msg of
     _ -> msg
 
 emitCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, Text)] -> Maybe CProgram
-              -> [(Maybe (Int, Int, Int, Int), Text)] -> IO ()
+              -> [Diagnostic] -> IO ()
 emitCheckJson content defsList symbolsList mc extraDiags =
     TIO.putStrLn (renderCheckJson content defsList symbolsList extraDiags mc)
 
@@ -370,8 +376,10 @@ symbolsOf s mc =
     -- 内部实现名不进 hover 的符号表（$fieldErr、#cons、$dictHint@… 等）；`$` 是用户算子，保留。
     internalSym n = n /= "$" && (T.isPrefixOf "$" n || T.isPrefixOf "#" n)
 
+type Diagnostic = (Maybe (Int, Int, Int, Int), Text, Text)
+
 -- | 把 Located TypeError 的 span 转成「裁过尾空白的 4 元组」诊断。
-diagOfLocated :: Text -> Located TypeError -> (Maybe (Int, Int, Int, Int), Text)
+diagOfLocated :: Text -> Located TypeError -> Diagnostic
 diagOfLocated content (Located msp err) =
     ( case msp of
         Just sp ->
@@ -380,12 +388,12 @@ diagOfLocated content (Located msp err) =
                 (d, e) = trimSpanEnd content a b d0 e0
             in Just (a, b, d, e)
         Nothing -> Nothing
-    , prettyTypeError err )
+    , diagnosticCode err, prettyTypeError err )
 
 renderCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, Text)]
-                -> [(Maybe (Int, Int, Int, Int), Text)] -> Maybe CProgram -> Text
+                -> [Diagnostic] -> Maybe CProgram -> Text
 renderCheckJson content defsList symbolsList extraDiags mc =
-       "{\"types\":[" <> T.intercalate "," (map typeObj (maybe [] cSpanTypes mc)) <> "]"
+       "{\"version\":2,\"types\":[" <> T.intercalate "," (map typeObj (maybe [] cSpanTypes mc)) <> "]"
     <> ",\"defs\":[" <> T.intercalate "," (map defObj defsList) <> "]"
     <> ",\"symbols\":[" <> T.intercalate "," (map symObj symbolsList) <> "]"
     <> ",\"diagnostics\":[" <> T.intercalate "," (map diagObj (extraDiags <> cDiags)) <> "]}"
@@ -413,12 +421,13 @@ renderCheckJson content defsList symbolsList extraDiags mc =
     symObj (nm, ty) =
         "{\"name\":\"" <> jsonEscape nm <> "\",\"t\":\"" <> jsonEscape ty <> "\"}"
 
-    diagObj (mspan, msg) =
+    diagObj (mspan, code, msg) =
         let (sl, sc, el, ec) = case mspan of
                 Just s4 -> s4
                 Nothing -> (1, 1, 1, 1)
         in "{\"sl\":" <> int sl <> ",\"sc\":" <> int sc
            <> ",\"el\":" <> int el <> ",\"ec\":" <> int ec
+           <> ",\"code\":\"" <> code <> "\",\"severity\":\"error\""
            <> ",\"msg\":\"" <> jsonEscape msg <> "\"}"
 
     int :: Int -> Text
@@ -453,6 +462,60 @@ jsonEscape = T.concatMap esc
     esc c    = T.singleton c
 
 -- 批处理：类型检查 + 求值 + 提交。事务性由调用方保证（失败返回输入 session）。
+-- 检查模式连 Prelude 和传递依赖也只安装静态信息。loud 仅控制运行时回显。
+data LoadMode = CheckOnly | Execute deriving Eq
+
+report :: LoadMode -> Text -> IO ()
+report CheckOnly = TIO.hPutStrLn stderr
+report Execute = TIO.putStrLn
+
+loadBatch :: LoadMode -> Bool -> Session -> Text -> [(Int, Statement)] -> [(Int, Text)] -> IO (Session, Bool)
+loadBatch Execute = execBatch
+loadBatch CheckOnly = \_ ss src lprs _ -> case checkBatch ss src lprs of
+    Left msg -> report CheckOnly msg >> pure (ss, False)
+    Right s -> pure (s, True)
+
+checkBatch :: Session -> Text -> [(Int, Statement)] -> Either Text Session
+checkBatch ss src lprs = do
+    (syns, prs) <- expandProgram (sSyns ss)
+        (map (renameTypeRefStmt (sBare ss) . resolveAliasStmt (sessionAliasMap ss) . snd) lprs)
+    let denv = mergeDEnv (buildProgramDEnv prs) (sDEnv ss)
+        (result, n) = inferBatch ss prs
+        failAt = Left . prettyTypeErrorWith (sBatch ss) src
+        validate (TyDefFailed e) = failAt e
+        validate (TyExpr (Left e)) = failAt e
+        validate (TyDefSkipped _) = Left "skipped definition"
+        validate _ = Right ()
+    case result of
+        Left e -> failAt e
+        Right checked -> do
+            mapM_ validate (cTypes checked)
+            pure (installTypes syns prs denv checked n ss)
+
+inferBatch :: Session -> Program -> (Either (Located TypeError) CProgram, Counter)
+inferBatch ss prs = runState
+    (runExceptT (runReaderT (programChecker (sTEnv ss) (sImp ss) prs) (sDEnv ss))) (sNext ss)
+
+installTypes :: SynTable -> Program -> DEnv -> CProgram -> Counter -> Session -> Session
+installTypes pendingSyns prs denv checked n ss = ss
+    { sTEnv   = foldr M.delete (M.union nTEnv (sTEnv ss)) stale
+    , sEnv    = foldr M.delete (sEnv ss) stale
+    , sNext   = n
+    , sDEnv   = denv
+    , sFields = M.filter (not . null)
+          . M.map (filter (\fi -> fiCtor fi `notElem` stale))
+          $ sFields ss
+    , sImp    = newImp <> filter (`notElem` newImp) (sImp ss)
+    , sSyns   = pendingSyns
+    }
+  where
+    tps = cTypes checked
+    nTEnv = cTEnv checked
+    newCs = concatMap (map fst . dCtors) (dataDeclsOf prs)
+    stale = [c | d <- dataDeclsOf prs, Just cs <- [M.lookup (dName d) (denvDatas (sDEnv ss))]
+        , c <- cs, c `notElem` newCs]
+    newImp = [nm | (i, st) <- zip [0..] prs, StmtImp (Def nm _ _ _) <- [st], Just (TyDef _ _) <- [M.lookup i tps]]
+
 execBatch :: Bool -> Session -> Text -> [(Int, Statement)] -> [(Int, Text)] -> IO (Session, Bool)
 execBatch loud ss src lprs perr =
     case expandProgram (sSyns ss)
@@ -465,7 +528,7 @@ execBatch' :: SynTable -> Bool -> Session -> Text -> [(Int, Statement)] -> [(Int
 execBatch' pendingSyns loud ss src lprs perr = do
     let prs = map snd lprs
         denv = mergeDEnv (buildProgramDEnv prs) (sDEnv ss)
-        (tsRes, n) = runState (runExceptT (runReaderT (programChecker (sTEnv ss) (sImp ss) prs) (sDEnv ss))) (sNext ss)
+        (tsRes, n) = inferBatch ss prs
         defBad = \case
             TyDefFailed _ -> True
             TyDefSkipped _ -> True
@@ -485,8 +548,7 @@ execBatch' pendingSyns loud ss src lprs perr = do
                     ) [e | TyDefFailed e <- M.elems tps]
                 return (ss { sNext = n}, False)
             else do
-                let nTEnv = cTEnv checked
-                    (resNext, resUsed) = sResume ss
+                let (resNext, resUsed) = sResume ss
                     initialRuntime = emptyRuntime { rtResumeNext = resNext, rtResumeUsed = resUsed }
                     host "FileIO" "readFileRaw" (VStr path) = do
                         result <- liftIO (try (TIO.readFile (T.unpack path)) :: IO (Either IOException Text))
@@ -506,23 +568,9 @@ execBatch' pendingSyns loud ss src lprs perr = do
                         return (logged, False)
                     Right (env', vals) -> do
                         when loud $ printBatch (sBatch ss) src lprs tps vals perr
-                        let newCs = concatMap (map fst . dCtors) (dataDeclsOf prs)
-                            stale = [c | d <- dataDeclsOf prs, Just cs <- [M.lookup (dName d) (denvDatas (sDEnv ss))]
-                                , c <- cs, c `notElem` newCs]
-                            newImp = [nm | (i, st) <- zip [0..] prs, StmtImp (Def nm _ _ _) <- [st], Just (TyDef _ _) <- [M.lookup i tps]]
-                            ok   = not (any isLeft (M.elems vals))
+                        let ok   = not (any isLeft (M.elems vals))
                                 && not (any (\case TyExpr (Left _) -> True; _ -> False) (M.elems tps))
-                        return (logged
-                            { sTEnv   = foldr M.delete (M.union nTEnv (sTEnv ss)) stale
-                            , sEnv    = foldr M.delete env' stale
-                            , sNext   = n
-                            , sDEnv   = denv
-                            , sFields = M.filter (not . null)
-                                  . M.map (filter (\fi -> fiCtor fi `notElem` stale))
-                                  $ sFields ss
-                            , sImp    = newImp <> filter (`notElem` newImp) (sImp ss)
-                            , sSyns   = pendingSyns
-                            }, ok)
+                        return (installTypes pendingSyns prs denv checked n (logged { sEnv = env' }), ok)
 
 doTypeOf :: Session -> Text -> IO Session
 doTypeOf s e = case runWith (Tabs (sFixities s) (sFields s) (sessionAliasMap s) (sBare s)) (T.dropWhileEnd (== ';') (T.strip e)) of
@@ -558,30 +606,30 @@ doTypeOf s e = case runWith (Tabs (sFixities s) (sFields s) (sessionAliasMap s) 
 -- ============================================================
 
 loadFile :: Session -> Session -> FilePath -> IO Session
-loadFile base s path = fst <$> loadScript False base s path
+loadFile base s path = fst <$> loadScript Execute False base s path
 
-loadScript :: Bool -> Session -> Session -> FilePath -> IO (Session, Bool)
-loadScript loud base s0 path = do
+loadScript :: LoadMode -> Bool -> Session -> Session -> FilePath -> IO (Session, Bool)
+loadScript mode loud base s0 path = do
     src <- readFileSafe path
     case src of
         Left msg -> do
-            TIO.putStrLn ("Cannot read " <> T.pack path <> " : " <> msg <> ".")
+            report mode ("Cannot read " <> T.pack path <> " : " <> msg <> ".")
             return (s0, False)
         Right content -> do
             let dir = dirOf path
             case traverse (parseImportLineText path) (importLines content) of
-                Left err -> TIO.putStrLn err >> return (s0, False)
+                Left err -> report mode err >> return (s0, False)
                 Right imps -> do
                     (s1, ok1) <- foldM (loadOne dir) (s0, True) imps
                     if not ok1 then return (s1, False) else do
                         let body = stripModuleHeader (blanckImportLines content)
                         case runProgWithAt path (Tabs (sFixities s1) (sFields s1) (sessionAliasMap s1) (sBare s1)) body of
-                            Left perr -> TIO.putStrLn ("Parse Error:\n" <> perr) >> return (s1, False)
+                            Left perr -> report mode ("Parse Error:\n" <> perr) >> return (s1, False)
                             Right (_tb, lprs)
                                 | Just (_, msg) <- checkBareClash imps (map snd lprs) ->
-                                    TIO.putStrLn ("Import Error: " <> msg) >> return (s1, False)
+                                    report mode ("Import Error: " <> msg) >> return (s1, False)
                             Right (tb, lprs) -> do
-                                (s2, ok2) <- execBatch loud
+                                (s2, ok2) <- loadBatch mode loud
                                     (s1 { sFixities = tbFix tb, sFields = tbFld tb, sBatch = T.pack path })
                                     body lprs []
                                 return (s2, ok2)
@@ -590,15 +638,15 @@ loadScript loud base s0 path = do
     loadOne dir (s, _) d = do
         rr <- resolveImportDecl dir d
         case rr of
-            Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
+            Left err -> report mode ("Import Error: " <> err) >> return (s, False)
             Right (disp, resolved) -> case checkImportTarget s d resolved of
-                Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
+                Left err -> report mode ("Import Error: " <> err) >> return (s, False)
                 Right () -> do
-                    r <- loadModule loud base [] (importAlias d) disp resolved
+                    r <- loadModule mode loud base [] (importAlias d) disp resolved
                     case r of
-                        Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
+                        Left err -> report mode ("Import Error: " <> err) >> return (s, False)
                         Right (ref, view) -> case applyLoaded True d s ref view of
-                            Left err -> TIO.putStrLn ("Import Error: " <> err) >> return (s, False)
+                            Left err -> report mode ("Import Error: " <> err) >> return (s, False)
                             Right s' -> return (s', True)
 
 -- ============================================================
@@ -607,8 +655,8 @@ loadScript loud base s0 path = do
 
 -- | 加载一个模块。base 是 Prelude/builtins 视图（不含调用者定义）。
 -- 返回 (模块引用, 只含导出的会话视图)。
-loadModule :: Bool -> Session -> [FilePath] -> Text -> FilePath -> FilePath -> IO (Either Text (ModuleRef, Session))
-loadModule loud base stack alias display resolved = do
+loadModule :: LoadMode -> Bool -> Session -> [FilePath] -> Text -> FilePath -> FilePath -> IO (Either Text (ModuleRef, Session))
+loadModule mode loud base stack alias display resolved = do
     on <- readIORef moduleMemoOn
     hit <- if on then do
                 memo <- readIORef moduleMemo
@@ -616,7 +664,7 @@ loadModule loud base stack alias display resolved = do
                     Nothing -> return Nothing
                     Just e  -> do
                         ok <- memoValid memo S.empty key
-                        return (if ok then Just e else Nothing)
+                        return (if ok && meMode e == mode then Just e else Nothing)
            else return Nothing
     case hit of
         Just e -> return (Right (meRef e, meView e))
@@ -644,7 +692,7 @@ loadModule loud base stack alias display resolved = do
                                 case rr of
                                     Left err -> return (Left err)
                                     Right (d2, rp) ->
-                                        loadModule loud base (key : stack) (importAlias d) d2 rp) imps
+                                        loadModule mode loud base (key : stack) (importAlias d) d2 rp) imps
                 case sequence depResults of
                     Left err -> return (Left err)
                     Right views
@@ -678,10 +726,15 @@ loadModule loud base stack alias display resolved = do
                         (env { sFixities = tbFix tb
                              , sFields   = tbFld tb
                              , sBatch    = T.pack disp })
-                (modS, ok) <- execBatch loud env1 body (zip (map fst lprs) prs) []
-                if not ok
-                    then return $ Left ("module " <> T.pack disp <> " did not type check")
-                    else do
+                let located = zip (map fst lprs) prs
+                result <- case mode of
+                    CheckOnly -> pure (checkBatch env1 body located)
+                    Execute -> do
+                        (modS, ok) <- execBatch loud env1 body located []
+                        pure $ if ok then Right modS else Left "did not type check"
+                case result of
+                    Left msg -> return $ Left ("module " <> T.pack disp <> ": " <> msg)
+                    Right modS -> do
                         let ex0 = moduleExports modS prs
                         exR <- case mh of
                             Just (_, Just keep) -> return $ case validateExports mname ex0 keep of
@@ -700,7 +753,7 @@ loadModule loud base stack alias display resolved = do
                                         Nothing -> return ()
                                         Just (t, sz) -> modifyIORef' moduleMemo
                                             (M.insert key (MemoEntry t sz
-                                                [mrCanonical r0 | (r0, _) <- views] ref vw))
+                                                [mrCanonical r0 | (r0, _) <- views] ref mode vw))
                                 return $ Right (ref, vw)
     -- 同一个规范名被两个不同文件声明：合并视图会静默串味，直接报错。
     canonClashes views =
@@ -986,7 +1039,7 @@ doImport base s t = case parseImportLineText "<repl>" t of
         case checkImportTarget target d rp of
             Left err -> TIO.putStrLn ("Import Error: " <> err) >> return target
             Right () -> do
-                r <- loadModule False b [] al disp rp
+                r <- loadModule Execute False b [] al disp rp
                 case r of
                     Left err -> TIO.putStrLn ("Import Error: " <> err) >> return target
                     Right (ref, view) -> case applyLoaded True d target ref view of
@@ -1000,7 +1053,7 @@ reloadAll base s = do
     foldM step cleared refs
   where
     step acc (a, ref) = do
-        r <- loadModule False base [] a (mrPath ref) (mrCanonical ref)
+        r <- loadModule Execute False base [] a (mrPath ref) (mrCanonical ref)
         case r of
             Left err -> TIO.putStrLn ("Reload Error: " <> err) >> return acc
             Right (ref', view) -> case applyView True False acc ref' view of
@@ -1331,16 +1384,16 @@ help = mapM_ TIO.putStrLn
 preludePath :: FilePath
 preludePath = "utils/prelude.itr"
 
-withPrelude :: Session -> IO Session
-withPrelude s = do
+withPrelude :: LoadMode -> Session -> IO Session
+withPrelude mode s = do
     r <- readFileSafe preludePath
     case r of
         Left msg -> do
-            TIO.putStrLn ("warning: cannot read " <> T.pack preludePath <> " ("
+            report mode ("warning: cannot read " <> T.pack preludePath <> " ("
                 <> msg <> "); continuing without Prelude")
             return s
         Right tx -> do
-            (s', _) <- loadScript False s s preludePath
+            (s', _) <- loadScript mode False s s preludePath
             case runProgWith (Tabs (sFixities s') (sFields s') (sessionAliasMap s') (sBare s')) (blanckImportLines tx) of
                 Left _ -> return s'
                 Right (tb, lprs) ->

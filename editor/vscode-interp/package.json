@@ -46,6 +46,12 @@
     "configuration": {
       "title": "Interp",
       "properties": {
+        "interp.checkDelay": {
+          "type": "number",
+          "default": 450,
+          "minimum": 0,
+          "description": "编辑后延迟检查的毫秒数，0 表示只在打开、保存和悬停时检查。"
+        },
         "interp.executable": {
           "type": "string",
           "default": "",

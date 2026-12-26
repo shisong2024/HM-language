@@ -102,7 +102,7 @@
       "name": "keyword.control.interp"
     },
     "keyword-decl": {
-      "match": "\\b(implicit|infixl|infixr|infix)\\b",
+      "match": "\\b(implicit|derived|forall|infixl|infixr|infix)\\b",
       "name": "keyword.declaration.interp"
     },
     "constant-boolean": {
@@ -114,7 +114,7 @@
       "name": "constant.numeric.integer.interp"
     },
     "builtin-type": {
-      "match": "\\b(Int|Bool|String|Float)\\b",
+      "match": "\\b(Int|Bool|String|Float|List)\\b",
       "name": "support.type.builtin.interp"
     },
     "operator-special": {

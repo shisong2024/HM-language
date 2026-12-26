@@ -14,10 +14,10 @@ const DIAG = vscode.languages.createDiagnosticCollection('interp');
 const CONTROL = ['let', 'in', 'if', 'then', 'else', 'match', 'with',
   'guard', 'do', 'handle', 'return', 'lambda', 'impossible'];
 const DECL = ['def', 'data', 'type', 'ability', 'effect',
-  'implicit', 'infix', 'infixl', 'infixr', 'import', 'as',
+  'implicit', 'derived', 'forall', 'infix', 'infixl', 'infixr', 'import', 'as',
   'module', 'hiding', 'unqualified'];
 const CONSTS = ['true', 'false'];
-const BUILTIN_TYPES = ['Int', 'Bool', 'String', 'Float'];
+const BUILTIN_TYPES = ['Int', 'Bool', 'String', 'Float', 'List'];
 
 function completionItem(label, kind, detail) {
   const ci = new vscode.CompletionItem(label, kind);
@@ -51,8 +51,8 @@ function findRoot(filePath) {
     if (parent === dir) break;
     dir = parent;
   }
-  const wf = vscode.workspace.workspaceFolders;
-  return wf && wf.length ? wf[0].uri.fsPath : path.dirname(filePath);
+  const wf = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(filePath));
+  return wf ? wf.uri.fsPath : path.dirname(filePath);
 }
 
 function exePath(root) {
@@ -86,26 +86,25 @@ let tmpSeq = 0;
 // 常驻检查进程（interp --check-server）：stdin 每行一个路径，stdout 每个请求一行 JSON。
 // 进程内复用 prelude 与模块缓存（模块按 mtime 失效），保存后的温启动只查目标文件。
 // 进程死掉或超时就回退到单次 --check-types。
-let server = null; // { proc, root, buf, pending: [{resolve, timer}] }
+const servers = new Map();
 
-function killServer() {
-  if (!server) return;
-  const st = server;
-  server = null;
+function stop(st) {
+  if (servers.get(st.root) === st) servers.delete(st.root);
   st.pending.splice(0).forEach((p) => { clearTimeout(p.timer); p.resolve(null); });
-  try { st.proc.stdin.end(); } catch (e) { /* ignore */ }
-  try { st.proc.kill(); } catch (e) { /* ignore */ }
+  if (st.proc.exitCode === null && !st.proc.killed) st.proc.kill();
 }
 
 function serverFor(root) {
-  if (server && server.root === root && server.proc && server.proc.exitCode === null) return server;
-  killServer();
+  const old = servers.get(root);
+  if (old && old.proc.exitCode === null) return old;
   const st = {
     proc: cp.spawn(exePath(root), ['--check-server'], { cwd: root, windowsHide: true }),
     root, buf: '', pending: []
   };
+  st.proc.stdout.setEncoding('utf8');
+  st.proc.stderr.resume();
   st.proc.stdout.on('data', (d) => {
-    st.buf += d.toString('utf8');
+    st.buf += d;
     let i;
     while ((i = st.buf.indexOf('\n')) >= 0) {
       const line = st.buf.slice(0, i);
@@ -115,19 +114,17 @@ function serverFor(root) {
       if (p) { clearTimeout(p.timer); p.resolve(line); }
     }
   });
-  st.proc.on('exit', () => {
-    if (server === st) server = null;
-    st.pending.splice(0).forEach((p) => { clearTimeout(p.timer); p.resolve(null); });
-  });
-  st.proc.on('error', () => { /* exit 会跟着触发，pending 在 exit 里收尾 */ });
-  server = st;
+  servers.set(root, st);
+  st.proc.on('exit', () => stop(st));
+  st.proc.on('error', () => stop(st));
+  st.proc.stdin.on('error', () => stop(st));
   return st;
 }
 
 function oneShot(root, target) {
   return new Promise((resolve) => {
     cp.execFile(exePath(root), ['--check-types', target],
-      { cwd: root, windowsHide: true, maxBuffer: 16 << 20 },
+      { cwd: root, windowsHide: true, timeout: 60000, maxBuffer: 16 << 20 },
       (err, stdout) => {
         const lines = String(stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
         const jsonLine = lines.filter((l) => l.startsWith('{')).pop();
@@ -145,12 +142,12 @@ function serverCheck(root, target) {
     entry.timer = setTimeout(() => {
       const i = st.pending.indexOf(entry);
       if (i >= 0) st.pending.splice(i, 1);
-      killServer();
+      stop(st);
       resolve(null);
     }, 60000);
     entry.resolve = (line) => resolve(line);
     st.pending.push(entry);
-    try { st.proc.stdin.write(target + '\n'); } catch (e) { resolve(null); }
+    try { st.proc.stdin.write(target + '\n'); } catch (e) { stop(st); }
   }).then((line) => {
     if (line == null) return oneShot(root, target);
     try { return JSON.parse(line); } catch (e) { return oneShot(root, target); }
@@ -166,12 +163,11 @@ function runCheck(filePath, text, dirty) {
   if (dirty && typeof text === 'string') {
     const name = '.interp-check-' + process.pid + '-' + (tmpSeq++) + '.itr';
     tmp = path.join(path.dirname(filePath), name);
-    try { fs.writeFileSync(tmp, text, 'utf8'); target = tmp; }
-    catch (e) { tmp = null; target = filePath; }
+    try { fs.writeFileSync(tmp, text, { encoding: 'utf8', flag: 'wx' }); target = tmp; }
+    catch (e) { return Promise.reject(e); }
   }
-  return serverCheck(root, target).then((data) => {
+  return serverCheck(root, target).finally(() => {
     if (tmp) { try { fs.unlinkSync(tmp); } catch (e) { /* ignore */ } }
-    return data;
   });
 }
 
@@ -181,21 +177,56 @@ function publishDiagnostics(document, data) {
   if (!data || !Array.isArray(data.diagnostics)) { DIAG.delete(document.uri); return; }
   DIAG.set(document.uri, data.diagnostics.map((d) => {
     const range = new vscode.Range(d.sl - 1, d.sc - 1, d.el - 1, d.ec - 1);
-    return new vscode.Diagnostic(range, d.msg || 'type error', vscode.DiagnosticSeverity.Error);
+    const diag = new vscode.Diagnostic(range, d.msg || 'type error',
+      d.severity === 'warning' ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Error);
+    diag.source = 'interp';
+    if (d.code) diag.code = d.code;
+    return diag;
   }));
 }
 
-// Reuse the cached result for the same document version; re-run otherwise
-// (a buffer edit bumps document.version, so unsaved edits are reflected).
-async function check(document, force) {
+// Request identity also protects against close/reopen and forced checks of
+// the same version. An outdated reply must not update either hover or Problems.
+const timers = new Map();
+function check(document, force) {
+  if (document.languageId !== 'interp' || document.uri.scheme !== 'file' || document.isClosed)
+    return Promise.resolve(null);
   const key = document.uri.toString();
-  const c = cache.get(key);
-  if (!force && c && c.version === document.version) return c.data;
-  if (document.languageId !== 'interp' || !document.uri.fsPath) return null;
-  const data = await runCheck(document.uri.fsPath, document.getText(), document.isDirty);
-  cache.set(key, { version: document.version, data });
-  publishDiagnostics(document, data);
-  return data;
+  const version = document.version;
+  const old = cache.get(key);
+  if (!force && old && old.version === version) return old.promise;
+  const entry = { version };
+  cache.set(key, entry);
+  entry.promise = runCheck(document.uri.fsPath, document.getText(), document.isDirty)
+    .catch(() => null).then((data) => {
+      if (cache.get(key) !== entry || document.version !== version || document.isClosed) return null;
+      if (!data || !Array.isArray(data.diagnostics)) {
+        cache.delete(key);
+        publishDiagnostics(document, { diagnostics: [{ sl: 1, sc: 1, el: 1, ec: 1,
+          code: 'E0901', severity: 'warning',
+          msg: 'Interp check failed. Check interp.executable and workspace permissions.' }] });
+        return null;
+      }
+      publishDiagnostics(document, data);
+      return data;
+    });
+  return entry.promise;
+}
+
+function cancelTimer(key) {
+  clearTimeout(timers.get(key));
+  timers.delete(key);
+}
+
+function schedule(doc) {
+  if (doc.languageId !== 'interp' || doc.uri.scheme !== 'file') return;
+  const key = doc.uri.toString();
+  cancelTimer(key);
+  const delay = config().get('checkDelay', 450);
+  if (delay > 0) timers.set(key, setTimeout(() => {
+    timers.delete(key);
+    check(doc, false);
+  }, delay));
 }
 
 /* ---------------- hover ---------------- */
@@ -325,14 +356,21 @@ function activate(context) {
     vscode.languages.registerHoverProvider('interp', { provideHover })
   );
   context.subscriptions.push(
+    vscode.workspace.onDidChangeTextDocument(({ document }) => schedule(document)),
     vscode.workspace.onDidSaveTextDocument((doc) => {
+      cancelTimer(doc.uri.toString());
       // 任一 .itr 保存都可能改变别的文件的 import 结果：整体丢弃结果缓存。
       // 服务端进程内模块缓存按 mtime 失效，不会拿到旧模块。
-      if (doc.languageId === 'interp') cache.clear();
+      if (doc.languageId !== 'interp') return;
+      cache.clear();
+      const root = findRoot(doc.uri.fsPath);
+      if (doc.uri.fsPath === path.join(root, 'utils', 'prelude.itr') && servers.has(root))
+        stop(servers.get(root));
       check(doc, true);
     }),
     vscode.workspace.onDidOpenTextDocument((doc) => check(doc, false)),
     vscode.workspace.onDidCloseTextDocument((doc) => {
+      cancelTimer(doc.uri.toString());
       cache.delete(doc.uri.toString());
       DIAG.delete(doc.uri);
     })
@@ -341,7 +379,9 @@ function activate(context) {
 }
 
 function deactivate() {
-  killServer();
+  for (const key of timers.keys()) cancelTimer(key);
+  cache.clear();
+  for (const st of servers.values()) stop(st);
   DIAG.dispose();
 }
 

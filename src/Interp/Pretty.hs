@@ -141,6 +141,40 @@ shortName n
 prettyT' :: T' -> Text
 prettyT' = printT' . normalizeT
 
+-- Stable checker categories. Context notes never change the primary code.
+diagnosticCode :: TypeError -> Text
+diagnosticCode = \case
+    WithNote _ e -> diagnosticCode e
+    CalleeNote _ _ e -> diagnosticCode e
+    TypeMismatch {} -> "E0102"
+    NumericLitMismatch {} -> "E0103"
+    UnboundVar {} -> "E0104"
+    KindError {} -> "E0201"
+    TypeCtorArityMisMatch {} -> "E0202"
+    UnknownTypeCtor {} -> "E0203"
+    NoImplicit {} -> "E0301"
+    AmbiguousImp {} -> "E0302"
+    AmbiguousImpType {} -> "E0303"
+    UnknownDictArg {} -> "E0304"
+    DuplicateDictArg {} -> "E0305"
+    AmbiguousDictArg {} -> "E0306"
+    DictArgMismatch {} -> "E0307"
+    ImpResolutionCycle {} -> "E0308"
+    ImpResolutionDepth {} -> "E0309"
+    NotAnAbility {} -> "E0310"
+    InvalidImpCandidate {} -> "E0311"
+    DictInterfaceUnavailable -> "E0312"
+    ImpCandidateHasContext {} -> "E0313"
+    DictConstrainDidNotConverge -> "E0314"
+    EffMismatch {} -> "E0401"
+    EffUndetermined {} -> "E0402"
+    UnknownEff {} -> "E0403"
+    HandleError {} -> "E0404"
+    DuplicateEff {} -> "E0405"
+    NonExhaustivePat {} -> "E0601"
+    DuplicatePatVar {} -> "E0602"
+    _ -> "E0100"
+
 prettyTypeError :: TypeError -> Text
 prettyTypeError = \case
     UnboundVar t -> T.unwords [t, "is an unbound variable."]
