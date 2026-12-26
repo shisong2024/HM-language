@@ -126,9 +126,11 @@ inferMethods env ienv n ci args = withNote ("in polymorphic constructor " <> tic
         (foldl App (Var n) (reverse es)) (applyEff sub now))
   where
     field outer (su,ws,es,now) (ty,arg) = do
-        rigid <- forM (methodVars ty) $ \i -> do
+        -- A globally fresh identity for unification, a field-local index for
+        -- diagnostics and hover. Never expose the session counter to users.
+        rigid <- forM (zip [0 :: Int ..] (methodVars ty)) $ \(index,i) -> do
             name <- freshInternal "method"
-            pure (i,TCon name [])
+            pure (i,TCon (name <> ":" <> pack (show index)) [])
         let names = S.fromList [name | (_,TCon name []) <- rigid]
             expected = apply (M.union (M.fromList rigid) outer) ty
         r <- inferExpr (applyTEnv su env) ienv arg

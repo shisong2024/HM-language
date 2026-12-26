@@ -130,7 +130,7 @@ printT' = go False
 -- | 显示层短名：`Data.Set.Set` → `Set`。内部合成名（`$` 前缀）原样保留。
 shortName :: Text -> Text
 shortName n
-    | Just i <- T.stripPrefix "$method@" n = "rigid" <> i
+    | Just i <- T.stripPrefix "$method@" n = "rigid" <> snd (T.breakOnEnd ":" i)
     | "$" `T.isPrefixOf` n = n
     | otherwise = case T.splitOn "." n of
         []     -> n

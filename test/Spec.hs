@@ -477,6 +477,8 @@ spec = do
             [ "ability Functor f = Functor { fmap :: (a -> b) -> f a -> f b };"
             , "def d = Functor { fmap = fmapMaybe } :: Functor Maybe; (d.fmap id (Just true), d.fmap id (Just 1));" ]
         stmtVal 1 s `shouldBe` "((Just true), (Just 1))"
+    it "does not silently allow an effectful callback" $
+        rejectAt 3 "Effect mismatch" (functor <> "implicit def fl = Functor map :: Functor List; fmap putStrLn [\"x\"];")
     it "does not leak implicit quantification into data" $
         runProg "data Bad = Bad { op :: a -> a };" `shouldSatisfy` isLeft
 
