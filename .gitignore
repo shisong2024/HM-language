@@ -23,6 +23,9 @@ test.txt
 Test.itr
 _*.txt
 
+# 暂时不提交
+Effect/
+
 # M3 pipeline 金标每次运行会重写这两个产物，只保留目录占位
 test/out/*
 !test/out/.keep

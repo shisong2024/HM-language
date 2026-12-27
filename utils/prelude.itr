@@ -424,3 +424,72 @@ def runFileError action = handle FileError in action Unit with {
     return x -> Right x;
     fileFail err res -> Left err;
 };
+
+--  Functor, Applicative, Monad
+ability Functor f = Functor { fmap' :: (a -> b) -> f a -> f b } derived;
+
+def (<$>) = fmap;
+infixl 6 <$>;
+
+ability Applicative f = Applicative {
+    pure' :: a -> f a,
+    apply' :: f (a -> b) -> f a -> f b
+} derived;
+
+def (<*>) = apply;
+infixl 6 <*>;
+
+def liftA2 f x y = f <$> x <*> y;
+def (*>) = liftA2 (flip const);
+infixl 6 *>;
+
+def (<*) = liftA2 const;
+infixl 6 <*;
+
+ability Monad f = Monad {
+    bind' :: f a -> (a -> f b) -> f b
+} derived;
+
+def (>>=) = bind;
+infixl 6 >>=;
+def (=<<) f x = x >>= f;
+infixl 6 =<<;
+
+def (>>) x y = x >>= const y;
+infixl 6 >>;
+
+implicit def functorList = Functor { fmap' = map } :: Functor List;
+implicit def functorMaybe = Functor { fmap' = fmapMaybe } :: Functor Maybe;
+implicit def functorEitherA = Functor { fmap' = mapRight } :: Functor (Either a);
+
+implicit def applicativeList = Applicative {
+    pure' = lambda x -> [x],
+    apply' = applyList
+} :: Applicative List;
+
+def applyList (fl :: [a -> b]) xl = match fl with
+      [] -> []
+    | f: fr -> append (map f xl) (applyList fr xl)
+    ;
+
+implicit def applicativeMaybe = Applicative {
+    pure' = Just,
+    apply' = lambda fm xm -> match (fm, xm) with (Just f, Just x) -> Just (f x) | _ -> None
+} :: Applicative Maybe;
+
+implicit def applicativeEither = Applicative {
+    pure' = Right,
+    apply' = lambda fe xe -> match (fe, xe) with (Right f, _) -> fmap f xe | (Left f, _) -> Left f
+} :: Applicative (Either a);
+
+implicit def monadList = Monad {
+    bind' = lambda l f -> concat (fmap f l)
+} :: Monad List;
+
+implicit def monadMaybe = Monad {
+    bind' = lambda ma f -> match fmap f ma with Just a -> a | None -> None
+} :: Monad Maybe;
+
+implicit def monadEither = Monad {
+    bind' = lambda ea f -> match fmap f ea with Right a -> a | Left x -> Left x
+} :: Monad (Either a);

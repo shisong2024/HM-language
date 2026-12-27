@@ -14,8 +14,7 @@ data FingerTree v a = Empty | Single a | Deep v (Digit a) (FingerTree v (Node v 
 data Digit a = One a | Two a a | Three a a a | Four a a a a;
 data Node v a = Node2 v a a | Node3 v a a a;
 
-ability Measured v a = Measured { measure' :: a -> v };
-def measure { m :: Measured v a } = m.measure';
+ability Measured v a = Measured { measure' :: a -> v } derived;
 
 -- Abilities
 
