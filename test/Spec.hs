@@ -412,7 +412,8 @@ main = do
 spec :: Spec
 spec = do
   describe "H3R1" $ do
-    let functor = "ability Functor f = Functor { fmap' :: (a -> b) -> f a -> f b } derived;\n"
+    -- Keep the fixture independent of the Functor and instances in Prelude.
+    let functor = "ability FixtureFunctor f = FixtureFunctor { mapFixture' :: (a -> b) -> f a -> f b } derived;\n"
         rejectAt i needle src = do
             let msg = either id (stmtType i) (preludeState >>= (\s -> progRun s src))
             msg `shouldSatisfy` T.isInfixOf needle
@@ -433,12 +434,12 @@ spec = do
         stmtType 6 st `shouldBe` "Wrap (Either String) Bool"
     it "one dictionary, independent method types and derived calls" $ do
         st <- check $ functor <> T.unlines
-            [ "implicit def fm = Functor { fmap' = fmapMaybe } :: Functor Maybe;"
-            , "implicit def fl = Functor { fmap' = map } :: Functor List;"
-            , "def both {d :: Functor f} (xs :: f Int) (ys :: f Bool) = (d.fmap' (lambda x -> x > 0) xs, d.fmap' (lambda x -> if x then 1 else 0) ys);"
+            [ "implicit def fm = FixtureFunctor { mapFixture' = fmapMaybe } :: FixtureFunctor Maybe;"
+            , "implicit def fl = FixtureFunctor { mapFixture' = map } :: FixtureFunctor List;"
+            , "def both {d :: FixtureFunctor f} (xs :: f Int) (ys :: f Bool) = (d.mapFixture' (lambda x -> x > 0) xs, d.mapFixture' (lambda x -> if x then 1 else 0) ys);"
             , "both (Just 42) (Just false);"
             , "both [1,2] [true,false];"
-            , "fmap (lambda x -> x > 1) [1,2,3];" ]
+            , "mapFixture (lambda x -> x > 1) [1,2,3];" ]
         stmtVal 5 st `shouldBe` "((Just true), (Just 0))"
         stmtVal 6 st `shouldBe` "([true, true], [1, 0])"
         stmtVal 7 st `shouldBe` "[false, true, true]"
@@ -453,9 +454,9 @@ spec = do
     it "rejects an infinite kind" $
         rejectAt 0 "infinite kind" "data Bad f = Bad (f f);"
     it "rejects Functor Int" $
-        rejectAt 2 "Kind error" (functor <> "def bad (x :: Functor Int) = x;")
+        rejectAt 2 "Kind error" (functor <> "def bad (x :: FixtureFunctor Int) = x;")
     it "rejects a constructor with too many arguments remaining" $
-        rejectAt 2 "Kind error" (functor <> "def bad (x :: Functor Either) = x;")
+        rejectAt 2 "Kind error" (functor <> "def bad (x :: FixtureFunctor Either) = x;")
     it "shares kinds across argument annotations" $
         rejectAt 0 "Kind error" "def bad (x :: f a) (y :: f) = x;"
     it "rejects specialized methods" $
@@ -471,14 +472,14 @@ spec = do
     it "rejects generic updates of polymorphic fields" $
         rejectAt 3 "generic setter" "ability P = P { run :: a -> a }; def p = P id; def update x y = x {run = y}; update p (lambda x -> true);"
     it "rejects an integer-only fmap implementation" $
-        rejectAt 2 "escapes" (functor <> "def bad = Functor { fmap' = lambda f xs -> [f 1] } :: Functor List;")
+        rejectAt 2 "escapes" (functor <> "def bad = FixtureFunctor { mapFixture' = lambda f xs -> [f 1] } :: FixtureFunctor List;")
     it "accepts the unprimed Functor spelling across batches" $ do
         [_,s] <- okStepsP
-            [ "ability Functor f = Functor { fmap :: (a -> b) -> f a -> f b };"
-            , "def d = Functor { fmap = fmapMaybe } :: Functor Maybe; (d.fmap id (Just true), d.fmap id (Just 1));" ]
+            [ "ability FixtureFunctor f = FixtureFunctor { mapFixture :: (a -> b) -> f a -> f b };"
+            , "def d = FixtureFunctor { mapFixture = fmapMaybe } :: FixtureFunctor Maybe; (d.mapFixture id (Just true), d.mapFixture id (Just 1));" ]
         stmtVal 1 s `shouldBe` "((Just true), (Just 1))"
     it "does not silently allow an effectful callback" $
-        rejectAt 3 "Effect mismatch" (functor <> "implicit def fl = Functor map :: Functor List; fmap putStrLn [\"x\"];")
+        rejectAt 3 "Effect mismatch" (functor <> "implicit def fl = FixtureFunctor map :: FixtureFunctor List; mapFixture putStrLn [\"x\"];")
     it "does not leak implicit quantification into data" $
         runProg "data Bad = Bad { op :: a -> a };" `shouldSatisfy` isLeft
 
