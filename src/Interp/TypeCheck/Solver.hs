@@ -414,6 +414,28 @@ freezeType st = go . apply (effTypeSub st)
             TCon n ts -> TCon n $ map go ts
             t -> t
 
+bindAllowed :: (MonadState Counter m, MonadError (Located TypeError) m) => Eff -> Eff -> m ()
+bindAllowed actual allowed =
+    forM_ (S.toList (effVars actual)) $ \v ->
+        unifyEff (Eff S.empty (S.singleton v)) allowed
+
+-- Only delay open-to-closed effect checks within a recursive inference pass.
+-- Replay before generalization, including the payload substitutions learned
+-- from the result type. A nested binding group must restore its parent's queue.
+withEffBounds :: Checker m => m a -> m a
+withEffBounds action = do
+    saved <- pendingEffBounds <$> get
+    let restore = modify (\c -> c { pendingEffBounds = saved })
+    modify (\c -> c { pendingEffBounds = Just [] })
+    result <- action `catchError` \err -> restore >> throwError err
+    pending <- pendingEffBounds <$> get
+    restore
+    forM_ (reverse (maybe [] id pending)) $ \(a,b) -> do
+        st <- get
+        let zonk = applyEff (effTypeSub st) . resolveEff st
+        checkEff (zonk a) (zonk b)
+    return result
+
 checkEff :: (MonadState Counter m, MonadError (Located TypeError) m) => Eff -> Eff -> m ()
 checkEff a0 b0 = do
     st <- get
@@ -422,7 +444,12 @@ checkEff a0 b0 = do
     if S.null (effVars b) then do
         if rowSubsumed a b then return ()
         else throwError $ Located Nothing $ EffMismatch a b
-        forM_ (S.toList (effVars a)) $ \v -> modify (\c -> c { effDefs = M.insert v b (effDefs c) })
+        -- A recursive call's unresolved effect is not necessarily the effect
+        -- of the enclosing callback. Solve the recursive arrows first.
+        case pendingEffBounds st of
+            Just bounds | not (S.null (effVars a)) && not (S.null (effLabs b)) ->
+                modify (\c -> c { pendingEffBounds = Just ((a,b) : bounds) })
+            _ -> bindAllowed a b
     else if a == b then do
         let rest = subtractRow a b
             vars = S.toAscList (effVars b)

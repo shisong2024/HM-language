@@ -331,6 +331,10 @@ Handler 写作 `handle State Int in computation with {return x->...; get arg res
 **2026-12-22 追加 3（handler 剥标签的精确性与 effExclusions 失效，待决策）。** 用户问 `silenceCompose` 实例化结果是否是正确的语义。实测（当前 exe）：`silenceCompose pureF pureF / consoleF pureF / pureF consoleF / consoleF consoleF` → `String -> String`、`String -> String`、`String -> {Console} String`、`String -> {Console} String`；`h2 f g x = handle Console in f (g x)` 方案相反（内侧 g 被拆成 `{Console,e1}`，f 留 `{e0}`）；`h1 f x = handle Console in do { putStrLn "fix"; f x } with …` 得 `(a->{e0}b) -> a -> {e0}b`，`h1 consoleF : String -> {Console} String`（body 行已有 Console label 时 inferHandler 不拆变量）。判断：按「行=上界」是 sound（只会多报，不会漏报），但不精确且非对称——运行时 handler 捕获整个 body 的 Console（f、g 的都捕），类型只剥被拆开的那一个行变量；拆谁由 `inferHandler`（`Infer.hs:707` 起）只 `S.findMin effVars` 且 App 推断先推断参数（内侧 `f x` 先拿小 id）决定；理想残余是 `(ε1∪ε2)\{Console}`，四个调用应全纯（或至少两侧对称）。另有实现缺陷：`effExclusions` 掩码实际失效——`unionEff`（`Common.hs:79`）对只在单侧出现的变量取 `S.intersection`（缺省 `S.empty`）把掩码清零，`unionsEff = foldr unionEff emptyEff`（`Solver.hs:85`）使 `resolveEff` 每次都清掩码；`removeEffs` 的无参效果分支又总是走 `removeEff` 掩码路径，结果 `{e0 \\ Console}` 永远打不出来（docs §10 / CodeGuide 的描述当前不成立，golden 无依赖）。修复取向：A 在 handler 边界拆掉 body 行里所有未解行变量（参数 `{Console,e0}`/`{Console,e1}` → 结果 `{e0,e1}`）；B 修 `unionEff` 的掩码合并、让 `removeEff` 掩码生效（参数 `{e0}`/`{e1}` → 结果 `{e0 \\ Console, e1 \\ Console}`，更贴近原设计意图）；两者都要补四条调用 + h1/h2/h3 的回归并复核 `effRels`/`validateEffects` 与性能。待用户决定是否修或原型。
 
 
+**2026-12-28 · 递归构造与延迟执行的效果边界**
+
+用户在 repeat 和 Container.Stream.List 再次遇到构造 Stream 时错误要求 Yield。旧检查在递归调用仍有开放效果变量时，直接把 run 回调允许的非空闭行写入该变量，随后与构造函数的纯调用冲突。现对递归组暂存此类上界，在组内箭头统一后、泛化前重新检查。已知越界的效果仍立即拒绝。构造 eachList r 后须调用其 run Unit 才能继续发出元素。回归覆盖首项中止、Iterable 的跨类型调用、互递归、Console 越界与错误返回 Stream。主目录 Hspec 440 例通过，完整金标通过。
+
 ## DN-012：TypeCheck 的 HM 设计笔记
 
 2026-10-23。用户要求整理当前 TypeCheck 的设计细节，重点是 HM 类型系统的设计经验与实现技术，本应记录于 `dairy/TypeCheck.md`（**2026-10-30 核对：该笔记文件当前不在仓库中，原相对链接已失效，内容待补**）。目的：建立替换、统一、实例化、泛化、作用域和状态提交的不变量，便于用户自行排错及后续维护。

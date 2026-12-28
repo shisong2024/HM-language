@@ -275,6 +275,8 @@ data Counter = Counter
     { nextId :: Int
     , effDefs :: Map Int Eff
     , effRels :: [(Eff, Eff)]
+    -- Closed upper bounds waiting for recursive call effects to be unified.
+    , pendingEffBounds :: Maybe [(Eff, Eff)]
     , effTypeSub :: TSub
     , effParamRows :: Set Int
     -- ^ 整数字面量的柔性变量：边界处未决则默认 Int。

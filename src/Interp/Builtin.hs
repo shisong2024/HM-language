@@ -166,7 +166,7 @@ emptyDEnv :: DEnv
 emptyDEnv = DEnv (Right M.empty) M.empty M.empty S.empty (S.fromList ["Console", "FileIO"]) M.empty M.empty
 
 emptyCounter :: Int -> Counter
-emptyCounter n = Counter n M.empty [] M.empty S.empty S.empty S.empty [] Nothing
+emptyCounter n = Counter n M.empty [] Nothing M.empty S.empty S.empty S.empty [] Nothing
 
 consoleEff :: Eff
 consoleEff = Eff (S.singleton "Console") S.empty

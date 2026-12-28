@@ -2006,6 +2006,46 @@ spec = do
   -- 先对着 exe 实测过当前行为再写死，绝不把 bug 当基线。
   -----------------------------------------------------------------------
   describe "参数化 effect、handler 与 do" $ do
+    let stream = "effect Yield a { yield :: a -> Unit };\n\
+                 \data Stream a = Stream { run :: Unit -> {Yield a} Unit };\n"
+        each = "def eachList (xs :: [a]) = Stream (lambda u -> match xs with\n\
+               \    [] -> Unit | x:r -> do { yield x; (eachList r).run Unit });\n"
+
+    it "递归构造 Stream 保持纯，运行时才产生 Yield，可在首项中止" $ do
+        st <- okProgP (stream <>
+            "def repeat x = Stream (lambda u -> do { yield x; (repeat x).run Unit });\n\
+            \handle Yield Int in (repeat 7).run Unit with { return u -> 0; yield x k -> x };")
+        stmtType 2 st `shouldBe` "Forall a0. a0 -> Stream a0"
+        stmtVal 3 st `shouldBe` "7"
+
+    it "列表递归保留元素类型并能作为 Iterable 的多态方法" $ do
+        st <- okProgP (stream <>
+            "ability Iterable f = Iterable { each' :: f a -> Stream a } derived;\n\
+            \implicit def iterableList = Iterable { each' = eachList } :: Iterable List;\n"
+            <> each <>
+            "def collect (Stream s) = handle Yield a in s Unit with { return u -> []; yield x k -> x : k Unit };\n\
+            \(collect (each [1,2,3]), collect (each [true,false]));")
+        stmtType 4 st `shouldBe` "Iterable List"
+        stmtType 5 st `shouldBe` "Forall a0. [a0] -> Stream a0"
+        stmtVal 7 st `shouldBe` "([1, 2, 3], [true, false])"
+
+    it "互递归构造器不会把回调的 Yield 加到对方的调用上" $ do
+        st <- okProgP (stream <>
+            "def leftS x = Stream (lambda u -> do { yield x; (rightS x).run Unit });\n\
+            \def rightS x = Stream (lambda u -> do { yield x; (leftS x).run Unit });")
+        stmtType 2 st `shouldBe` "Forall a0. a0 -> Stream a0"
+        stmtType 3 st `shouldBe` "Forall a0. a0 -> Stream a0"
+
+    it "递归调用最终推断出 Console 时仍拒绝只允许 Yield 的回调" $ do
+        let msg = either id (stmtType 2) $ progRunP emptyProg (stream <>
+                    "def bad x = do { putStrLn \"build\"; Stream (lambda u -> do { yield x; (bad x).run Unit }) };")
+        msg `shouldSatisfy` T.isInfixOf "Effect mismatch"
+        msg `shouldSatisfy` T.isInfixOf "Console"
+
+    it "递归分支返回 Stream 而非 Unit 时仍拒绝" $ do
+        let msg = either id (stmtType 2) $ progRunP emptyProg (stream <> T.replace "(eachList r).run Unit" "eachList r" each)
+        msg `shouldSatisfy` T.isInfixOf "Type mismatch"
+
     it "状态传递式深 handler 串起 get/set 并返回终态" $ do
         let src = "effect State s { get :: Unit -> s, set :: s -> Unit };\n\
                   \def runState initial action = (handle State a in action Unit with {\n\

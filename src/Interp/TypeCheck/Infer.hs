@@ -872,6 +872,10 @@ inferBindingGroupWithNotes annoate splitLocal impSet outer ienv ds = do
                     `S.intersection` groupNameSet
                 [] -> S.empty
 
+            inferGroup env start entries =
+                let run = foldM (inferOne env) start entries
+                in if any (not . S.null . depsIn) groupNameSet then withEffBounds run else run
+
             dirtyAfter changed
                 | S.null changed = S.empty
                 | impGroup = groupNameSet
@@ -884,7 +888,7 @@ inferBindingGroupWithNotes annoate splitLocal impSet outer ienv ds = do
                     let renv = M.unions [applyTEnv sub schs, applyTEnv sub outer, applyTEnv sub hs]
                         tyOf = M.fromList (zip (map declName ppd) types)
                         dyn = [(d, tyOf M.! declName d) | d@(Def n _ _ _) <- ppd, S.member n dirty]
-                    (su, rev) <- foldM (inferOne renv) (sub, []) dyn
+                    (su, rev) <- inferGroup renv (sub, []) dyn
                     let inferred = reverse rev
                     -- owned 只取环境，不含本批 scheme：批内绑定的类型变量正是
                     -- 要被默认/泛化的对象，算进去会把默认化整个关掉。
@@ -946,7 +950,7 @@ inferBindingGroupWithNotes annoate splitLocal impSet outer ienv ds = do
             -- 就用最终方案再展开一遍，保证「函数体参数」与「scheme」一致。
             finish s0 envSchs rounds = do
                 let env0 = M.union (applyTEnv s0 envSchs) (applyTEnv s0 outer)
-                (fSu, fRev) <- foldM (inferOne env0) (s0, []) (zip ppd types)
+                (fSu, fRev) <- inferGroup env0 (s0, []) (zip ppd types)
                 checked <- forM (reverse fRev) $ \(n, r0) -> do
                     let r = applyInfer fSu r0
                         -- 签名声明变量（DN-041）：默认化豁免，但仍进泛化。
