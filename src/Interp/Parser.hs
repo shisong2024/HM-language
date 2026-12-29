@@ -963,8 +963,13 @@ assocOf = \case
     _        -> AssocN
 
 parseProg :: Tabs -> Parser [(Int, Statement)]
-parseProg tab = sc *> many
-    (   ((,) . unPos . sourceLine <$> getSourcePos)
+parseProg = parseProgWith (unPos . sourceLine <$> getSourcePos)
+
+-- The editor also records the declaration name before desugaring generates
+-- accessors or merges equations. Other parser clients only need line numbers.
+parseProgWith :: Parser a -> Tabs -> Parser [(a, Statement)]
+parseProgWith mark tab = sc *> many
+    (   ((,) <$> mark)
     <*> (   parseImpDef tab
         <|> StmtDef <$> parseDef tab
         <|> StmtData <$> parseData
@@ -1054,16 +1059,35 @@ runProgWith = runProgWithAt ""
 
 -- | 与 'runProgWith' 相同，但把文件名写进源码位置，供错误渲染显示 @path:line@。
 runProgWithAt :: FilePath -> Tabs -> Text -> Either Text (Tabs, [(Int, Statement)])
-runProgWithAt path tab0 tx = case stripComment tx of
+runProgWithAt path tab0 tx = fst <$> runProgMarked (pure Nothing) path tab0 tx
+
+type NameSpans = M.Map (Int, Text) Span
+
+runProgForEditor :: FilePath -> Tabs -> Text -> Either Text ((Tabs, [(Int, Statement)]), NameSpans)
+runProgForEditor = runProgMarked (optional (try (lookAhead nameSpan)))
+  where
+    nameSpan = do
+        nameParser <- (optional (symbol "implicit") *> symbol "def" $> defName)
+                  <|> ((symbol "data" <|> symbol "ability") $> upperName)
+        start <- getSourcePos
+        name <- nameParser
+        end <- getSourcePos
+        return (name, Span start end)
+
+runProgMarked :: Parser (Maybe (Text, Span)) -> FilePath -> Tabs -> Text
+              -> Either Text ((Tabs, [(Int, Statement)]), NameSpans)
+runProgMarked mark path tab0 tx = case stripComment tx of
     Left msg -> Left msg
     Right t -> case scanFixities (tbFix tab0) t of
         Left msg -> Left msg
-        Right fix -> case runParser (parseProg (tab0 { tbFix = effFix fix }) <* eof) path t of
+        Right fix -> case runParser (parseProgWith ((,) <$> (unPos . sourceLine <$> getSourcePos) <*> mark) (tab0 { tbFix = effFix fix }) <* eof) path t of
             Left err -> Left $ pack $ errorBundlePretty err
             Right r  -> do
                 (fld, ss) <- recProgram tab0 (map snd r)
-                merged <- mergePatternDefs (deriveAbilityAccessors (zip (map fst r) ss))
-                return (Tabs fix fld (tbAlias tab0) (tbBare tab0), merged)
+                merged <- mergePatternDefs (deriveAbilityAccessors (zip (map (fst . fst) r) ss))
+                let names = M.fromListWith (flip const)
+                        [((ln,n),sp) | ((ln,Just (n,sp)),_) <- r]
+                return ((Tabs fix fld (tbAlias tab0) (tbBare tab0), merged), names)
 
 scanFixities :: FixTab -> Text -> Either Text FixTab
 scanFixities tab0 source = do

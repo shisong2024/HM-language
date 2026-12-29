@@ -1,0 +1,79 @@
+module Data.Group (
+    Group, groupBy, groupByCol, groupsToTable, countG,
+    sumIntCol, countIntCol, avgIntCol, minIntCol, maxIntCol,
+    sumNumberCol, countNumberCol, avgNumberCol, minNumberCol, maxNumberCol
+);
+
+-- utils/Data/Group.itr
+-- 分组与聚合。分组结果按 key 的字典序输出（M._toList 天然有序）；
+-- 组内行保持原文件顺序。聚合跳过解析失败的单元格：
+--   * Int 家族用 readInt（只接受整数，结果精确/任意精度）；
+--   * Number 家族用 readFloat（整数和小数都接受，结果是 Float，>2^53 会掉精度）。
+
+import Data.Table as T;
+import Container.Map as M;
+import Container.Abilities (toList) unqualified;
+
+-------- Types --------
+
+data Group = Group { key :: String, table :: T.Table };
+type Group_ = M.Map String T.Table;
+
+-------- 分组 --------
+
+def groupByCol i t = groupBy (T.cellAt i) t;
+
+def groupBy f (t :: T.Table) = _mapToGroup (groupRows f t.header t.rows empty);
+
+-- 逐行并桶：Map String 子表。表头单独传，避免每行重建 Table。
+def groupRows f (hd :: [String]) rows (m :: Group_) = match rows with
+      [] -> m
+    | row: rest -> do {
+        k = f row;
+        newTab = match M.lookup k m with
+              None -> T.Table hd [row]
+            | Just tab -> tab { rows = row : tab.rows };
+        groupRows f hd rest (M.insert k newTab m);
+    };
+
+def _mapToGroup (m :: M.Map k v) = map toGroup (toList m);
+
+-- 桶内是头插累积的，导出前反转回原顺序。
+def toGroup p = match p with (k, tab) -> Group k (tab { rows = _rev tab.rows });
+
+def _revAcc acc l = match l with
+      [] -> acc
+    | x: xs -> _revAcc (x : acc) xs
+    ;
+
+def _rev l = _revAcc [] l;
+
+def groupsToTable hd f (grps :: [Group]) = T.Table hd (map f grps);
+
+-------- 聚合 --------
+
+def countG (grp :: Group) = length grp.table.rows;
+
+def _readColBy f i (grp :: Group) = map f (T.column i grp.table);
+def _readIntCol = _readColBy readInt;
+def _readFloatCol = _readColBy readFloat;
+
+def sumIntCol i grp = sum (map (fromMaybe 0) (_readIntCol i grp));
+def sumNumberCol i grp = sum (map (fromMaybe 0) (_readFloatCol i grp));
+
+def countIntCol i grp = length (filter isJust (_readIntCol i grp));
+def countNumberCol i grp = length (filter isJust (_readFloatCol i grp));
+
+def avgIntCol i (grp :: Group) =
+    let vals = map (fromMaybe 0) (filter isJust (_readIntCol i grp))
+    in if null vals then None else Just (div (sum vals) (length vals));
+
+def avgNumberCol i (grp :: Group) =
+    let vals = map (fromMaybe 0) (filter isJust (_readFloatCol i grp))
+    in if null vals then None else Just ((sum vals) / fromInt (length vals));
+
+def minIntCol i (grp :: Group) = minimum (map (fromMaybe 0) (filter isJust (_readIntCol i grp)));
+def minNumberCol i (grp :: Group) = minimum (map (fromMaybe 0) (filter isJust (_readFloatCol i grp)));
+
+def maxIntCol i (grp :: Group) = maximum (map (fromMaybe 0) (filter isJust (_readIntCol i grp)));
+def maxNumberCol i (grp :: Group) = maximum (map (fromMaybe 0) (filter isJust (_readFloatCol i grp)));

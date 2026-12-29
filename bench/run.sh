@@ -17,6 +17,10 @@ set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 2
 
+# Pin both Prelude and named imports, including WSL -> Windows launches.
+export INTERP_STDLIB=test/fixtures/stdlib
+export WSLENV="INTERP_STDLIB${WSLENV:+:$WSLENV}"
+
 EXE="${INTERP:-}"
 if [ -z "$EXE" ]; then
     # optimization: 2 时 cabal 的产物在 .../x/interp/opt/build/...，

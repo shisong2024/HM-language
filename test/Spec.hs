@@ -263,7 +263,7 @@ okProg src = case preludeState >>= \s -> progRun s src of
         expectationFailure ("不该出错：" <> T.unpack e)
         return emptyProg
 
--- | 把 utils/prelude.itr 跑进一个会话。
+-- | 把 test/fixtures/stdlib/prelude.itr 跑进一个会话。
 --
 --   2026-09-30 排查轮加：隐式参数那一组需要 prelude 里的 `data Ord` / `Ordering`
 --   与 `implicit def ordInt` 真的在会话里。读失败（比如从别的目录跑测试）
@@ -281,7 +281,7 @@ okPrelude = case progRun emptyProg preludeText of
 --   也没有可观察的副作用。用它是因为 `progRun` 系列都是纯函数，而这一组
 --   断言需要 prelude 的类型/候选在会话里。
 preludeText :: Text
-preludeText = T.pack (unsafePerformIO (SIO.readFile "utils/prelude.itr"))
+preludeText = T.pack (unsafePerformIO (SIO.readFile "test/fixtures/stdlib/prelude.itr"))
 {-# NOINLINE preludeText #-}
 
 -- | 「带 prelude 的 progRun」：先吃 prelude，再跑这一段。

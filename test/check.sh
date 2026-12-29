@@ -40,6 +40,7 @@ step "hspec" "$TEST_EXE" --seed 42
 INTERP_BIN="${INTERP:-$(cabal list-bin exe:interp)}"
 step "static check isolation" python3 test/check-isolation.py "$INTERP_BIN"
 step "type and ability queries" python3 test/qol.py "$INTERP_BIN"
+step "implicit interfaces" python3 test/autoimp-regression.py "$INTERP_BIN"
 step "module re-exports" python3 test/reexports.py "$INTERP_BIN"
 step "editor" node test/editor-qol.js
 

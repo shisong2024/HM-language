@@ -43,9 +43,9 @@ bash editor/vscode-interp/update.sh
 不想每次跑 `update.sh`，可让扩展目录**直接指向源码**（PowerShell，先删掉拷贝安装的目录）：
 
 ```powershell
-Remove-Item -Recurse -Force "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.3"
+Remove-Item -Recurse -Force "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.4"
 New-Item -ItemType Junction `
-  -Path   "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.3" `
+  -Path   "$env:USERPROFILE\.vscode\extensions\local.interp-lang-0.2.4" `
   -Target "E:\_love\interepter\editor\vscode-interp"
 ```
 
@@ -57,8 +57,8 @@ New-Item -ItemType Junction `
 
 ```bash
 cd editor/vscode-interp
-npx --yes @vscode/vsce package        # 生成 interp-lang-0.2.3.vsix
-code --install-extension interp-lang-0.2.3.vsix
+npx --yes @vscode/vsce package        # 生成 interp-lang-0.2.4.vsix
+code --install-extension interp-lang-0.2.4.vsix
 ```
 
 > VSIX 覆盖安装前，记得把 `package.json` 的 `version` 加一，否则同版本可能被跳过。
@@ -97,6 +97,8 @@ code --install-extension interp-lang-0.2.3.vsix
 
 
 - 把鼠标停在任意表达式（变量、字面量、函数应用、`r.name`…）上，显示它在**该处**的类型；取包含光标的**最内层** span。
+- 在 `data T a = T a;` 中，第一个 `T` 显示 kind `Type -> Type`，第二个显示构造器类型 `a -> T a`。检查器通过 JSON 的 `kinds` 数组提供 `data` 和 `ability` 名的范围及推断结果。模块路径不会触发同名构造器的悬停。
+- 签名检查缺少更细的错误位置时，红线标在出错的 `def` 或 `implicit def` 名字上。
 - `--` 注释里的词**不弹** hover（注释里提到函数名也不会误触）。
 - 打开/保存文件时会跑一次检查，把带 span 的类型与错误缓存下来；**hover 读缓存**，不会每次悬停都起进程。
 - 检查走**常驻进程** `interp --check-server`（stdin 每行一个路径、每个请求回一行 JSON）：进程内复用 prelude 与已检查模块（按文件 mtime 失效），保存后的温启动只重查目标文件——UDGraph 这类重依赖文件从 ~11s 降到 ~3s，普通脚本几十到几百 ms。进程异常退出/超时会自动回退单次 `--check-types`。

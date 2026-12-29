@@ -5,6 +5,9 @@ from subprocess import run
 import sys
 import tempfile
 
+from stdlib_fixture import use_fixture
+
+use_fixture()
 exe = str(Path(sys.argv[1]).resolve(strict=True))
 
 

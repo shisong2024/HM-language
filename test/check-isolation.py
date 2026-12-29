@@ -1,12 +1,16 @@
 """Run with python3 test/check-isolation.py PATH_TO_INTERP from the repo root."""
 import json
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
 
+from stdlib_fixture import STDLIB
+
 exe = Path(sys.argv[1]).resolve(strict=True)
-prelude = Path("utils/prelude.itr").read_bytes()
+os.environ.pop("INTERP_STDLIB", None)  # Use the instrumented copy under root/utils.
+prelude = (STDLIB / "prelude.itr").read_bytes()
 
 
 def run(*args, stdin=""):

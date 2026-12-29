@@ -32,7 +32,7 @@ import System.IO (stderr, stdout, hFlush, isEOF, hSetBuffering, BufferMode (Line
 import Data.IORef (IORef, newIORef, readIORef, writeIORef, modifyIORef')
 import System.IO.Unsafe (unsafePerformIO)
 import Data.Time.Clock (UTCTime)
-import System.Environment (getArgs)
+import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitWith, ExitCode (ExitFailure))
 import System.Directory (canonicalizePath, doesFileExist, getModificationTime, getFileSize)
 import System.FilePath (takeDirectory, normalise, isAbsolute, (</>))
@@ -182,6 +182,7 @@ checkTypesFile :: Session -> FilePath -> IO ()
 checkTypesFile base path = do
     -- 若检查的就是 prelude 文件本身，不能再叠一层“已加载的 prelude”，
     -- 否则它自己声明的 data Unit 等会撞成 Duplicate data declaration。
+    preludePath <- preludeFile
     preludeSelf <- sameFile path preludePath
     let base0 = if preludeSelf then initSession else base
     src <- readFileSafe path
@@ -192,20 +193,20 @@ checkTypesFile base path = do
         Right content -> do
             let parsedImps = [(i, l, parseImportLineText path l) | (i, l) <- importLinesWithNo content]
             (s1, impDiags) <- loadImportsBestEffort base0 (dirOf path) parsedImps
-            case runProgWithAt path (Tabs (sFixities s1) (sFields s1) (sessionAliasMap s1) (sBare s1)) (stripModuleHeader (blanckImportLines content)) of
+            case runProgForEditor path (Tabs (sFixities s1) (sFields s1) (sessionAliasMap s1) (sBare s1)) (stripModuleHeader (blanckImportLines content)) of
                 Left perr ->
                     let dspan = parseErrSpan perr
                     in emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
                          ((dspan, "E0001", "Parse Error:\n" <> stripOwnPos perr) : impDiags)
-                Right (_tb, lprs)
+                Right ((_tb, lprs), _)
                     | Just (d0, msg) <- checkBareClash [d | (_, _, Right d) <- parsedImps] (map snd lprs) ->
                         emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
                             ((importSpanOfDecl parsedImps d0, "E0502", msg) : impDiags)
-                Right (_tb, lprs)
+                Right ((_tb, lprs), _)
                     | Left msg <- checkHeader path content s1 (map snd lprs) ->
                         emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
                             ((Nothing, "E0503", msg) : impDiags)
-                Right (_tb, lprs) ->
+                Right ((_tb, lprs), names) ->
                     case expandProgram (sSyns s1)
                             (map (renameTypeRefStmt (sBare s1) . resolveAliasStmt (sessionAliasMap s1) . snd) lprs) of
                         Left msg -> emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
@@ -234,7 +235,9 @@ checkTypesFile base path = do
                                                 _ -> []
                                             , Just (TyDef _ sch) <- [M.lookup i (cTypes checked)]
                                             ]
-                                    TIO.putStrLn $ renderCheckJson
+                                        kinds = either (const M.empty) id $
+                                            denvKinds (mergeDEnv (buildProgramDEnv prs) (sDEnv s1))
+                                    TIO.putStrLn $ renderCheckJson names lprs kinds
                                         (maybe emptyInspection id (inspection checkedState))
                                         content defsList (symbolsOf s1 (Just checked)) impDiags (Just checked)
 
@@ -369,7 +372,7 @@ stripOwnPos msg = case T.lines msg of
 emitCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, S')] -> Maybe CProgram
               -> [Diagnostic] -> IO ()
 emitCheckJson content defsList symbolsList mc extraDiags =
-    TIO.putStrLn (renderCheckJson emptyInspection content defsList symbolsList extraDiags mc)
+    TIO.putStrLn (renderCheckJson M.empty [] M.empty emptyInspection content defsList symbolsList extraDiags mc)
 
 -- | 本文件可见的所有名字及其泛化 scheme：本文件定义（含构造子/操作）覆盖
 -- prelude / import 的同名条目，供 hover 显示“定义处泛化类型”。
@@ -400,20 +403,37 @@ diagOfLocated content (Located msp err) =
         Nothing -> Nothing
     , diagnosticCode err, prettyTypeError err )
 
-renderCheckJson :: Inspection -> Text -> [(Int, Text, Text)] -> [(Text, S')]
+renderCheckJson :: NameSpans -> [(Int,Statement)] -> M.Map Text Kind -> Inspection -> Text -> [(Int, Text, Text)] -> [(Text, S')]
                 -> [Diagnostic] -> Maybe CProgram -> Text
-renderCheckJson info content defsList symbolsList extraDiags mc =
+renderCheckJson names lprs kinds info content defsList symbolsList extraDiags mc =
        "{\"version\":2,\"types\":[" <> T.intercalate "," (map typeObj (maybe [] cSpanTypes mc)) <> "]"
+    <> ",\"kinds\":[" <> T.intercalate "," kindObjects <> "]"
     <> ",\"defs\":[" <> T.intercalate "," (map defObj defsList) <> "]"
     <> ",\"resolutions\":[" <> T.intercalate "," (map selectionObj (M.toList (selections info))) <> "]"
     <> ",\"symbols\":[" <> T.intercalate "," (map symObj symbolsList) <> "]"
     <> ",\"diagnostics\":[" <> T.intercalate "," (map diagObj (extraDiags <> cDiags)) <> "]}"
   where
+    kindObjects =
+        [ position sp <> ",\"name\":" <> quote n <> ",\"kind\":" <> quote (prettyKind k) <> "}"
+        | (ln,stmt) <- lprs
+        , d <- case stmt of
+            StmtData decl -> [decl]
+            StmtAbility decl -> [decl]
+            _ -> []
+        , let n = dName d
+        , Just sp <- [M.lookup (ln,n) names]
+        , Just k <- [M.lookup n kinds] ]
+    -- Prefer a precise error inside the body. Signature checks can fail
+    -- before expression inference, so fall back to the indexed definition.
+    defSpans = M.fromList [(i,sp) | (i,(ln,stmt)) <- zip [0..] lprs,
+        Just n <- [stmtDefName stmt], Just sp <- [M.lookup (ln,n) names]]
+    locate i (Located Nothing err) = Located (M.lookup i defSpans) err
+    locate _ loc = loc
     cDiags = case mc of
         Nothing -> []
         Just cp ->
-            [ diagOfLocated content loc
-            | (_, TyDefFailed loc) <- M.toList (cTypes cp) ]
+            [ diagOfLocated content (locate i loc)
+            | (i, TyDefFailed loc) <- M.toList (cTypes cp) ]
             <> [ diagOfLocated content loc
                | (_, TyExpr (Left loc)) <- M.toList (cTypes cp) ]
 
@@ -1255,8 +1275,8 @@ resolveImportPath :: FilePath -> FilePath -> IO FilePath
 resolveImportPath dir p = canonicalPath (if isAbsolute p then p else dir </> p)
 
 -- 名字导入的搜索路径（相对进程工作目录；dotted 名按子目录展开）。
-moduleSearchPath :: [FilePath]
-moduleSearchPath = [".", "utils"]
+libraryRoot :: IO FilePath
+libraryRoot = maybe "utils" id <$> lookupEnv "INTERP_STDLIB"
 
 -- 解析一个 import：路径导入按相对目录；名字导入按搜索路径找 <Name 展开>.itr。
 -- 返回 (display, resolved)。
@@ -1274,8 +1294,9 @@ resolveImportDecl dir d = case importPath d of
 -- 按名字找模块：<搜索目录>/<segments>.itr，并要求文件里的 `module` 头与名字一致。
 resolveModule :: Text -> IO (Either Text FilePath)
 resolveModule name = do
+    root <- libraryRoot
     let rel = T.unpack (T.replace "." "/" name) <> ".itr"
-        cands = [d </> rel | d <- moduleSearchPath]
+        cands = [d </> rel | d <- [".", root]]
     found <- firstExisting cands
     case found of
         Nothing -> return $ Left $ "module not found: `" <> name <> "` (looked for "
@@ -1436,11 +1457,12 @@ help = mapM_ TIO.putStrLn
     , "  :q             exit"
     ]
 
-preludePath :: FilePath
-preludePath = "utils/prelude.itr"
+preludeFile :: IO FilePath
+preludeFile = (<> "/prelude.itr") <$> libraryRoot
 
 withPrelude :: LoadMode -> Session -> IO Session
 withPrelude mode s = do
+    preludePath <- preludeFile
     r <- readFileSafe preludePath
     case r of
         Left msg -> do

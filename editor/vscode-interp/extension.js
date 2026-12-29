@@ -335,6 +335,10 @@ function symbolSchemeAt(document, data, position, t) {
   // Preserve constructor hovers in declarations without guessing local bindings.
   if (data.version >= 2 && !/^[A-Z]/.test(word)) return null;
   const before = document.lineAt(position.line).text.slice(0, range.start.character);
+  // Module paths and aliases share spelling with constructors, but have
+  // no value scheme. Keep the actual names in an import list hoverable.
+  if (/^\s*(?:import|module)\s+[^()]*$/.test(before)) return null;
+  if (/\b(?:data|ability|type)\s+$/.test(before)) return null;
   const alias = /([A-Z][A-Za-z0-9_']*)\.$/.exec(before);
   if (alias) return find(alias[1] + '.' + word);
   return before.endsWith('.') ? null : find(word);
@@ -344,6 +348,13 @@ async function provideHover(document, position) {
   if (inComment(document, position)) return null;
   const data = await check(document, false);
   if (!data) return null;
+  const decl = typeAt(data.kinds || [], position);
+  if (decl) {
+    const md = new vscode.MarkdownString();
+    md.appendMarkdown('**Kind**\n\n');
+    md.appendCodeblock(decl.name + ' : ' + decl.kind, 'interp');
+    return new vscode.Hover(md, new vscode.Range(decl.sl - 1, decl.sc - 1, decl.el - 1, decl.ec - 1));
+  }
   const t = typeAt(data.types || [], position);
   const d = !t && defAt(document, data.defs, position);
   const sym = d ? (data.symbols || []).find(s => s.name === d.name) :

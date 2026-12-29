@@ -1,0 +1,289 @@
+module Container.Map (
+    Map, emptyMap, containerMap, sizedMap,
+    singleton, height, node, null, keys, values, fromListWith,
+    minView, maxView, minViewWithKey, maxViewWithKey, filter, balance,
+    lookup, member, insert, insertWith, adjust, findWithDefault,
+    delete, deleteMin, deleteMax, findMin, findMax, foldr, map,
+    unionWith, union, intersection, difference
+);
+
+-- utils/Container/Map.itr
+
+import Container.Abilities (
+    Container, toList, fromList,
+    Sized, size
+) unqualified;
+
+data Map k v = Leaf | Node { height :: Int, key :: k, value :: v, left :: Map k v, right :: Map k v };
+
+-- Abilities of Map
+
+implicit def emptyMap = EmptyCtr {
+    empty' = Leaf,
+    isEmpty' = lambda m -> match m with Leaf -> true | _ -> false
+} :: EmptyCtr (Map k v);
+
+implicit def containerMap = Container {
+    toList' = _toList,
+    fromList' = _fromList
+ } :: Container (Map k v) (k, v);
+
+implicit def sizedMap = Sized {
+    size' = _size
+} :: Sized (Map k v);
+
+--
+
+def singleton k v = Node 1 k v Leaf Leaf;
+def null m = match m with Leaf -> true | _ -> false;
+
+def height m = match m with
+      Leaf -> 0
+    | Node h _ _ _ _ -> h
+    ;
+
+def _size m = match m with
+      Leaf -> 0
+    | Node _ _ _ l r -> 1 + _size l + _size r
+    ;
+
+
+def node k v l r = Node (1 + max (height l) (height r)) k v l r;
+
+def lookup k m = match m with
+      Leaf -> None
+    | Node _ k' v l r -> match cmp k k' with
+          LT -> lookup k l
+        | EQ -> Just v
+        | GT -> lookup k r
+    ;
+
+def findWithDefault dv k m = fromMaybe dv (lookup k m);
+
+def member k m = isJust (lookup k m);
+
+def _toList m = match m with
+      Leaf -> []
+    | Node _ k v l r -> concat [_toList l, [(k, v)], _toList r]
+    ;
+
+def keys m = match m with
+      Leaf -> []
+    | Node _ k v l r -> concat [keys l, [k], keys r]
+    ;
+
+def values m = match m with
+      Leaf -> []
+    | Node _ k v l r -> concat [values l, [v], values r]
+    ;
+
+---
+
+def _minView_go k v l r = match l with
+      Leaf -> (k, v, r)
+    | Node _ lk lv ll lr -> ( match _minView_go lk lv ll lr with
+        (km, vm, l') -> (km, vm, balance k v l' r)
+        )
+    ;
+
+def _maxView_go k v l r = match r with
+      Leaf -> (k, v, l)
+    | Node _ rk rv rl rr -> ( match _maxView_go rk rv rl rr with
+        (km, vm, r') -> (km, vm, balance k v l r')
+        )
+    ;
+
+def minViewWithKey m = match m with
+      Leaf -> None
+    | Node _ k v l r -> Just $ _minView_go k v l r
+    ;
+
+def maxViewWithKey m = match m with
+      Leaf -> None
+    | Node _ k v l r -> Just $ _maxView_go k v l r
+    ;
+
+def minView m = fmapMaybe (lambda tp -> match tp with (_, v, t) -> (v, t)) (minViewWithKey m);
+def maxView m = fmapMaybe (lambda tp -> match tp with (_, v, t) -> (v, t)) (maxViewWithKey m);
+
+---
+
+def findMin m = match m with
+      Leaf -> None
+    | Node _ k v Leaf _ -> Just (k, v)
+    | Node _ _ _ l _ -> findMin l
+    ;
+
+def findMax m = match m with
+      Leaf -> None
+    | Node _ k v _ Leaf -> Just (k, v)
+    | Node _ _ _ _ r -> findMax r
+    ;
+
+def insert k v m = match m with
+      Leaf -> Node 1 k v Leaf Leaf
+    | Node _ k' v' l r -> match cmp k k' with
+          LT -> balance k' v' (insert k v l) r
+        | EQ -> node k v l r
+        | GT -> balance k' v' l (insert k v r)
+    ;
+
+def insertWith f k v m = match m with
+      Leaf -> Node 1 k v Leaf Leaf
+    | Node _ k' v' l r -> match cmp k k' with
+          LT -> balance k' v' (insertWith f k v l) r
+        | EQ -> node k (f v v') l r
+        | GT -> balance k' v' l (insertWith f k v r)
+    ;
+
+def adjust f k m = match m with
+      Leaf -> Leaf
+    | Node _ k' v' l r -> match cmp k k' with
+          EQ -> node k (f v') l r
+        | LT -> node k' v' (adjust f k l) r
+        | GT -> node k' v' l (adjust f k r)
+    ;
+
+def balance k v l r =
+    if height l > height r + 1
+        then match l with
+              Leaf -> impossible "balance: 左边高于右 + 1 时 l 不可能是 Leaf"
+            | Node _ lk lv ll lr ->
+                if height ll >= height lr
+                    then node lk lv ll (node k v lr r)
+                else match lr with
+                    Leaf -> impossible "balance: 需要右重平衡时 lr 必定非空"
+                    | Node _ lrk lrv lrl lrr ->
+                        node lrk lrv (node lk lv ll lrl) (node k v lrr r)
+    else if height r > height l + 1
+        then match r with
+              Leaf -> impossible "balance: 右边高于左 + 1 时 r 不可能是 Leaf"
+            | Node _ rk rv rl rr ->
+                if height rr >= height rl
+                    then node rk rv (node k v l rl) rr
+                else match rl with
+                      Leaf -> impossible "balance: 需要左重平衡时 rl 必定非空"
+                    | Node _ rlk rlv rll rlr ->
+                        node rlk rlv (node k v l rll) (node rk rv rlr rr)
+    else node k v l r
+    ;
+
+def deleteMin m = match m with
+      Leaf -> Leaf
+    | Node _ _ _ Leaf r -> r
+    | Node _ k v l r -> balance k v (deleteMin l) r
+    ;
+
+def deleteMax m = match m with
+      Leaf -> Leaf
+    | Node _ _ _ l Leaf -> l
+    | Node _ k v l r -> balance k v l (deleteMax r)
+    ;
+
+def deleteRoot l r = match (l, r) with
+      (Leaf, r) -> r
+    | (l, Leaf) -> l
+    | (l, r) -> match findMin r with
+          None -> l
+        | Just (mk, mv) -> balance mk mv l (deleteMin r)
+    ;
+
+def delete k m = match m with
+      Leaf -> Leaf
+    | Node _ k' v' l r -> match cmp k k' with
+          LT -> balance k' v' (delete k l) r
+        | EQ -> deleteRoot l r
+        | GT -> balance k' v' l (delete k r)
+    ;
+
+def foldr f z m = match m with
+      Leaf -> z
+    | Node _ k v l r -> foldr f (f k v (foldr f z r)) l
+    ;
+
+def fromListWith f l =
+    let go = lambda m l -> match l with
+          [] -> m
+        | (k, v): rest -> go (insertWith f k v m) rest
+    in go empty l
+    ;
+
+def _fromList = fromListWith const;
+
+def map f m = match m with
+      Leaf -> Leaf
+    | Node h k v l r -> Node h k (f v) (map f l) (map f r)
+    ;
+
+def filter f m = match m with
+      Leaf -> Leaf
+    | Node h k v l r -> if f v then Node h k v (filter f l) (filter f r) else merge (filter f l) (filter f r)
+    ;
+
+-- union/difference/intersection
+def split k m = match m with
+      Leaf -> (Leaf, None, Leaf)
+    | Node _ k' v l r -> match cmp k k' with
+          LT -> (match split k l with
+            (ll, mv, lr) -> (ll, mv, join k' v lr r))
+        | EQ -> (l, Just v, r)
+        | GT -> (match split k r with
+            (rl, mv, rr) -> (join k' v l rl, mv, rr))
+    ;
+
+def join k v l r = match (l, r) with
+      (Leaf, _) -> insertMin k v r
+    | (_, Leaf) -> insertMax k v l
+    | (Node lh lk lv ll lr, Node rh rk rv rl rr) ->
+        if lh > rh + 1
+            then balance lk lv ll (join k v lr r)
+        else if rh > lh + 1
+            then balance rk rv (join k v l rl) rr
+        else node k v l r
+    ;
+
+def insertMin k v m = match m with
+      Leaf -> node k v Leaf Leaf
+    | Node _ k' v' l r -> balance k' v' (insertMin k v l) r
+    ;
+
+def insertMax k v m = match m with
+      Leaf -> node k v Leaf Leaf
+    | Node _ k' v' l r -> balance k' v' l (insertMax k v r)
+    ;
+
+def merge m1 m2 = foldr insert m1 m2;
+
+def unionWith f m1 m2 = match m2 with
+      Leaf -> m1
+    | Node _ k v l r -> match split k m1 with
+        (l1, mv, r1) -> do {
+            l' = unionWith f l1 l;
+            r' = unionWith f r1 r;
+            match mv with
+                  None -> join k v l' r'
+                | Just v1 -> join k (f v v1) l' r'
+        }
+    ;
+
+def union = unionWith const;
+
+def intersection m1 m2 = match m2 with
+      Leaf -> Leaf
+    | Node _ k v l r -> match split k m1 with
+        (l1, mv, r1) ->
+            let l' = intersection l1 l in
+            let r' = intersection r1 r in
+            match mv with
+                  None -> merge l' r'
+                | Just v1 -> join k v1 l' r'
+    ;
+
+def difference m1 m2 = match m2 with
+      Leaf -> m1
+    | Node _ k v l r -> match split k m1 with
+        (l1, _, r1) ->
+            let l' = difference l1 l in
+            let r' = difference r1 r in
+            merge l' r'
+    ;

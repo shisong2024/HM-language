@@ -5,6 +5,9 @@ import subprocess
 import sys
 import tempfile
 
+from stdlib_fixture import use_fixture
+
+use_fixture()
 exe = Path(sys.argv[1]).resolve(strict=True)
 
 
@@ -42,6 +45,25 @@ def local map = map 1;
     err, = doc["diagnostics"]
     assert (err["sl"], err["code"], err["severity"]) == (6, "E0301", "error"), err
     assert all(x in err["msg"] for x in ["Show Ticket", "showList", "showMaybe"]), err
+    # Check the exact name ranges used by VS Code, independently of the
+    # constructor with the same spelling and of generated ability definitions.
+    sized = """module Test
+ability Sized f = Sized { size' :: f a -> Int };
+implicit def sizedList = Sized { size' = length } :: Sized [a];
+"""
+    path.write_text(sized)
+    d = json.loads(run("--check-json", str(path)))
+    err, = d["diagnostics"]
+    assert err["code"] == "E0201" and (err["sl"],err["sc"],err["el"],err["ec"]) == (3,14,3,23), err
+    assert d["kinds"][0]["kind"] == "(Type -> Type) -> Type"
+    path.write_text(sized.replace("Sized [a]", "Sized List") + "data T a = T a;\n")
+    d = json.loads(run("--check-server", stdin=str(path)+"\n"))
+    assert not d["diagnostics"], d["diagnostics"]
+    assert d["kinds"][-1] == dict(sl=4, sc=6, el=4, ec=7, name="T", kind="Type -> Type")
+    assert any(s["name"] == "T" and s["display"] == "a -> T a" for s in d["symbols"])
+    path.write_text(sized.replace("implicit def sizedList", "def good = 1; implicit def -- note\n  sizedList"))
+    err, = json.loads(run("--check-types", str(path)))["diagnostics"]
+    assert (err["sl"], err["sc"], err["ec"]) == (4,3,12), err
     path.write_text('import Container.Functor as F;\ndef bad (x :: F.Functor Int) = x;\n')
     kind, = json.loads(run("--check-types", str(path)))["diagnostics"]
     assert kind["code"] == "E0201" and "got Type" in kind["msg"], kind

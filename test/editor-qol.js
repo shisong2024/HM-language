@@ -19,11 +19,18 @@ const vscode = {
   },
   Hover: class { constructor(md) { this.value = md.value; } },
   Diagnostic: class { constructor(r, message) { this.message = message; } },
-  workspace: { getConfiguration: () => ({ get: (_, fallback) => fallback }) }
+  Uri: { file: fsPath => ({ fsPath }) },
+  workspace: {
+    getConfiguration: () => ({ get: (_, fallback) => fallback }),
+    getWorkspaceFolder: () => ({uri: {fsPath: path.resolve(__dirname, '..')}})
+  }
 };
 const ctx = {
   module: {}, setTimeout, clearTimeout, process,
-  require: name => name === 'vscode' ? vscode : require(name)
+  // Force workspace fallback even if a parent checkout happens to have a Prelude.
+  require: name => name === 'vscode' ? vscode : name === 'fs' ? {
+    ...fs, existsSync: p => !['prelude.itr', 'prelude.txt'].includes(path.basename(p)) && fs.existsSync(p)
+  } : require(name)
 };
 vm.runInNewContext(fs.readFileSync(file, 'utf8') +
   '\nmodule.exports.test = {runCheck, provideHover, display, check, schedule, serverFor, swap: f => { runCheck = f; }, mock: f => { cp.spawn = f; }};', ctx);
@@ -74,6 +81,27 @@ const reply = msg => ({ diagnostics: [{ sl:1, sc:1, el:1, ec:2, msg, code:'E0301
   assert.equal(await provideHover(doc, {...pos, character:3}), null);
   const hover = await provideHover(doc, {...pos, character:4});
   assert.match(hover.value, /f a.*show0.*showList.*showInt/s);
+  let line = 'import Container.Abilities (Container) unqualified;';
+  doc.lineAt = () => ({text: line});
+  doc.getWordRangeAtPosition = pos => {
+    const m = Array.from(line.matchAll(/\w+/g)).find(m =>
+      m.index <= pos.character && pos.character < m.index + m[0].length);
+    return m && { start: {character: m.index}, word: m[0] };
+  };
+  doc.getText = range => range ? range.word : line;
+  const hoverAt = character => provideHover(doc, {...pos, character});
+  swap(async () => ({version:2, diagnostics:[], symbols:[
+    {name:'Container', t:'dictionary'}, {name:'Container.Abilities', t:'wrong'}]}));
+  doc.version++;
+  assert.equal(await hoverAt(7), null);
+  assert.equal(await hoverAt(18), null);
+  assert.match((await hoverAt(line.lastIndexOf('Container'))).value, /dictionary/);
+  line = 'data T a = T a;';
+  swap(async () => ({version:2, diagnostics:[], symbols:[{name:'T', t:'a -> T a'}],
+    kinds:[{sl:1, sc:6, el:1, ec:7, name:'T', kind:'Type -> Type'}]}));
+  doc.version++;
+  assert.match((await hoverAt(5)).value, /Kind.*T : Type -> Type/s);
+  assert.match((await hoverAt(11)).value, /a -> T a/);
   mock(() => Object.assign(new events.EventEmitter(), {
     stdin: new stream.PassThrough(), stdout: new stream.PassThrough(),
     stderr: new stream.PassThrough(), exitCode: null, kill() { this.killed = true; }

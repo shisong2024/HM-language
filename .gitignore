@@ -34,3 +34,5 @@ test/out/*
 bench/data/
 bench/out/
 bench/results-latest.txt
+
+test/__pycache__/

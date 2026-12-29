@@ -50,7 +50,7 @@ bash test/run-golden.sh
 bash test/check.sh      # 基线守卫：构建 + hspec + 金标 + bench 冒烟
 ```
 
-当前测试文件仍有旧深度/计数器接口和旧 Prelude 用法，迁移与主版本验收是 [P0 工作](TODO/32-当前路线与验收.md)。这些命令是项目测试入口，不表示本轮已执行或当前全部通过。
+回归测试和基准使用[固定的标准库样本](test/fixtures/README.md)，可独立于正在开发的 `utils/` 运行。日常使用解释器和 VS Code 时仍默认加载 `utils/`。
 
 ## 结构
 

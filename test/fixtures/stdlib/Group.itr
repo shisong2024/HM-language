@@ -1,0 +1,35 @@
+module Group;
+
+------ Monoid ------
+
+ability Monoid m = Monoid { mempty' :: m, mappend' :: m -> m -> m } derived;
+def (<>) = mappend;
+infixr 6 <>;
+
+def mconcat xs = foldr mappend mempty xs;
+
+implicit def monoidIntPlus = Monoid { mempty' = 0, mappend' = (+) } :: Monoid Int;
+implicit def monoidString = Monoid { mempty' = "", mappend' = (++) } :: Monoid String;
+implicit def monoidList = Monoid { mempty' = [], mappend' = append } :: Monoid [a];
+implicit def monoidTuple2 = Monoid
+    { mempty' = (mempty, mempty)
+    , mappend' = lambda x y -> (mappend (fst x) (fst y), mappend (snd x) (snd y))
+    } :: Monoid (a, b);
+
+implicit def monoidBool = Monoid { mempty' = false, mappend' = xor } :: Monoid Bool;
+implicit def monoidMaybe = Monoid
+    { mempty' = None
+    , mappend' = lambda mx my -> match (mx, my) with
+          (Just x, Just y) -> Just (mappend x y)
+        | (_, None) -> mx
+        | (None, _) -> my
+    } :: Monoid (Maybe a);
+
+------ Invertible ------
+
+ability Invertible m = Invertible { inverse' :: m -> m } derived;
+
+implicit def invertibleIntPlus = Invertible { inverse' = lambda n -> -n } :: Invertible Int;
+implicit def invertibleTuple2 = Invertible
+    { inverse' = lambda x -> match x with (a, b) -> (inverse a, inverse b) };
+implicit def invertibleBool = Invertible { inverse' = not } :: Invertible Bool;
