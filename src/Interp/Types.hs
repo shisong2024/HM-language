@@ -4,6 +4,7 @@ module Interp.Types where
 import Data.Map (Map)
 import Data.Text (Text)
 import Data.Void (Void)
+import Control.Monad.State.Strict (StateT)
 import Data.Set (Set)
 import Data.Sequence (Seq)
 
@@ -340,7 +341,9 @@ type TEnv = Map Text S'
 type TSub = Map TypeVar T'
 
 type SynTable = Map Text ([Text], T')
-type Parser a = Parsec Void Text a
+-- State outside Parsec rolls type references back on failed alternatives.
+-- Only editor checks request them.
+type Parser a = StateT (Maybe [(Text, Span)]) (Parsec Void Text) a
 
 data Param
     = ExplicitParam Text (Maybe T')   -- ^ 显式参数，可选类型标注 `(x :: T)`

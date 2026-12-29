@@ -211,7 +211,7 @@ checkTypesFile base path = do
                             (map (renameTypeRefStmt (sBare s1) . resolveAliasStmt (sessionAliasMap s1) . snd) lprs) of
                         Left msg -> emitCheckJson content [] (symbolsOf s1 Nothing) Nothing
                                         ((Nothing, "E0100", msg) : impDiags)
-                        Right (_syns, prs) -> do
+                        Right (syns, prs) -> do
                             let (tcRes, checkedState) = runState
                                     (runExceptT (runReaderT
                                         (programChecker (sTEnv s1) (sImp s1) prs)
@@ -235,8 +235,8 @@ checkTypesFile base path = do
                                                 _ -> []
                                             , Just (TyDef _ sch) <- [M.lookup i (cTypes checked)]
                                             ]
-                                        kinds = either (const M.empty) id $
-                                            denvKinds (mergeDEnv (buildProgramDEnv prs) (sDEnv s1))
+                                        denv = mergeDEnv (buildProgramDEnv prs) (sDEnv s1)
+                                        kinds = editorKinds s1 syns denv (typeNames names)
                                     TIO.putStrLn $ renderCheckJson names lprs kinds
                                         (maybe emptyInspection id (inspection checkedState))
                                         content defsList (symbolsOf s1 (Just checked)) impDiags (Just checked)
@@ -372,7 +372,7 @@ stripOwnPos msg = case T.lines msg of
 emitCheckJson :: Text -> [(Int, Text, Text)] -> [(Text, S')] -> Maybe CProgram
               -> [Diagnostic] -> IO ()
 emitCheckJson content defsList symbolsList mc extraDiags =
-    TIO.putStrLn (renderCheckJson M.empty [] M.empty emptyInspection content defsList symbolsList extraDiags mc)
+    TIO.putStrLn (renderCheckJson (NameSpans M.empty []) [] [] emptyInspection content defsList symbolsList extraDiags mc)
 
 -- | 本文件可见的所有名字及其泛化 scheme：本文件定义（含构造子/操作）覆盖
 -- prelude / import 的同名条目，供 hover 显示“定义处泛化类型”。
@@ -403,7 +403,23 @@ diagOfLocated content (Located msp err) =
         Nothing -> Nothing
     , diagnosticCode err, prettyTypeError err )
 
-renderCheckJson :: NameSpans -> [(Int,Statement)] -> M.Map Text Kind -> Inspection -> Text -> [(Int, Text, Text)] -> [(Text, S')]
+-- Resolve exactly the same aliases and bare imports as type checking.
+editorKinds :: Session -> SynTable -> DEnv -> [(Text,Span)] -> [(Text,Span,Kind)]
+editorKinds s syns denv refs =
+    [(n,sp,k) | (n,sp) <- refs, Just k <- [lookupKind (canonical n)]]
+  where
+    aliases = sessionAliasMap s
+    canonical n = let q = resolveAliasName aliases n in M.findWithDefault q q (sBare s)
+    synonymKinds = M.map (\(ps,rhs) -> do
+        expanded <- either (const Nothing) Just (expandT syns rhs)
+        either (const Nothing) Just (synonymKind denv (length ps) expanded)) syns
+    lookupKind n
+        | n `elem` ["Int","Float","Bool","String"] = Just Star
+        | Just k <- M.lookup n synonymKinds = k
+        | otherwise = either (const Nothing) Just (kindOf denv (TCon n []))
+
+renderCheckJson :: NameSpans -> [(Int,Statement)] -> [(Text,Span,Kind)]
+                -> Inspection -> Text -> [(Int, Text, Text)] -> [(Text, S')]
                 -> [Diagnostic] -> Maybe CProgram -> Text
 renderCheckJson names lprs kinds info content defsList symbolsList extraDiags mc =
        "{\"version\":2,\"types\":[" <> T.intercalate "," (map typeObj (maybe [] cSpanTypes mc)) <> "]"
@@ -415,18 +431,11 @@ renderCheckJson names lprs kinds info content defsList symbolsList extraDiags mc
   where
     kindObjects =
         [ position sp <> ",\"name\":" <> quote n <> ",\"kind\":" <> quote (prettyKind k) <> "}"
-        | (ln,stmt) <- lprs
-        , d <- case stmt of
-            StmtData decl -> [decl]
-            StmtAbility decl -> [decl]
-            _ -> []
-        , let n = dName d
-        , Just sp <- [M.lookup (ln,n) names]
-        , Just k <- [M.lookup n kinds] ]
+        | (n,sp,k) <- kinds ]
     -- Prefer a precise error inside the body. Signature checks can fail
     -- before expression inference, so fall back to the indexed definition.
     defSpans = M.fromList [(i,sp) | (i,(ln,stmt)) <- zip [0..] lprs,
-        Just n <- [stmtDefName stmt], Just sp <- [M.lookup (ln,n) names]]
+        Just n <- [stmtDefName stmt], Just sp <- [M.lookup (ln,n) (defNames names)]]
     locate i (Located Nothing err) = Located (M.lookup i defSpans) err
     locate _ loc = loc
     cDiags = case mc of

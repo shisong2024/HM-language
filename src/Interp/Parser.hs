@@ -7,10 +7,12 @@ import qualified Data.Text as T
 import qualified Data.Map as M
 
 import Text.Megaparsec
+import qualified Control.Monad.State.Strict as ST
 import Text.Megaparsec.Char (string, char, digitChar, eol, space, hspace1, hexDigitChar)
 import Text.Megaparsec.Char.Lexer (decimal)
 import Text.Megaparsec.State (initialState)
 
+import qualified Data.Void
 import Data.Char (isLower, isAlphaNum, isUpper, isAsciiLower, isSpace, chr, digitToInt)
 import Data.Text (cons, Text, pack, unpack)
 import Data.Functor(($>), void)
@@ -154,7 +156,7 @@ moduleHeaderSpan file content =
         [] -> Right Nothing
         ((i, _):others) -> do
             let rest = T.unlines (drop (i - 1) ls)
-            let (st, res) = runParser' (space *> parseModuleHeader) (initialState file rest)
+            let (st, res) = runParser' (ST.evalStateT (space *> parseModuleHeader) Nothing) (initialState file rest)
             case res of
                 Left err -> Left (pack (errorBundlePretty err))
                 Right h ->
@@ -219,7 +221,7 @@ stripModuleHeader content =
 -- | 解析一条 import 行，并做别名/路径校验。错误文本带文件名。
 parseImportLineText :: FilePath -> Text -> Either Text ImportDecl
 parseImportLineText file l0 =
-    case runParser (space *> parseImportLine <* eof) file (maskComments l0) of
+    case runPlain (space *> parseImportLine <* eof) file (maskComments l0) of
         Left err -> Left (pack file <> ": " <> pack (errorBundlePretty err))
         Right d
             | Just _ <- importName d -> checkAlias d
@@ -550,9 +552,23 @@ parseDictArgs tab = do
 parseTypeAtom :: [(Text, TypeVar)] -> Parser T'
 parseTypeAtom vars = parseTypeParen vars <|> parseTypeList vars <|> parseTypeName vars
 
+-- Keep the spelling before alias expansion or List desugaring. Capture
+-- only type positions, never value constructors or effect labels.
+typeNameAt :: Parser Text -> Parser Text
+typeNameAt parser = do
+    refs <- ST.get
+    case refs of
+        Nothing -> parser
+        Just xs -> do
+            start <- getSourcePos
+            n <- parser
+            end <- getSourcePos
+            ST.put (Just ((n, Span start end):xs))
+            return n
+
 parseTypeName :: [(Text, TypeVar)] -> Parser T'
 parseTypeName vars = do
-    n <- qname <|> varName
+    n <- typeNameAt qname <|> varName
     case n of
         "Int" -> return TInt
         "Bool" -> return TBool
@@ -600,8 +616,11 @@ parseEffRowWith vars = do
     return $ EffRow (S.fromList (map fst labels)) S.empty
         (M.fromListWith (++) [(n, [ts]) | (n, ts) <- labels, not (null ts)]) M.empty
 
+runPlain :: Parser a -> FilePath -> Text -> Either (ParseErrorBundle Text Data.Void.Void) a
+runPlain p = runParser (ST.evalStateT p Nothing)
+
 parseTypeQuery :: Text -> Either Text T'
-parseTypeQuery text = case runParser (space *> parseType <* eof) "" text of
+parseTypeQuery text = case runPlain (space *> parseType <* eof) "" text of
     Left e -> Left (pack (errorBundlePretty e))
     Right t -> Right t
 
@@ -725,7 +744,7 @@ parseHandle tab = withSpan $ do
 
 parseDataCore :: Bool -> Parser DataDecl
 parseDataCore sh = do
-    n <- upperName
+    n <- typeNameAt upperName
     when (n `elem` reservedType) $
         fail $ unpack $ n <> " is a built in type name and cannot be redeclared."
     ps <- many varName
@@ -935,7 +954,7 @@ opName = lexeme $ do
 parseTypeDecl :: Parser Statement
 parseTypeDecl = do
     _ <- symbol "type"
-    name <- upperName
+    name <- typeNameAt upperName
     when (name `elem` reservedType) $
         fail (unpack (name <> " is a built-in type name and cannot redeclared"))
     ps <- many varName
@@ -991,7 +1010,7 @@ run :: Text -> Either Text E'
 run = runWith emptyTabs
 
 runWith :: Tabs -> Text -> Either Text E'
-runWith tab t = case runParser (space *> parseExpr (tab { tbFix = effFix (tbFix tab) }) <* eof) "" (maskComments t) of
+runWith tab t = case runPlain (space *> parseExpr (tab { tbFix = effFix (tbFix tab) }) <* eof) "" (maskComments t) of
     Left  err -> Left $ pack (errorBundlePretty err)
     Right res -> desugarE (tbFld tab, ctorSpellings (tbFld tab) (tbAlias tab) (tbBare tab)) res
 
@@ -1059,35 +1078,40 @@ runProgWith = runProgWithAt ""
 
 -- | 与 'runProgWith' 相同，但把文件名写进源码位置，供错误渲染显示 @path:line@。
 runProgWithAt :: FilePath -> Tabs -> Text -> Either Text (Tabs, [(Int, Statement)])
-runProgWithAt path tab0 tx = fst <$> runProgMarked (pure Nothing) path tab0 tx
+runProgWithAt path tab0 tx = fst <$> runProgMarked Nothing (pure Nothing) path tab0 tx
 
-type NameSpans = M.Map (Int, Text) Span
+data NameSpans = NameSpans
+    { defNames :: M.Map (Int, Text) Span
+    , typeNames :: [(Text, Span)]
+    }
 
 runProgForEditor :: FilePath -> Tabs -> Text -> Either Text ((Tabs, [(Int, Statement)]), NameSpans)
-runProgForEditor = runProgMarked (optional (try (lookAhead nameSpan)))
+runProgForEditor = runProgMarked (Just []) (optional (try (lookAhead nameSpan)))
   where
     nameSpan = do
-        nameParser <- (optional (symbol "implicit") *> symbol "def" $> defName)
-                  <|> ((symbol "data" <|> symbol "ability") $> upperName)
+        _ <- optional (symbol "implicit") *> symbol "def"
         start <- getSourcePos
-        name <- nameParser
+        name <- defName
         end <- getSourcePos
         return (name, Span start end)
 
-runProgMarked :: Parser (Maybe (Text, Span)) -> FilePath -> Tabs -> Text
+runProgMarked :: Maybe [(Text,Span)] -> Parser (Maybe (Text, Span)) -> FilePath -> Tabs -> Text
               -> Either Text ((Tabs, [(Int, Statement)]), NameSpans)
-runProgMarked mark path tab0 tx = case stripComment tx of
+runProgMarked initialRefs mark path tab0 tx = case stripComment tx of
     Left msg -> Left msg
     Right t -> case scanFixities (tbFix tab0) t of
         Left msg -> Left msg
-        Right fix -> case runParser (parseProgWith ((,) <$> (unPos . sourceLine <$> getSourcePos) <*> mark) (tab0 { tbFix = effFix fix }) <* eof) path t of
+        Right fix ->
+          let loc = (,) <$> (unPos . sourceLine <$> getSourcePos) <*> mark
+              parser = parseProgWith loc (tab0 { tbFix = effFix fix }) <* eof
+          in case runParser (ST.runStateT parser initialRefs) path t of
             Left err -> Left $ pack $ errorBundlePretty err
-            Right r  -> do
+            Right (r, refs) -> do
                 (fld, ss) <- recProgram tab0 (map snd r)
                 merged <- mergePatternDefs (deriveAbilityAccessors (zip (map (fst . fst) r) ss))
                 let names = M.fromListWith (flip const)
                         [((ln,n),sp) | ((ln,Just (n,sp)),_) <- r]
-                return ((Tabs fix fld (tbAlias tab0) (tbBare tab0), merged), names)
+                return ((Tabs fix fld (tbAlias tab0) (tbBare tab0), merged), NameSpans names (reverse (fromMaybe [] refs)))
 
 scanFixities :: FixTab -> Text -> Either Text FixTab
 scanFixities tab0 source = do
@@ -1095,13 +1119,13 @@ scanFixities tab0 source = do
     tab <- foldM symDef tab0 statements
     foldM decl tab statements
     where
-        symDef tab (_, text) = case runParser (space *> symbol "def" *> defName) "" text of
+        symDef tab (_, text) = case runPlain (space *> symbol "def" *> defName) "" text of
             Right n | isOpName n && not (builtinOp n) && not (isReservedOp n) ->
                 Right (M.insertWith (\_ old -> old) n defaultFix tab)
             _ -> Right tab
 
         decl tab (line, text)
-            | Just kw <- startsFixity text = case runParser (space *> parseInfixDecl <* eof) "" text of
+            | Just kw <- startsFixity text = case runPlain (space *> parseInfixDecl <* eof) "" text of
                 Left _ -> Left $ badAt line $ case T.words (T.strip text) of
                     _: level: _ | T.length level /= 1 || T.any (\c -> c < '0' || c > '9') level ->
                         "the precedence must be a single digit 0-9."

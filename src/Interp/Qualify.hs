@@ -220,17 +220,19 @@ renameTypeRefStmt m = stmt
 resolveAliases :: M.Map Text Text -> Program -> Program
 resolveAliases am = map (resolveAliasStmt am)
 
-resolveAliasStmt :: M.Map Text Text -> Statement -> Statement
-resolveAliasStmt am = stmt
-  where
-    rn :: Text -> Text
-    rn n | Just target <- M.lookup n am, T.any (== '.') n = target
-    rn n = case T.breakOn "." n of
+resolveAliasName :: M.Map Text Text -> Text -> Text
+resolveAliasName am n | Just target <- M.lookup n am, T.any (== '.') n = target
+resolveAliasName am n = case T.breakOn "." n of
         (pre, rest)
             | not (T.null rest)
             , T.count "." rest == 1
             , Just canon <- M.lookup pre am -> canon <> rest
         _ -> n
+
+resolveAliasStmt :: M.Map Text Text -> Statement -> Statement
+resolveAliasStmt am = stmt
+  where
+    rn = resolveAliasName am
 
     stmt :: Statement -> Statement
     stmt = \case

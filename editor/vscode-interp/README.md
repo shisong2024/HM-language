@@ -97,7 +97,7 @@ code --install-extension interp-lang-0.2.4.vsix
 
 
 - 把鼠标停在任意表达式（变量、字面量、函数应用、`r.name`…）上，显示它在**该处**的类型；取包含光标的**最内层** span。
-- 在 `data T a = T a;` 中，第一个 `T` 显示 kind `Type -> Type`，第二个显示构造器类型 `a -> T a`。检查器通过 JSON 的 `kinds` 数组提供 `data` 和 `ability` 名的范围及推断结果。模块路径不会触发同名构造器的悬停。
+- 在 `data T a = T a;` 中，第一个 `T` 显示 kind `Type -> Type`，第二个显示构造器类型 `a -> T a`。检查器通过 JSON 的 `kinds` 数组提供类型声明和引用的范围及 kind。在 `Ord (List a)` 上悬停 `List` 会显示 `Type -> Type`。同样支持自定义类型、类型别名、ability 和带模块前缀的引用。模块路径不会触发同名构造器的悬停。
 - 签名检查缺少更细的错误位置时，红线标在出错的 `def` 或 `implicit def` 名字上。
 - `--` 注释里的词**不弹** hover（注释里提到函数名也不会误触）。
 - 打开/保存文件时会跑一次检查，把带 span 的类型与错误缓存下来；**hover 读缓存**，不会每次悬停都起进程。

@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings, FlexibleContexts #-}
-module Interp.TypeCheck.Kinds (inferKinds, checkKinds, kindOf) where
+module Interp.TypeCheck.Kinds (inferKinds, checkKinds, kindOf, synonymKind) where
 
 import Control.Monad (foldM, forM, forM_, replicateM)
 import Control.Monad.State.Strict
@@ -94,6 +94,17 @@ kindOf denv t = do
     (k,(_,s)) <- runStateT (evalStateT (infer names t) M.empty) (0,M.empty)
     pure (resolve s k)
 
+-- Synonym parameters can themselves be type constructors. Infer their
+-- kinds from the expanded RHS instead of assuming Type from the arity.
+synonymKind :: DEnv -> Int -> T' -> Either TypeError Kind
+synonymKind denv arity rhs = do
+    names <- denvKinds denv
+    flip evalStateT (0,M.empty) $ do
+        params <- replicateM arity new
+        result <- evalStateT (infer names rhs) (M.fromList (zip [0..] params))
+        (_,s) <- get
+        pure (closeKind (resolve s (foldr KArr result params)))
+
 checkKinds :: KEnv -> [T'] -> Either TypeError ()
 checkKinds names ts = evalStateT (evalStateT checks M.empty) (0,M.empty)
   where checks = forM_ ts $ \t -> infer names t >>= lift . equate Star
@@ -112,7 +123,8 @@ inferKinds old datas ctors = flip evalStateT (0,M.empty) $ do
         forM_ [t | c <- cs, Just ci <- [M.lookup c ctors], t <- ciArgs ci] $ \t ->
             evalStateT (infer names t) scope >>= equate Star
     (_,s) <- get
-    pure (M.union (M.map (close . resolve s) heads) old)
-  where
-    close (KArr a b) = KArr (close a) (close b)
-    close _ = Star
+    pure (M.union (M.map (closeKind . resolve s) heads) old)
+
+closeKind :: Kind -> Kind
+closeKind (KArr a b) = KArr (closeKind a) (closeKind b)
+closeKind _ = Star

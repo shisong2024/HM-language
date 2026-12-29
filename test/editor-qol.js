@@ -102,6 +102,13 @@ const reply = msg => ({ diagnostics: [{ sl:1, sc:1, el:1, ec:2, msg, code:'E0301
   doc.version++;
   assert.match((await hoverAt(5)).value, /Kind.*T : Type -> Type/s);
   assert.match((await hoverAt(11)).value, /a -> T a/);
+  line = 'F 1 :: F Int';
+  swap(async () => ({version:2, diagnostics:[], symbols:[{name:'F', t:'a -> F a'}],
+    types:[{sl:1, sc:1, el:1, ec:13, t:'F Int'}],
+    kinds:[{sl:1, sc:8, el:1, ec:9, name:'F', kind:'Type -> Type'}]}));
+  doc.version++;
+  assert.match((await hoverAt(7)).value, /Kind.*F : Type -> Type/s);
+  assert.doesNotMatch((await hoverAt(0)).value, /Kind/);
   mock(() => Object.assign(new events.EventEmitter(), {
     stdin: new stream.PassThrough(), stdout: new stream.PassThrough(),
     stderr: new stream.PassThrough(), exitCode: null, kill() { this.killed = true; }

@@ -350,6 +350,8 @@ def greet s = putStrLn s;
 
 `handle` 的写法有两个坑：效果类型实参表一路吃到 `in`，所以**没有参数的 effect 不写尾巴名**（`handle Err in expr with { return v -> …; die w res -> …; }`，带参数的才写 `handle Error e in …`，那里的 `e` 是类型实参）；每条臂固定两个绑定名（操作实参 + 续体），因此**实参为 0 的操作目前写不出臂**——`effect Tick { now :: Unit }` 无法被 `handle`（要让臂的绑定数跟着操作元数走才能修）。
 
+在 `data Stream a = Stream { run :: Unit -> {Yield a} Unit };` 这样的定义里，运行输出流时允许 `Yield b`。若 `map` 在输出流的运行函数中调用 `f` 并执行 `yield (f x)`，可以推断出 `(a -> {Yield b} b) -> Stream a -> Stream b`。这里 `f` 的返回值为 `b`，它可以是纯函数，也可以在返回前额外发出 `b`。因此每个输入未必只产生一个输出。这个上界不允许未处理的 `Console`，构造输出流本身也不执行 `f`。
+
 内部支持效果变量和高阶传播，例如 map 的回调效果可以传播到 map 的执行箭头。用户当前能在注解中写固定的大写标签集合；没有显式效果变量绑定/forall 语法。完整的开放集合约束求解能力仍有限，不把 R4 说成任意效果类型系统。
 
 `putStr`、`putStrLn` 引入 Console，求值器记录输出事件，再由 Main 重放。`:t` 不执行这些操作；错误之前已经产生的事件可以保留。空效果集合只表示没有被追踪的效果，不保证终止、不保证不会除零或发生运行期错误。

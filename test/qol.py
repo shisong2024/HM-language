@@ -64,9 +64,56 @@ implicit def sizedList = Sized { size' = length } :: Sized [a];
     path.write_text(sized.replace("implicit def sizedList", "def good = 1; implicit def -- note\n  sizedList"))
     err, = json.loads(run("--check-types", str(path)))["diagnostics"]
     assert (err["sl"], err["sc"], err["ec"]) == (4,3,12), err
+    # Same spelling in type and term positions must not share a hover.
+    refs = """data Elem a = E a;
+data F a = F a;
+def ordList = Ord { cmp' = lambda u v -> EQ } :: Ord (List a);
+def ordElem = Ord { cmp' = lambda u v -> EQ } :: Ord (Elem a);
+def ordF = Ord { cmp' = lambda u v -> EQ } :: Ord (F a);
+def value = F true :: F Bool;
+type Apply f a = f a;
+def sample = "List :: F"; -- List
+"""
+    path.write_text(refs)
+    d = json.loads(run("--check-json", str(path)))
+    assert not d["diagnostics"], d["diagnostics"]
+    kinds = {}
+    for k in d["kinds"]:
+        line = refs.splitlines()[k["sl"] - 1]
+        assert k["sl"] == k["el"] and line[k["sc"]-1:k["ec"]-1] == k["name"], k
+        kinds.setdefault(k["sl"], []).append((k["name"], k["kind"]))
+    for ln, name in enumerate(["List", "Elem", "F"], 3):
+        assert kinds[ln] == [("Ord", "Type -> Type"), (name, "Type -> Type")], kinds
+    assert kinds[6] == [("F", "Type -> Type"), ("Bool", "Type")], kinds
+    assert kinds[7] == [("Apply", "(Type -> Type) -> Type -> Type")] and 8 not in kinds, kinds
     path.write_text('import Container.Functor as F;\ndef bad (x :: F.Functor Int) = x;\n')
-    kind, = json.loads(run("--check-types", str(path)))["diagnostics"]
+    d = json.loads(run("--check-types", str(path)))
+    assert ("F.Functor", "(Type -> Type) -> Type") in [(k["name"], k["kind"]) for k in d["kinds"]]
+    kind, = d["diagnostics"]
     assert kind["code"] == "E0201" and "got Type" in kind["msg"], kind
+
+    # A Stream's runner permits Yield. The callback may use less, or emit
+    # extra output of the mapped type, but cannot perform unrelated effects.
+    stream = """effect Yield a { yield :: a -> Unit };
+data Stream a = Stream { run :: Unit -> {Yield a} Unit };
+def mapS f (Stream s) = Stream (lambda u -> handle Yield a in s Unit with {
+    return _ -> Unit; yield x res -> do { yield (f x); res Unit } });
+def collectS (Stream s) = handle Yield a in s Unit with {
+    return u -> []; yield x res -> x: res Unit };
+def inputS = Stream (lambda u -> yield (1 :: Int));
+def extra (x :: Int) = do { yield false; x == 1 };
+collectS (mapS (lambda x -> x == 1) inputS);
+collectS (mapS extra inputS);
+"""
+    path.write_text(stream)
+    output = run(str(path))
+    assert "Value: [true]" in output and "Value: [false, true]" in output, output
+    path.write_text(stream + 'mapS (lambda x -> do { putStrLn "x"; x }) inputS;\n')
+    d = json.loads(run("--check-json", str(path)))
+    sym = next(s for s in d["symbols"] if s["name"] == "mapS")
+    assert sym["display"] == "(a -> {Yield b} b) -> Stream a -> Stream b", sym
+    err, = d["diagnostics"]
+    assert "Effect mismatch" in err["msg"] and "Console" in err["msg"], err
 
 out = run(stdin='''import Container.Functor as F;
 :kind F.Functor
