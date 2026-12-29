@@ -224,6 +224,7 @@ resolveAliasStmt :: M.Map Text Text -> Statement -> Statement
 resolveAliasStmt am = stmt
   where
     rn :: Text -> Text
+    rn n | Just target <- M.lookup n am, T.any (== '.') n = target
     rn n = case T.breakOn "." n of
         (pre, rest)
             | not (T.null rest)
@@ -280,7 +281,7 @@ resolveAliasStmt am = stmt
         At sp e -> At sp (expr e)
         ImpHole h -> ImpHole h
         Handle b n ts r rb os -> Handle (expr b) (rn n) (map typ ts) r (expr rb)
-            [(o, x, k, expr e) | (o, x, k, e) <- os]
+            [(rn o, x, k, expr e) | (o, x, k, e) <- os]
 
     pat :: P' -> P'
     pat = \case

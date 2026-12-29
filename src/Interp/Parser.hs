@@ -137,7 +137,7 @@ dottedName = lexeme $ do
     return (T.intercalate "." segs)
 
 -- | 提取 `module <Dotted> [(exports)];` 头。返回 (模块名, 可选导出列表)。
-moduleHeaderOf :: FilePath -> Text -> Either Text (Maybe (Text, Maybe [Text]))
+moduleHeaderOf :: FilePath -> Text -> Either Text (Maybe (Text, Maybe [ExportItem]))
 moduleHeaderOf file content = fmap (fmap (\(_, _, h) -> h)) (moduleHeaderSpan file content)
 
 -- | 模块头的位置与内容：起止行号（1 起、闭区间）+ 解析结果。
@@ -148,11 +148,11 @@ moduleHeaderOf file content = fmap (fmap (\(_, _, h) -> h)) (moduleHeaderSpan fi
 --       height
 --   );
 --   @
-moduleHeaderSpan :: FilePath -> Text -> Either Text (Maybe (Int, Int, (Text, Maybe [Text])))
+moduleHeaderSpan :: FilePath -> Text -> Either Text (Maybe (Int, Int, (Text, Maybe [ExportItem])))
 moduleHeaderSpan file content =
     case starts of
         [] -> Right Nothing
-        [(i, _)] -> do
+        ((i, _):others) -> do
             let rest = T.unlines (drop (i - 1) ls)
             let (st, res) = runParser' (space *> parseModuleHeader) (initialState file rest)
             case res of
@@ -164,8 +164,9 @@ moduleHeaderSpan file content =
                     in if T.any (\c -> c /= ' ' && c /= '\t' && c /= '\r') after
                         then Left (pack file <> ":" <> pack (show endLine)
                             <> ": unexpected content after the `module` header")
-                        else Right (Just (i, endLine, h))
-        ((i, _) : _) -> Left (pack file <> ":" <> pack (show i) <> ": multiple `module` headers")
+                        else case [j | (j,_) <- others, j > endLine] of
+                            _:_ -> Left (pack file <> ":" <> pack (show i) <> ": multiple `module` headers")
+                            [] -> Right (Just (i, endLine, h))
   where
     ls = T.lines (maskComments content)
     starts = [(i, l) | (i, l) <- zip [1 :: Int ..] ls, isModuleLine l]
@@ -175,17 +176,24 @@ isModuleLine l = case T.stripPrefix "module" (T.stripStart l) of
     Just r  -> case T.uncons r of Just (c, _) -> c == ' ' || c == '\t'; Nothing -> False
     Nothing -> False
 
-parseModuleHeader :: Parser (Text, Maybe [Text])
+parseModuleHeader :: Parser (Text, Maybe [ExportItem])
 parseModuleHeader = do
     _ <- symbol "module"
     n <- dottedName
     ex <- optional $ do
         _ <- lexeme (char '(')
-        xs <- sepBy exportItem comma
+        xs <- sepBy moduleExportItem comma
         _ <- lexeme (char ')')
         return xs
     _ <- optional semicolon
     return (n, ex)
+
+-- Only headers allow re-exports. An import list is still a list of short names.
+moduleExportItem :: Parser ExportItem
+moduleExportItem =
+        try (ExportModule <$> (string "module" *> notFollowedBy (satisfy isVarLeft) *> space *> upperName))
+    <|> try (ExportFrom <$> (nameRaw isUpper <* char '.') <*> exportItem)
+    <|> ExportLocal <$> exportItem
 
 -- | 导出/导入项：名字（值/类型/ability/effect）或算子 `(op)`。
 exportItem :: Parser Text
@@ -1318,7 +1326,9 @@ ctorFields sp (tab, spell) c = case hits of
                 (nub [fiCtor fi | (_, fi) <- hits]) <> "; rename one or import it qualified")
     -- 导入模块时字段表会 merge 出重复条目（同一 data/ctor/field）；去重，
     -- 否则记录构造会按重复的 order 生成多份参数。
-    _ -> Right (fiCtor (snd (head hits)), nub (map fst hits))
+    -- Leave visible source spellings for the normal alias pass. Rewriting to
+    -- a canonical name here would resolve it a second time in the caller.
+    _ -> Right (if M.member c spell then c else fiCtor (snd (head hits)), nub (map fst hits))
   where
     allFis = [(f, fi) | (f, fis) <- M.toList tab, fi <- fis]
     canon = M.findWithDefault c c spell
@@ -1327,24 +1337,17 @@ ctorFields sp (tab, spell) c = case hits of
         _                              -> n
     exact = [(f, fi) | (f, fi) <- allFis, fiCtor fi == canon]
     hits = sortOn (fiIdx . snd) $ case exact of
-        [] -> [(f, fi) | (f, fi) <- allFis, tailOf (fiCtor fi) == tailOf canon]
+        [] | T.any (== '.') c -> []
+           | otherwise -> [(f, fi) | (f, fi) <- allFis, tailOf (fiCtor fi) == tailOf canon]
         _  -> exact
 
 -- | 由字段表 + 两张导入表算出「拼写 → 规范构造子名」：
 -- 裸名（`C`）与别名限定名（`A.C`）都映射到 `M.C`。
 ctorSpellings :: FieldTab -> M.Map Text Text -> M.Map Text Text -> M.Map Text Text
-ctorSpellings tab aliases bareMap = M.fromList (bareEntries <> aliasEntries)
+ctorSpellings tab aliases bareMap =
+    M.filter (`S.member` ctors) (M.union bareMap aliases)
   where
     ctors = S.fromList [fiCtor fi | fis <- M.elems tab, fi <- fis]
-    moduleOf c = case T.breakOnEnd "." c of
-        (m, _) | not (T.null m) -> Just (T.dropEnd 1 m)
-        _                       -> Nothing
-    bareEntries = [(b, q) | (b, q) <- M.toList bareMap, q `S.member` ctors]
-    aliasEntries =
-        [ (a <> "." <> T.drop (T.length m + 1) c, c)
-        | (a, m) <- M.toList aliases
-        , c <- S.toList ctors
-        , moduleOf c == Just m ]
 
 recBuild :: Maybe Span -> RecTab -> Text -> E' -> Either Text E'
 recBuild sp tab rest a = case T.splitOn "@" rest of

@@ -492,6 +492,9 @@ data ImportDecl = ImportDecl
     , importUnqualified :: Bool         -- ^ 裸名：正选择的名字额外以裸名可用（仅正选择时允许）
     } deriving (Show, Eq)
 
+data ExportItem = ExportLocal Text | ExportFrom Text Text | ExportModule Text
+    deriving (Show, Eq)
+
 data ModuleRef = ModuleRef
     { mrAlias     :: Text
     , mrName      :: Text
@@ -499,6 +502,9 @@ data ModuleRef = ModuleRef
     , mrPath      :: FilePath
     , mrExports   :: ModuleExports
     , mrHash      :: Maybe Text
+    , mrPublic    :: Map Text Text -- public spelling -> original qualified identity
+    , mrOrigins   :: Map Text FilePath -- module and global operator provenance
+    , mrImport    :: Maybe ImportDecl -- selection to restore on :reload
     } deriving (Show, Eq)
 
 data ModuleExports = ModuleExports

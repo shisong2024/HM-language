@@ -34,8 +34,10 @@ library
     default-language: Haskell2010
 
 executable interp
+    -- Export resolution is shared by scripts, the REPL and editor checks.
     import:           warnings
     main-is:          Main.hs
+    other-modules:    Exports
     hs-source-dirs:   app
     ghc-options:      -rtsopts
     build-depends:    directory, filepath, base, interp, text, mtl, megaparsec, containers, time

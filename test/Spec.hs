@@ -512,11 +512,16 @@ spec = do
 
     it "单行模块头 + 导出列表" $
         headerOf "module Map (empty, height);\ndef empty = 1;"
-        `shouldBe` Right (Just ("Map", Just ["empty", "height"]))
+        `shouldBe` Right (Just ("Map", Just [ExportLocal "empty", ExportLocal "height"]))
 
     it "导出列表跨行" $
         headerOf "module Map (\n    empty,\n    height\n);\ndef empty = 1;"
-        `shouldBe` Right (Just ("Map", Just ["empty", "height"]))
+        `shouldBe` Right (Just ("Map", Just [ExportLocal "empty", ExportLocal "height"]))
+
+    it "跨行导出列表可混用本地、限定和整模块项" $
+        headerOf "module B (local, A.foo, A.(+++),\n    module X);"
+        `shouldBe` Right (Just ("B", Just [ExportLocal "local", ExportFrom "A" "foo",
+            ExportFrom "A" "+++", ExportModule "X"]))
 
     it "无导出列表 → 第二项是 Nothing" $
         headerOf "module Data.Map;\ndef empty = 1;"
