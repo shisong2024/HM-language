@@ -1,0 +1,59 @@
+module Container.Map.Stream
+
+import Container.Map.Internal as M (map)
+import Container.Map.Internal as M (Map, Leaf, Node, insert) unqualified
+import Effect.Yield (Iterable, Stream, yield) unqualified
+import Effect.Visit (Walk, walk, visit) unqualified
+
+--  default: values
+implicit def iterableMap = Iterable {
+    each' = eachMap
+} :: Iterable (Map k);
+
+def eachMap (m :: Map k v) = Stream (lambda u -> 
+    match m with
+          Leaf -> Unit
+        | Node _ k v l r -> do {
+            (eachMap l).run Unit;
+            yield v;
+            (eachMap r).run Unit
+        }
+);
+
+--  stream of keys, values and entries
+def eachKeys (m :: Map k v) = Stream (lambda u -> 
+    match m with
+          Leaf -> Unit
+        | Node _ k v l r -> do {
+            (eachKeys l).run Unit;
+            yield k;
+            (eachKeys r).run Unit
+        }
+);
+
+def eachValues = eachMap;
+
+def eachEntries (m :: Map k v) = Stream (lambda u -> 
+    match m with
+          Leaf -> Unit
+        | Node _ k v l r -> do {
+            (eachEntries l).run Unit;
+            yield (k, v);
+            (eachEntries r).run Unit
+        }
+);
+
+--  
+
+--  what a pity. map cannot be a collectible container
+def collectMap (Stream kvs) = 
+    handle Yield a in kvs Unit with {
+        return u -> Leaf;
+        yield kv res -> match kv with (k, v) -> 
+            insert k v (res Unit)
+    };
+
+--  walk
+implicit def walkMap = Walk { 
+    walk' = M.map visit
+} :: Walk (Map k);

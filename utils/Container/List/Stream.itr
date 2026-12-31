@@ -1,0 +1,28 @@
+module Container.List.Stream
+
+import Effect.Yield (
+    Iterable, Collectible, Stream, yield, fromYield
+) unqualified;
+
+import Effect.Visit (
+    Walk, walk, visit
+) unqualified;
+
+implicit def iterableList = Iterable {
+    each' = eachList
+} :: Iterable List;
+
+def eachList (xs :: [a]) = Stream ( lambda u ->
+    match xs with
+          [] -> Unit
+        | x: r -> do {
+            yield x;
+            (eachList r).run Unit
+        }
+);
+
+implicit def collectibleList = Collectible { fromStream' = fromYield } :: Collectible List a;
+
+implicit def walkList = Walk {
+    walk' = map visit
+} :: Walk List;

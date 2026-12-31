@@ -1,0 +1,23 @@
+module Effect.Visit
+
+--  Walk
+
+effect Visit a b { visit :: a -> b};
+
+ability Walk f = Walk {
+    walk' :: f a -> {Visit a b} f b
+} derived;
+
+def traverse fn (xs :: f a) = 
+    handle Visit a b in walk xs with {
+        return x -> x;
+        visit x res -> res (fn x)
+    };
+
+data Traversal a b r = Finished r | Step a (b -> Traversal a b r);
+
+def reify p = handle Visit a b in p Unit with {
+    return x -> Finished x;
+    visit x res -> Step x res
+};
+def traversal xs = reify (lambda u -> walk xs);

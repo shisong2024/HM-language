@@ -1,0 +1,25 @@
+module Container.Set.Stream
+
+import Container.Map.Internal as M;
+import Container.Map.Stream (eachKeys) unqualified;
+import Container.Set.Internal (Set, insert) unqualified;
+import Effect.Yield (Iterable, Stream, Collectible, yield) unqualified;
+import Effect.Visit (Walk, walk, visit) unqualified;
+
+implicit def iterableSet = Iterable { each' = eachSet } :: Iterable Set;
+def eachSet (Set m) = eachKeys m;
+
+implicit def collectibleSet = Collectible { fromStream' = collectSet };
+def collectSet (Stream s) = 
+    handle Yield a in s Unit with {
+        return u -> empty;
+        yield x res -> insert x (res Unit)
+    };
+
+implicit def walkSet = Walk { walk' = _walk } :: Walk Set;
+
+def _walkMapkey m = match m with
+      M.Leaf -> M.Leaf
+    | M.Node h k u l r -> M.Node h (visit k) u (_walkMapkey l) (_walkMapkey r)
+    ;
+def _walk (Set m) = Set (_walkMapkey m);

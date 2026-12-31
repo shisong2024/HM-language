@@ -1,0 +1,78 @@
+module Effect.Yield
+
+--  Yield, Stream
+effect Yield a { yield :: a -> Unit };
+data Stream a = Stream { run :: Unit -> {Yield a} Unit };
+
+--  
+def emit xs = match xs with
+      [] -> Unit
+    | x: r -> do {
+        yield x;
+        emit r 
+    };
+
+def toYield xs (u :: Unit) = emit xs;
+def singleton x = emit [x];
+
+-- 
+
+def map f (Stream s) = Stream (lambda u ->  
+    handle Yield a in s Unit with {
+        return _ -> Unit;
+        yield x res -> do {
+            yield (f x);
+            res Unit
+        }
+    }
+);
+
+def filter f (Stream s) = Stream (lambda u -> 
+    handle Yield a in s Unit with {
+        return _ -> Unit;
+        yield x res -> if f x then res Unit else do { yield x; res Unit }
+    }
+);
+
+def take (n :: Int) (Stream s) = Stream (lambda u ->
+    if n <= 0 then Unit else (handle Yield a in s Unit with {
+        return _ -> lambda _ -> Unit;
+        yield x res -> lambda k -> if n == 1 then yield x else do { yield x; res Unit (k - 1) }
+    }) n
+);
+
+--  
+def fromYield (Stream s) = 
+    handle Yield a in s Unit with {
+        return u -> [];
+        yield x res -> x: res Unit
+    };
+
+-- 
+
+ability Iterable f = Iterable {
+    each' :: f a -> Stream a
+} derived;
+
+--  the second parameter is for abilities, such as
+--      setFromStream :: Ord a => Stream a -> Set a
+--  but maybe sometime I will introduce associated constraint, like: 
+--  
+--  ability Collectible f {c} = Collectible {
+--      fromStream' :: forall a. c => Stream a -> f a
+--  } derived;
+--  
+--  or:
+--  
+--  ability Collectible f = Collectible {
+--      constraint c = ();
+--      fromStream' :: forall a. c => Stream a -> f a
+--  } derived;
+ability Collectible f a = Collectible {
+    fromStream' :: Stream a -> f a
+} derived;
+
+--  
+
+def convert = fromStream << each;
+def mapInto fn = fromStream << map fn << each;
