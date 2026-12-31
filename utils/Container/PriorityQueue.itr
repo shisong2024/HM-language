@@ -50,8 +50,8 @@ def _tpToEntry tp = match tp with (p, v) -> Entry p v;
 def _entryToTp e = match e with Entry p v -> (p, v);
 -- 
 
-def _fromList (l :: [(p, a)]) :: PQ p a = PQ $ fromList $ map _tpToEntry l;
-def _toList (pq :: PQ p a) :: [(p, a)] = map _entryToTp (toList pq.queue);
+def _fromList (l :: [(p, a)]) :: PQ p a = PQ $ FT._fromList $ map _tpToEntry l;
+def _toList (pq :: PQ p a) :: [(p, a)] = map _entryToTp (FT._toList pq.queue);
 
 def singleton pt x = PQ $ FT.singleton (Entry pt x);
 

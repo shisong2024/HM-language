@@ -1,6 +1,8 @@
 module Container.FingerTree (
-    FingerTree, Measured, measure, emptyFingerTree, containerFingerTree,
-    singleton, node2, node3, deep, _mTree, cons, snoc, viewL, viewR, append,
+    FingerTree, Measured, measure, _toList, _fromList,
+    emptyFingerTree, containerFingerTree,
+    singleton, node2, node3, deep, _mTree, 
+    cons, snoc, viewL, viewR, append,
     Split, split, _splitTree, search
 )
 

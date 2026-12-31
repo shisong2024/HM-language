@@ -42,7 +42,7 @@ implicit def containerSeq = Container {
     toList' = _toList
 } :: Container (Seq a) a;
 
-implicit def sizeSeq = Sized { size' = _size } :: Sized (Seq a);
+--  implicit def sizeSeq = Sized { size' = _size } :: Sized Seq;
 
 
 -- Functions of Size and Elem
@@ -55,8 +55,8 @@ def getSize s = match s with Size n -> n;
 def getElem e = match e with Elem a -> a;
 -- 
 
-def _toList (s :: Seq a) :: [a] = map (lambda e -> match e with Elem v -> v) (toList s.seq);
-def _fromList (l :: [a]) :: Seq a = Seq (fromList (map Elem l) :: FT.FingerTree Size (Elem a));
+def _toList (s :: Seq a) :: [a] = map (lambda e -> match e with Elem v -> v) (FT._toList s.seq);
+def _fromList (l :: [a]) :: Seq a = Seq (FT._fromList (map Elem l));
 
 def singleton x = Seq $ FT.singleton $ Elem x;
 def cons x (s :: Seq a) = Seq $ FT.cons (Elem x) s.seq;
